@@ -1,0 +1,14 @@
+const {chromium}=require('playwright');(async()=>{const b=await chromium.launch();const p=await b.newPage({viewport:{width:1400,height:850}});
+const errs=[];p.on('pageerror',e=>errs.push(e.message));p.on('console',m=>m.type()==='error'&&errs.push(m.text()));
+await p.goto('file:///home/user/erd-studio/index.html');await p.waitForTimeout(800);
+await p.screenshot({path:'/tmp/claude-0/s/276742416755/scratchpad/a.png'});
+await p.click('.tb >> nth=4');await p.waitForTimeout(200);await p.screenshot({path:'/tmp/claude-0/s/276742416755/scratchpad/b.png'});
+await p.click('#bexp');await p.selectOption('#dia','postgres');console.log((await p.inputValue('#out')).slice(0,1500));
+await p.click('#dx');await p.click('#bimp');
+await p.fill('#src',`CREATE TABLE users (id SERIAL PRIMARY KEY, email varchar(120) NOT NULL UNIQUE COMMENT '이메일') COMMENT='사용자';
+CREATE TABLE posts (id bigint NOT NULL AUTO_INCREMENT, user_id int NOT NULL, title varchar(200), PRIMARY KEY (id), CONSTRAINT fk FOREIGN KEY (user_id) REFERENCES users(id));
+CREATE TABLE tags (post_id bigint, name varchar(30), PRIMARY KEY(post_id,name));
+ALTER TABLE tags ADD CONSTRAINT x FOREIGN KEY (post_id) REFERENCES posts (id);`);
+await p.click('[data-d=imp]');await p.waitForTimeout(400);await p.screenshot({path:'/tmp/claude-0/s/276742416755/scratchpad/c.png'});
+await p.click('#bexp');await p.selectOption('#dia','mysql');console.log(await p.inputValue('#out'));
+console.log('ERR',errs);await b.close()})();

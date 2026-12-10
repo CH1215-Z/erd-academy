@@ -1,0 +1,17 @@
+{
+  "name": "erd-editor-site",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/make-pages.mjs && vite build && node scripts/postbuild.mjs"
+  },
+  "devDependencies": {
+    "vite": "^5.4.0"
+  },
+  "dependencies": {
+    "@fontsource/lato": "^5.0.0",
+    "@supabase/supabase-js": "^2.120.0",
+    "material-icons": "^1.13.12"
+  }
+}

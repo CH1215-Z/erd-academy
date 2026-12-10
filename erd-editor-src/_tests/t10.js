@@ -1,0 +1,10 @@
+const {chromium}=require('playwright');(async()=>{const b=await chromium.launch();
+const p=await b.newPage({viewport:{width:1300,height:850}});const errs=[];p.on('pageerror',e=>errs.push(e.message));p.on('console',m=>console.log('console',m.text()));
+await p.goto('http://127.0.0.1:8766/dist/');await p.waitForTimeout(1000);
+const T='.erd-table:has(.t-phy:text-is("payments"))';
+const el=await p.$(T+' td[data-f=logical] >> nth=1');console.log('cell found',!!el);
+const bb=await el.boundingBox();console.log(bb);
+console.log('topmost at point:',await p.evaluate(([x,y])=>{const e=document.elementFromPoint(x,y);return e.tagName+'.'+e.className+' f='+e.dataset.f},[bb.x+bb.width/2,bb.y+bb.height/2]));
+await p.mouse.dblclick(bb.x+bb.width/2,bb.y+bb.height/2);await p.waitForTimeout(300);
+console.log('inline?',await p.$$eval('.inline-edit',e=>e.length),'panel-open',await p.evaluate(()=>document.body.className));
+console.log('ERR',errs);await b.close()})();

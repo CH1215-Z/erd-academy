@@ -1,0 +1,15 @@
+const {chromium}=require('playwright');(async()=>{const b=await chromium.launch();
+const p=await b.newPage({viewport:{width:1400,height:880}});const errs=[];p.on('pageerror',e=>errs.push(e.message));p.on('dialog',d=>d.accept());
+await p.goto('http://127.0.0.1:8766/dist/');await p.waitForTimeout(800);
+await p.dblclick('.erd-table >> nth=0');await p.waitForTimeout(100);
+await p.click('.erd-table >> nth=1');await p.click('[data-panel=comments]');await p.fill('#cmtText','PK 확인 필요');await p.click('[data-act=cmtadd]');
+await p.click('[data-panel=snapshots]');await p.click('[data-act=snapsave]');await p.waitForTimeout(400);
+await p.keyboard.press('Escape');
+const tb=await p.$('.erd-table >> nth=2');const bb=await tb.boundingBox();await p.mouse.move(bb.x+30,bb.y+8);await p.mouse.down();await p.mouse.move(bb.x+120,bb.y+60,{steps:4});await p.mouse.up();
+await p.waitForTimeout(500);await p.reload();await p.waitForTimeout(1000);
+await p.click('[data-panel=history]');console.log('log',await p.$$eval('.hlog li',x=>x.map(e=>e.innerText.replace(/\s+/g,' ').trim())));
+await p.click('[data-panel=snapshots]');console.log('snaps',await p.$$eval('.snap',x=>x.length));
+console.log('badges',await p.$$eval('.cbadge',x=>x.length));
+await p.click('[data-panel=history]');await p.click('.hlog [data-act=logrevert] >> nth=0');await p.waitForTimeout(300);
+console.log('log after revert',await p.$$eval('.hlog li b',x=>x.map(e=>e.textContent)));
+console.log('ERR',errs);await b.close()})();

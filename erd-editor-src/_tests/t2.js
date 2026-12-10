@@ -1,0 +1,12 @@
+const {chromium}=require('playwright');(async()=>{const b=await chromium.launch();const p=await b.newPage({viewport:{width:1400,height:850}});
+const errs=[];p.on('pageerror',e=>errs.push(e.message));
+await p.goto('file:///home/user/erd-studio/index.html');await p.waitForTimeout(500);
+await p.click('[data-tool=table]');await p.mouse.click(400,780);await p.waitForTimeout(100);
+await p.fill('#f-ln','배송');await p.fill('#f-pn','delivery');await p.press('#f-pn','Tab');
+await p.click('[data-tool="rel:0N"]');await p.click('.tb >> text=주문 >> nth=0');await p.click('.tb >> text=배송');
+const n=await p.evaluate(()=>JSON.parse(localStorage.getItem('erd-studio-v1')).tables.find(t=>t.pname==='delivery').cols.map(c=>c.pname));console.log('delivery cols',n);
+await p.keyboard.press('Escape');await p.keyboard.press('Control+z');
+console.log('after undo',await p.evaluate(()=>JSON.parse(localStorage.getItem('erd-studio-v1')).tables.find(t=>t.pname==='delivery').cols.map(c=>c.pname)));
+await p.click('#bdom');await p.fill('[data-dm]:is([data-f=type]) >> nth=1','NUMERIC(14,0)');await p.press('[data-dm]:is([data-f=type]) >> nth=1','Tab');console.log('price type',await p.evaluate(()=>JSON.parse(localStorage.getItem('erd-studio-v1')).tables.find(t=>t.pname==='product').cols.find(c=>c.pname==='price').type));await p.click('#dx');await p.screenshot({path:'/tmp/claude-0/s/276742416755/scratchpad/d.png'});
+const m=await b.newPage({viewport:{width:390,height:800}});await m.goto('file:///home/user/erd-studio/index.html');await m.waitForTimeout(500);await m.click('.tb >> nth=0');await m.screenshot({path:'/tmp/claude-0/s/276742416755/scratchpad/m.png'});
+console.log('ERR',errs);await b.close()})();

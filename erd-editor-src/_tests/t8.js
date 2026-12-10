@@ -1,0 +1,13 @@
+const {chromium}=require('playwright');(async()=>{const b=await chromium.launch();const S='/tmp/claude-0/s/276742416755/scratchpad/';
+const p=await b.newPage({viewport:{width:1200,height:800}});const errs=[];p.on('pageerror',e=>errs.push(e.message));
+await p.goto('http://127.0.0.1:8766/dist/');await p.waitForTimeout(1000);
+const vis=async()=>p.$eval('#panel',e=>getComputedStyle(e).display!=='none'&&e.getBoundingClientRect().width>0);
+console.log('start panel visible:',await vis());await p.screenshot({path:S+'p0.png'});
+await p.click('.erd-table >> nth=0');await p.waitForTimeout(300);console.log('after select:',await vis());await p.screenshot({path:S+'p1.png'});
+await p.mouse.click(600,780-60);await p.waitForTimeout(300);
+const box=await p.$eval('#canvas',e=>{const r=e.getBoundingClientRect();return [r.left,r.top,r.width,r.height]});
+await p.mouse.click(box[0]+box[2]-60,box[1]+40);await p.waitForTimeout(300);console.log('after empty click:',await vis());
+await p.click('[data-cmd=closepanel]').catch(()=>{});
+await p.click('[data-panel=tables]');await p.waitForTimeout(300);console.log('tables button:',await vis());
+await p.click('[data-cmd=closepanel]');await p.waitForTimeout(200);console.log('after close:',await vis());
+console.log('ERR',errs);await b.close()})();

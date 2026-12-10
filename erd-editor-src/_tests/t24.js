@@ -1,0 +1,18 @@
+const {chromium}=require('playwright');(async()=>{const S='/tmp/claude-0/s/276742416755/scratchpad/';const b=await chromium.launch();
+const p=await b.newPage({viewport:{width:1400,height:880}});const errs=[];p.on('pageerror',e=>errs.push(e.message));
+await p.goto('http://127.0.0.1:8769/d.html');await p.waitForTimeout(800);
+const T=(n)=>p.locator(`.erd-table:has(.t-phy:text-is("${n}"))`);
+const rb=await T('users').locator('tr[data-col] >> nth=0').boundingBox();await p.mouse.click(rb.x+60,rb.y+8);await p.waitForTimeout(100);
+const cs=async()=>p.$eval('.cellsel',e=>e.closest('tr').dataset.col+':'+e.dataset.f).catch(()=>null);
+console.log('start',await cs());
+await p.keyboard.press('ArrowDown');await p.keyboard.press('ArrowRight');console.log('after down,right',await cs());
+await p.keyboard.press('ArrowRight');await p.keyboard.press('ArrowRight');await p.keyboard.press('ArrowRight');console.log('wrap',await cs());
+await p.keyboard.press('ArrowUp');await p.keyboard.press('ArrowRight');console.log('back',await cs());
+await p.keyboard.type('mail');await p.waitForTimeout(50);console.log('editing',await p.$eval('.inline-edit',e=>e.value));
+await p.keyboard.press('ArrowDown');await p.waitForTimeout(100);console.log('moved edit',await p.$eval('.inline-edit',e=>e.value),await cs());
+await p.keyboard.press('Escape');await p.waitForTimeout(50);
+console.log('email phys',await T('users').locator('tr[data-col] >> nth=1').locator('[data-f=physical]').innerText());
+await p.keyboard.press('ArrowRight');await p.keyboard.press('ArrowRight');console.log('on',await cs());await p.keyboard.press('Enter');await p.waitForTimeout(100);
+console.log('nn toggled',await T('users').locator('tr[data-col] >> nth=2').locator('[data-f=nn]').innerText());
+await p.screenshot({path:S+'tt4.png',clip:{x:rb.x-80,y:rb.y-70,width:600,height:220}});
+console.log('ERR',errs);await b.close()})();

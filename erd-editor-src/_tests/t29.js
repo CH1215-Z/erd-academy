@@ -1,0 +1,13 @@
+const {chromium}=require('playwright');(async()=>{const S='/tmp/claude-0/s/276742416755/scratchpad/';const b=await chromium.launch();
+const p=await b.newPage({viewport:{width:1400,height:880}});const errs=[];p.on('pageerror',e=>errs.push(e.message));p.on('dialog',d=>d.accept());
+await p.goto('http://127.0.0.1:8769/d.html');await p.waitForTimeout(800);
+await p.click('[data-panel=tables]');await p.waitForTimeout(200);
+console.log('rows',await p.$$eval('#entList tr',x=>x.length));
+await p.fill('#entQ','주');console.log('filtered',await p.$$eval('#entList tr',x=>x.map(e=>e.innerText.replace(/\s+/g,' ').trim())));
+await p.click('[data-act=entsort][data-k=physical]');await p.fill('#entQ','');await p.waitForTimeout(100);
+await p.screenshot({path:S+'ent.png'});
+await p.click('#entList [data-act=entdel] >> nth=0');await p.waitForTimeout(200);console.log('tables after del',await p.$$eval('.erd-table',x=>x.length));
+await p.click('[data-panel=chat]');await p.waitForTimeout(200);await p.fill('#chatIn','안녕하세요');await p.keyboard.press('Enter');await p.waitForTimeout(200);
+console.log('chat',await p.$$eval('.chat-m',x=>x.map(e=>e.innerText.replace(/\n/g,' | '))));
+await p.screenshot({path:S+'chat.png'});
+console.log('ERR',errs);await b.close()})();

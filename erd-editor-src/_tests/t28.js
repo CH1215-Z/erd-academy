@@ -1,0 +1,13 @@
+const {chromium}=require('playwright');(async()=>{const S='/tmp/claude-0/s/276742416755/scratchpad/';const b=await chromium.launch();
+const p=await b.newPage({viewport:{width:1400,height:880}});const errs=[];p.on('pageerror',e=>errs.push(e.message));
+await p.goto('http://127.0.0.1:8769/d.html');await p.waitForTimeout(800);
+await p.click('[data-cmd=export]');await p.waitForTimeout(300);await p.screenshot({path:S+'sh_ex.png'});
+const sql=()=>p.$eval('#exOut',e=>e.value);
+const a=await sql();console.log('fk count',(a.match(/FOREIGN KEY/g)||[]).length,'named pk',(a.match(/CONSTRAINT `PK_/g)||[]).length);
+await p.uncheck('#exFkNon');let c=await sql();console.log('fk w/o non',(c.match(/FOREIGN KEY/g)||[]).length);
+await p.uncheck('#exPk');c=await sql();console.log('named pk off',(c.match(/CONSTRAINT `PK_/g)||[]).length,(c.match(/PRIMARY KEY/g)||[]).length);
+await p.keyboard.press('Escape');
+await p.click('[data-cmd=domain]');await p.waitForTimeout(200);await p.fill('#domQ','id');await p.waitForTimeout(100);
+console.log('dom rows',await p.$$eval('.dom-row:not(.head)',x=>x.length));await p.screenshot({path:S+'sh_dom.png'});
+await p.keyboard.press('Escape');
+console.log('ERR',errs);await b.close()})();

@@ -1,0 +1,11 @@
+const {chromium}=require('playwright');(async()=>{const S='/tmp/claude-0/s/276742416755/scratchpad/';
+const px=process.env.HTTPS_PROXY||process.env.https_proxy;
+const b=await chromium.launch(px?{proxy:{server:px,bypass:'127.0.0.1,localhost'}}:{});
+const c=await b.newContext({viewport:{width:1190,height:1800},ignoreHTTPSErrors:true});
+const p=await c.newPage();const errs=[];p.on('pageerror',e=>errs.push(e.message));p.on('console',m=>{if(m.type()==='error')errs.push('c:'+m.text())});
+await p.goto('https://ch1215-z.github.io/erd-academy/');await p.waitForTimeout(1000);
+await p.screenshot({path:S+'ac_join.png'});
+await p.fill('#jCode','a9zcml');await p.fill('#jNick','테스트');await p.click('button[type=submit]');await p.waitForTimeout(4000);
+console.log('gate gone',!(await p.$('#gate')),'tables',await p.$$eval('.erd-table',x=>x.length),'chip',await p.textContent('#teamChip').catch(()=>null));
+await p.screenshot({path:S+'live_app.png'});
+console.log('ERR',errs.slice(0,5));await b.close()})();

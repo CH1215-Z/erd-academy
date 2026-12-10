@@ -1,0 +1,10 @@
+const {chromium}=require('playwright');(async()=>{const b=await chromium.launch();const p=await b.newPage({viewport:{width:1440,height:900}});
+const errs=[];p.on('pageerror',e=>errs.push(e.message));
+await p.goto('http://127.0.0.1:8765/d/A2soSyPB2aE2CwXWR/');await p.waitForTimeout(1200);
+await p.click('text=Agree').catch(()=>{});
+await p.click('[title^="New table"]');await p.mouse.click(700,820);await p.waitForTimeout(300);
+await p.click('[title="Undo (Ctrl+Z)"]').catch(e=>console.log('undo',e.message));
+await p.click('text=Export');await p.waitForTimeout(500);
+const ta=await p.$$eval('textarea,pre',e=>e.map(x=>(x.value||x.textContent).slice(0,400)));console.log('EXPORT',JSON.stringify(ta).slice(0,700));
+await p.screenshot({path:'/tmp/claude-0/s/276742416755/scratchpad/s2.png'});
+console.log('ERR',errs);await b.close()})();

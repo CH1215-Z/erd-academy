@@ -49,32 +49,44 @@ export function colType(d, col) {
   return dom ? dom.type : col.type;
 }
 
+export const SHOW_DEFAULT = { domain: false, type: true, nn: true, def: false, cmt: false };
+export function showOf(d) { return { ...SHOW_DEFAULT, ...(d.settings?.show || {}) }; }
+
 export function tableHtml(d, t, { selected = false, fks } = {}) {
+  const light = d.settings?.theme === 'light';
   const th = THEMES[t.color] || THEMES.default;
   const mode = d.view || 'both';
+  const show = showOf(d);
   const fkSet = fks || fkColumnIds(d);
   const head = mode === 'both'
     ? `<span class="t-log" data-f="t.logical">${esc(t.logical || t.physical)}</span><span class="t-phy" data-f="t.physical">${esc(t.physical)}</span>`
     : `<span class="t-log" data-f="${mode === 'logical' ? 't.logical' : 't.physical'}">${esc(mode === 'logical' ? (t.logical || t.physical) : t.physical)}</span>`;
+  let ncell = 0;
   const rows = t.columns.map((c) => {
     const fk = fkSet.has(c.id);
     const keyColor = c.pk && fk ? '#5fe0e6' : c.pk ? '#f5d10c' : fk ? '#e8a3ae' : '';
     const dom = domainOf(d, c);
     const type = dom ? dom.type : c.type;
-    let cells;
-    if (mode === 'logical') {
-      cells = `<td data-f="logical">${esc(c.logical || c.physical)}</td><td${dom ? '' : ' data-f="type"'}>${esc(dom ? dom.name : type)}</td>`;
-    } else if (mode === 'physical') {
-      cells = `<td data-f="physical">${esc(c.physical)}</td><td${dom ? '' : ' data-f="type"'}>${esc(type)}</td><td data-f="nn">${c.nn ? 'NOT NULL' : 'NULL'}</td>`;
-    } else {
-      cells = `<td data-f="logical">${esc(c.logical || c.physical)}</td><td data-f="physical">${esc(c.physical)}</td><td${dom ? '' : ' data-f="type"'}>${esc(type)}</td>`;
-    }
-    return `<tr class="${c.pk ? 'pk' : ''}" data-col="${esc(c.id)}"><td class="k">${keyColor ? keySvg(keyColor) : ''}</td>${cells}</tr>`;
+    const cells = [];
+    if (mode !== 'physical') cells.push(`<td data-f="logical">${esc(c.logical || c.physical)}</td>`);
+    if (mode !== 'logical') cells.push(`<td data-f="physical">${esc(c.physical)}</td>`);
+    if (show.domain) cells.push(`<td class="dim">${esc(dom ? dom.name : '')}</td>`);
+    if (show.type) cells.push(`<td${dom ? '' : ' data-f="type"'}>${esc(mode === 'logical' && dom && !show.domain ? dom.name : type)}</td>`);
+    if (show.nn) cells.push(`<td data-f="nn">${c.nn ? 'NOT NULL' : 'NULL'}</td>`);
+    if (show.def) cells.push(`<td data-f="def" class="dim">${esc(c.def || '')}</td>`);
+    if (show.cmt) cells.push(`<td data-f="comment" class="dim">${esc(c.comment || '')}</td>`);
+    ncell = cells.length;
+    return `<tr class="${c.pk ? 'pk' : ''}" data-col="${esc(c.id)}"><td class="k">${keyColor ? keySvg(keyColor) : ''}</td>${cells.join('')}</tr>`;
   }).join('');
-  const style = `left:${t.x}px;top:${t.y}px;--th:${th.head};--tb:${th.body};--tp:${th.pk}`;
-  return `<div class="erd-table${selected ? ' sel' : ''}" data-id="${esc(t.id)}" style="${style}" title="${esc(t.comment || '')}">
+  if (!ncell) ncell = 1 + (mode === 'both' ? 1 : 0) + Object.values(show).filter(Boolean).length;
+  const vars = light
+    ? `--th:${t.color && t.color !== 'default' ? th.head : '#c9cfdb'};--tb:#ffffff;--tp:${t.color && t.color !== 'default' ? th.pk + '44' : '#fbe7c6'}`
+    : `--th:${th.head};--tb:${th.body};--tp:${th.pk}`;
+  const style = `left:${t.x}px;top:${t.y}px;${vars}`;
+  const cls = `erd-table${selected ? ' sel' : ''}${light ? ' tlight' + (!t.color || t.color === 'default' ? ' tlight-def' : '') : ''}`;
+  return `<div class="${cls}" data-id="${esc(t.id)}" style="${style}" title="${esc(t.comment || '')}">
 <div class="t-head">${head}</div>
-<table class="t-cols"><tbody>${rows || '<tr class="empty"><td class="k"></td><td colspan="3">&nbsp;</td></tr>'}</tbody></table></div>`;
+<table class="t-cols"><tbody>${rows || `<tr class="empty"><td class="k"></td><td colspan="${ncell}">&nbsp;</td></tr>`}</tbody></table></div>`;
 }
 
 export function memoHtml(m, selected) {

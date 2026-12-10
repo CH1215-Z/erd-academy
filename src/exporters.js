@@ -183,7 +183,8 @@ export async function diagramPng(world, box, { bg = '#282828', scale = 2 } = {})
   // rebuild the ancestors' classes so selectors such as `.ed-canvas .tbl` still match
   let html = world.cloneNode(true);
   html.removeAttribute('id');
-  html.querySelectorAll('.marquee,.sh-port,.sh-resize,.rcur,.rsel,.rsel-tag,.sh-rot,.cbadges').forEach((n) => n.remove());
+  html.querySelectorAll('.marquee,.sh-port,.sh-resize,.rcur,.rsel,.rsel-tag,.sh-rot,.cbadges,.ttools,.relzones').forEach((n) => n.remove());
+  html.querySelectorAll('.fk-hl,.fk-hl-p,.fk-hl-c,.rowsel,.hl,.rel-src,.rel-tgt').forEach((n) => n.classList.remove('fk-hl', 'fk-hl-p', 'fk-hl-c', 'rowsel', 'hl', 'rel-src', 'rel-tgt'));
   html.style.cssText = `position:absolute;left:0;top:0;transform:translate(${-box.x}px,${-box.y}px);transform-origin:0 0;`;
   for (let p = world.parentElement; p && p !== document.documentElement; p = p.parentElement) {
     const wrap = document.createElement('div');

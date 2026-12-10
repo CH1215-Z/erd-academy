@@ -21,7 +21,7 @@ export function parseKey(key) {
 }
 
 // the shared part of the diagram's own settings; view, palette and grid stay personal
-const metaOf = (d) => ({ name: d.name || '', description: d.description || '', seqNumbers: d.seqNumbers !== false, dialect: d.settings?.dialect || 'mysql' });
+const metaOf = (d) => ({ name: d.name || '', description: d.description || '', seqNumbers: d.seqNumbers !== false, dialect: d.settings?.dialect || 'mysql', tags: d.tags || [] });
 
 export function itemsOf(d) {
   const m = new Map();
@@ -35,7 +35,7 @@ export function setItem(d, key, obj) {
   if (prefix === 'meta') {
     if (!obj) return;
     d.name = obj.name; d.description = obj.description; d.seqNumbers = obj.seqNumbers;
-    d.settings ||= {}; d.settings.dialect = obj.dialect || 'mysql';
+    d.settings ||= {}; d.settings.dialect = obj.dialect || 'mysql'; d.tags = obj.tags || [];
     return;
   }
   const arrName = ARRAYS[prefix];

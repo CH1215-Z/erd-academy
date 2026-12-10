@@ -3,7 +3,7 @@ import './editor.css';
 import { LOGO_SVG, BOOKS_SVG, BRAND, toast, mountNotice, wireCommon, newDiagramId } from './site.js';
 import { getSample, blankDiagram } from './samples.js';
 import {
-  THEMES, MEMO_COLORS, CARDS, CARD_ORDER, REL_COLORS, esc, cardIcon, tableHtml, memoHtml, measure, drawRelations, fkColumnIds, colType,
+  THEMES, MEMO_COLORS, CARDS, CARD_ORDER, REL_COLORS, esc, cardIcon, tableHtml, memoHtml, measure, drawRelations, fkColumnIds, colType, showOf, SHOW_DEFAULT,
 } from './render.js';
 import { exportSql, importSql } from './sql.js';
 import { zip, tableWorkbook, typescript, diagramPng } from './exporters.js';
@@ -25,7 +25,7 @@ const DIAGRAM_ID = params.get('id') || pathId || 'A2soSyPB2aE2CwXWR';
 const LOCAL_KEY = `erd:d:${DIAGRAM_ID}`;
 let KEY = LOCAL_KEY;
 const SNAP_KEY = `erd:snap:${DIAGRAM_ID}`;
-const CANVAS_BG = '#282828';
+const canvasBg = () => (D.settings?.theme === 'light' ? '#f4f5f7' : '#282828');
 
 let D;
 let viewport = { zoom: 1, x: 40, y: 40 };
@@ -119,7 +119,7 @@ function saveNow() {
     const list = JSON.parse(localStorage.getItem('erd:list') || '[]').filter((x) => x.id !== D.id);
     list.unshift({ id: D.id, name: D.name, tables: D.tables.length, updated: Date.now() });
     localStorage.setItem('erd:list', JSON.stringify(list.slice(0, 100)));
-    setSaved(team.shared ? team.status() : 'Saved in this browser');
+    setSaved(team.shared ? team.status() : '이 브라우저에 저장됨');
   } catch (e) {
     setSaved('Could not save (storage full?)');
   }
@@ -140,7 +140,7 @@ const storeErr = (e) => toast(e && e.code === 'invalid_argument' ? '팀 저장�
 const snapStore = createStore(team, 'snaps', { localKey: () => SNAP_KEY, limit: 40, onChange: sideChanged('snapshots'), onError: storeErr });
 const logStore = createStore(team, 'log', { localKey: () => LOG_KEY, limit: 200, onChange: sideChanged('history'), onError: () => {} });
 const cmtStore = createStore(team, 'comments', { localKey: () => CMT_KEY, limit: 300, onChange: sideChanged('comments'), onError: storeErr });
-function resetStores() { lastLog = null; snapStore.reset(); logStore.reset(); cmtStore.reset(); storesReady = true; renderBadges(); if (typeof startNotifs === 'function') startNotifs(); }
+function resetStores() { lastLog = null; snapStore.reset(); logStore.reset(); cmtStore.reset(); chatStore?.reset(); storesReady = true; renderBadges(); if (typeof startNotifs === 'function') startNotifs(); }
 
 // one log entry per edit (quick repeats of the same edit are folded together), kept with
 // the diagram so the history survives a reload and is shared on a team diagram
@@ -413,7 +413,7 @@ function deleteSelection(quiet = false) {
     }
     sel = { type: null, ids: [] };
   });
-  if (!quiet) toast(`Deleted ${n} item${n > 1 ? 's' : ''}. Press Ctrl+Z to undo.`);
+  if (!quiet) toast(`${n}개를 지웠어요. Ctrl+Z로 되돌릴 수 있어요.`);
 }
 
 // ------------------------------------------------------------------ icons
@@ -434,69 +434,71 @@ function buildShell() {
 <article class="sr-only" id="a11y"></article>
 <header class="ed-top">
   <span class="ed-logo" title="${BRAND}">${LOGO_SVG}</span>
-  <h1 class="ed-title"><a id="title" href="#" title="Diagram name"></a></h1>
-  <button class="tb" id="btnRename" title="Rename diagram"><span class="material-icons">edit</span></button>
+  <h1 class="ed-title"><a id="title" href="#" title="다이어그램 이름"></a></h1>
+  <button class="tb" id="btnRename" title="이름 바꾸기"><span class="material-icons">edit</span></button>
   <span class="sep"></span>
   <button class="tb off" id="btnUndo" title="Undo (Ctrl+Z)"><span class="material-icons">undo</span></button>
   <button class="tb off" id="btnRedo" title="Redo (Ctrl+Y)"><span class="material-icons">redo</span></button>
   <span class="sep"></span>
-  <button class="tb" id="btnGrid" title="Show grid / snap to grid"><span class="material-icons">grid_view</span></button>
+  <button class="tb" data-cmd="arrange" title="자동 정렬"><span class="material-icons">auto_awesome_mosaic</span></button>
+  <button class="tb" id="btnGrid" title="격자 보기 / 격자에 맞추기"><span class="material-icons">grid_view</span></button>
   <div class="ed-top-right">
     <button class="tb ai-btn" data-cmd="ai" title="AI로 그리기·고치기"><span class="material-icons">auto_awesome</span><span class="tb-txt">AI</span></button>
     <button class="tb bell-btn" data-cmd="notifs" title="알림"><span class="material-icons">notifications_none</span><i class="rb-count" id="notifCount"></i></button>
-    <button class="tb" data-cmd="new" title="New diagram"><span class="material-icons">note_add</span></button>
+    <button class="tb" data-cmd="new" title="새 다이어그램"><span class="material-icons">note_add</span></button>
     <button class="tb" data-cmd="lock" title="공개 범위와 공유"><span class="material-icons">lock_open</span></button>
     <button class="tb" data-cmd="team" title="팀 공유"><span class="material-icons">groups</span></button>
-    <button class="tb" data-cmd="settings" title="Settings"><span class="material-icons">settings</span></button>
-    <button class="tb" data-cmd="search" title="Find a table"><span class="material-icons">search</span></button>
+    <button class="tb" data-cmd="settings" title="설정"><span class="material-icons">settings</span></button>
+    <button class="tb" data-cmd="search" title="테이블 찾기"><span class="material-icons">search</span></button>
   </div>
-  <button class="tb ed-menu-btn" data-cmd="menu" aria-label="Menu"><span class="material-icons">menu</span></button>
+  <button class="tb ed-menu-btn" data-cmd="menu" aria-label="메뉴"><span class="material-icons">menu</span></button>
   <div class="ed-menu" id="edMenu">
-    <button data-cmd="new"><span class="material-icons">note_add</span>New diagram</button>
-    <button data-cmd="settings"><span class="material-icons">settings</span>Settings</button>
-    <button data-cmd="panel"><span class="material-icons">tune</span>Properties panel</button>
-    <button data-cmd="search"><span class="material-icons">search</span>Find a table</button>
+    <button data-cmd="new"><span class="material-icons">note_add</span>새 다이어그램</button>
+    <button data-cmd="settings"><span class="material-icons">settings</span>설정</button>
+    <button data-cmd="panel"><span class="material-icons">tune</span>속성 패널</button>
+    <button data-cmd="search"><span class="material-icons">search</span>테이블 찾기</button>
   </div>
 </header>
 
-<div class="ed-canvas" id="canvas" tabindex="0" aria-label="Diagram canvas">
-  <div class="world" id="world"><svg class="rels" id="rels"></svg><div class="nodes" id="nodes"></div><div class="cbadges" id="cbadges"></div><div class="marquee" id="marquee"></div></div>
+<div class="ed-canvas" id="canvas" tabindex="0" aria-label="다이어그램 캔버스">
+  <div class="world" id="world"><svg class="rels" id="rels"></svg><div class="nodes" id="nodes"></div><div class="cbadges" id="cbadges"></div><div class="ttools" id="ttools"></div><div class="marquee" id="marquee"></div></div>
   <div class="cursors" id="cursors" aria-hidden="true"></div>
   <div class="hint" id="hint"></div>
   <div class="minimap" id="minimap"><canvas id="mini" width="152" height="100"></canvas></div>
   <div class="zoom-label" id="zoomLabel">100%</div>
 </div>
 
-<section class="ed-left" aria-label="Tools" id="leftbar"></section>
+<section class="ed-left" aria-label="도구" id="leftbar"></section>
 <div class="pal-menu" id="palMenu" role="menu"></div>
 
-<section class="ed-rbar" aria-label="Side tools">
-  <button class="lt" data-cmd="panel" title="Properties (Enter)"><span class="material-icons">tune</span></button>
-  <button class="lt" data-panel="tables" title="Tables"><span class="material-icons">assignment</span></button>
-  <button class="lt" data-panel="memos" title="Memos"><span class="material-icons">chat_bubble_outline</span></button>
-  <button class="lt" data-panel="snapshots" title="Snapshots"><span class="material-icons">camera_roll</span></button>
+<section class="ed-rbar" aria-label="보조 도구">
+  <button class="lt" data-cmd="panel" title="속성 (Enter)"><span class="material-icons">tune</span></button>
+  <button class="lt" data-panel="tables" title="엔티티 목록"><span class="material-icons">assignment</span></button>
+  <button class="lt" data-panel="memos" title="메모"><span class="material-icons">chat_bubble_outline</span></button>
+  <button class="lt" data-panel="snapshots" title="스냅샷"><span class="material-icons">camera_roll</span></button>
   <button class="lt" data-panel="history" title="변경 이력"><span class="material-icons">history</span></button>
+  <button class="lt" data-panel="chat" title="메시지"><span class="material-icons">question_answer</span></button>
   <button class="lt" data-panel="comments" title="댓글"><span class="material-icons">forum</span><i class="rb-count" id="cmtCount"></i></button>
   <div class="rbar-bottom">
-    <button class="lt" data-cmd="minimap" title="Show / hide minimap"><span class="material-icons">picture_in_picture_alt</span></button>
-    <button class="lt" data-cmd="zoomin" title="Zoom in"><span class="material-icons">add_circle_outline</span></button>
-    <button class="lt" data-cmd="zoomout" title="Zoom out"><span class="material-icons">remove_circle_outline</span></button>
+    <button class="lt" data-cmd="minimap" title="미니맵 보기/숨기기"><span class="material-icons">picture_in_picture_alt</span></button>
+    <button class="lt" data-cmd="zoomin" title="확대"><span class="material-icons">add_circle_outline</span></button>
+    <button class="lt" data-cmd="zoomout" title="축소"><span class="material-icons">remove_circle_outline</span></button>
     <button class="lt" data-cmd="zoom100" title="Actual size (100%)"><span class="material-icons">center_focus_strong</span></button>
-    <button class="lt" data-cmd="fullscreen" title="Full screen"><span class="material-icons">fullscreen</span></button>
+    <button class="lt" data-cmd="fullscreen" title="전체 화면"><span class="material-icons">fullscreen</span></button>
   </div>
 </section>
 
-<section class="ed-bottom" aria-label="Diagram actions">
-  <button class="bb" data-cmd="domain"><span class="material-icons">content_paste</span>Domain</button>
-  <button class="bb" data-cmd="import"><span class="material-icons">move_to_inbox</span>Import</button>
-  <button class="bb" data-cmd="export"><span class="material-icons">outbox</span>Export</button>
+<section class="ed-bottom" aria-label="다이어그램 작업">
+  <button class="bb" data-cmd="domain"><span class="material-icons">content_paste</span>도메인</button>
+  <button class="bb" data-cmd="import"><span class="material-icons">move_to_inbox</span>가져오기</button>
+  <button class="bb" data-cmd="export"><span class="material-icons">outbox</span>내보내기</button>
   <button class="bb team-chip" data-cmd="team" id="teamChip"><span class="material-icons">groups</span><span id="teamChipText">팀 공유</span></button>
   <span class="peers" id="peers" aria-live="polite"></span>
-  <span class="saved" id="savedState">Saved in this browser</span>
+  <span class="saved" id="savedState">이 브라우저에 저장됨</span>
 </section>
 
-<aside class="ed-panel" id="panel" aria-label="Properties">
-  <div class="panel-bar"><span id="panelTitle">Diagram</span><button class="panel-close" data-cmd="closepanel" aria-label="Close panel"><span class="material-icons">close</span></button></div>
+<aside class="ed-panel" id="panel" aria-label="속성">
+  <div class="panel-bar"><span id="panelTitle">다이어그램</span><button class="panel-close" data-cmd="closepanel" aria-label="패널 닫기"><span class="material-icons">close</span></button></div>
   <div class="panel-body" id="panelBody"></div>
 </aside>
 
@@ -511,27 +513,27 @@ function renderLeft() {
   const common = `
   <button class="lt pal-btn" data-cmd="palette" title="다이어그램 종류: ${P.label} (바꾸려면 클릭)"><span class="material-icons">${P.icon}</span><span class="pal-caret">▾</span></button>
   <span class="lsep"></span>
-  <button class="lt" data-tool="select" title="Select (V)">${ICON.pointer}</button>
-  <button class="lt" data-tool="range" title="Range select (R)">${ICON.range}</button>
-  <button class="lt" data-cmd="fit" title="Fit diagram to screen"><span class="material-icons">crop_free</span></button>
-  <button class="lt" data-tool="hand" title="Move the view (H or hold Space)"><span class="material-icons">pan_tool</span></button>`;
+  <button class="lt" data-tool="select" title="선택 (V)">${ICON.pointer}</button>
+  <button class="lt" data-tool="range" title="범위 선택 (R)">${ICON.range}</button>
+  <button class="lt" data-cmd="fit" title="화면에 맞추기"><span class="material-icons">crop_free</span></button>
+  <button class="lt" data-tool="hand" title="화면 이동 (H 또는 Space 누른 채)"><span class="material-icons">pan_tool</span></button>`;
   let body;
   if (palette === 'erd') {
     body = `
   <div class="lgroup">
-    <button class="lt sm" data-ident="1" title="Identifying relation (child's key includes parent's key)">${ICON.ident}</button>
-    <button class="lt sm" data-ident="0" title="Non-identifying relation">${ICON.nonident}</button>
-    <button class="lt sm" data-cmd="arrange" title="Arrange tables automatically"><span class="material-icons">account_tree</span></button>
-    <button class="lt sm" data-cmd="color" title="Change table colour"><span class="material-icons">palette</span></button>
+    <button class="lt sm" data-ident="1" title="식별 관계 (자식의 기본키에 부모 키 포함)">${ICON.ident}</button>
+    <button class="lt sm" data-ident="0" title="비식별 관계">${ICON.nonident}</button>
+    <button class="lt sm" data-cmd="arrange" title="자동 정렬"><span class="material-icons">account_tree</span></button>
+    <button class="lt sm" data-cmd="color" title="테이블 색 바꾸기"><span class="material-icons">palette</span></button>
   </div>
   <button class="lt" data-tool="table" title="New table (T): click on the canvas"><span class="material-icons">table_chart</span></button>
   <button class="lt" data-tool="memo" title="New memo (M): click on the canvas"><span class="material-icons">description</span></button>
   <span class="lsep"></span>
   ${CARD_ORDER.map((c) => `<button class="lt" data-tool="rel:${c}" title="Relation: ${CARDS[c].label}. Click the parent table, then the child table.">${cardIcon(c)}</button>`).join('')}
   <span class="lsep"></span>
-  <button class="lt" data-view="both" title="Show logical and physical names">${ICON.both}</button>
-  <button class="lt" data-view="logical" title="Logical view">${ICON.L}</button>
-  <button class="lt" data-view="physical" title="Physical view">${ICON.P}</button>`;
+  <button class="lt" data-view="both" title="논리명 + 물리명">${ICON.both}</button>
+  <button class="lt" data-view="logical" title="논리명만">${ICON.L}</button>
+  <button class="lt" data-view="physical" title="물리명만">${ICON.P}</button>`;
   } else {
     const kinds = P.kinds.map((k) => `<button class="lt" data-tool="shape:${k}" title="${KINDS[k].label}: 캔버스를 클릭해 놓기">${kindIcon(k)}</button>`).join('');
     const links = (P.links || []).map((k) => `<button class="lt" data-tool="link:${k}" title="${LINK_PRESETS[k].label}: 시작 도형을 클릭한 뒤 끝 도형을 클릭 (도형 가장자리의 점을 끌어도 됩니다)">${linkIcon(k)}</button>`).join('');
@@ -550,18 +552,23 @@ function paletteMenu() {
   m.style.top = '';
   m.innerHTML = '<div class="pal-h">다이어그램 종류 (도구 모음)</div>' + Object.entries(PALETTES).map(([k, v]) => `<button data-pal="${k}" class="${k === palette ? 'on' : ''}"><span class="material-icons">${v.icon}</span>${v.label}</button>`).join('')
     + '<div class="pal-note">한 캔버스에 여러 종류를 섞어 그릴 수 있습니다.</div>';
-  m.classList.add('open');
+  m.classList.add('open'); m.style.width = '';
 }
 function moreShapesMenu(btn) {
   const m = $('palMenu');
   if (m.classList.contains('open') && m.classList.contains('more')) { m.classList.remove('open', 'more'); return; }
   const P = PALETTES[palette] || PALETTES.shapes;
-  const others = Object.keys(KINDS).filter((k) => !MORE_KINDS.includes(k) && !(P.kinds || []).includes(k) && KINDS[k].group !== 'seq');
-  const cell = (k) => `<button data-tool="shape:${k}" title="${KINDS[k].label}">${kindIcon(k)}<span>${KINDS[k].label}</span></button>`;
-  m.innerHTML = `<div class="pal-h">도형 더 보기 — 고른 뒤 캔버스를 클릭</div><div class="more-grid">${MORE_KINDS.map(cell).join('')}</div><div class="pal-h">다른 도구 모음의 도형</div><div class="more-grid">${others.map(cell).join('')}</div>`;
+  const all = [...new Set([...(P.kinds || []), ...Object.keys(KINDS).filter((k) => !MORE_KINDS.includes(k)), ...MORE_KINDS])];
+  const cell = (k) => `<button data-tool="shape:${k}" title="${KINDS[k].label}" aria-label="${KINDS[k].label}">${kindIcon(k)}</button>`;
+  m.innerHTML = `<div class="pal-h">모든 도형 — 고른 뒤 캔버스를 클릭</div><div class="more-grid">${all.map(cell).join('')}</div>`;
   m.classList.add('open', 'more');
-  const r = btn?.getBoundingClientRect();
-  m.style.top = r ? `${Math.max(8, Math.min(r.top - 40, innerHeight - 480))}px` : '';
+  m.style.top = '';
+  // fill the height first, then add columns (a column-flow grid does not size its own width)
+  const rows = Math.max(4, Math.floor((innerHeight - 88 - 40) / 40));
+  const cols = Math.ceil(all.length / rows);
+  const g = m.querySelector('.more-grid');
+  g.style.gridTemplateRows = `repeat(${rows}, 38px)`;
+  m.style.width = `${cols * 44 + 14}px`;
 }
 function setPalette(k, { remember = true } = {}) {
   if (!PALETTES[k]) return;
@@ -592,26 +599,28 @@ function renderCanvas() {
   if (pendingParent) $('nodes').querySelector(`[data-id="${CSS.escape(pendingParent)}"]`)?.classList.add('pending');
   rects = measure($('world'));
   drawRels();
-  $('title').textContent = D.name || 'Untitled';
-  document.title = `${D.name || 'Untitled'} - ${BRAND}`;
+  $('title').textContent = D.name || '제목 없음';
+  document.title = `${D.name || '제목 없음'} - ${BRAND}`;
   updateToolButtons();
   renderMinimap();
   renderA11y();
   renderRemote();
   renderBadges();
+  renderTableTools();
+  applyHover();
 }
 
 function drawRels() {
   const svg = $('rels');
-  drawRelations(D, svg, rects, sel.type === 'rel' ? sel.ids[0] : null, CANVAS_BG);
+  drawRelations(D, svg, rects, sel.type === 'rel' ? sel.ids[0] : null, canvasBg());
   if (!D.links.length && !D.msgs.length && !tempLink) return;
   const sm = shapesMap();
   const lsel = selectedSet('link'), gsel = selectedSet('msg');
   // number messages top to bottom, like a sequence diagram
   const order = D.msgs.map((m) => ({ m, y: (rects[m.from]?.y || 0) + (m.y || 0) })).sort((a, b) => a.y - b.y);
   const num = new Map(order.map((o, i) => [o.m.id, i + 1]));
-  let html = D.links.map((l) => linkSvg(l, rects, sm, { selected: lsel.has(l.id), bg: CANVAS_BG })).join('')
-    + D.msgs.map((m) => msgSvg(m, rects, sm, { selected: gsel.has(m.id), bg: CANVAS_BG, num: D.seqNumbers === false ? 0 : num.get(m.id) })).join('');
+  let html = D.links.map((l) => linkSvg(l, rects, sm, { selected: lsel.has(l.id), bg: canvasBg() })).join('')
+    + D.msgs.map((m) => msgSvg(m, rects, sm, { selected: gsel.has(m.id), bg: canvasBg(), num: D.seqNumbers === false ? 0 : num.get(m.id) })).join('');
   if (tempLink) html += `<line x1="${tempLink.x1}" y1="${tempLink.y1}" x2="${tempLink.x2}" y2="${tempLink.y2}" stroke="#8b7cf6" stroke-width="1.8" stroke-dasharray="5 4"/>`;
   svg.insertAdjacentHTML('beforeend', html);
 }
@@ -640,6 +649,7 @@ function updateToolButtons() {
   document.querySelectorAll('[data-ident]').forEach((b) => b.classList.toggle('on', (b.dataset.ident === '1') === identMode));
   $('btnGrid').classList.toggle('on', !!D.settings.grid);
   $('canvas').classList.toggle('grid', !!D.settings.grid);
+  $('canvas').classList.toggle('light', D.settings.theme === 'light');
   $('canvas').dataset.mode = tool.startsWith('rel:') ? 'rel' : tool;
   $('minimap').style.display = showMinimap ? '' : 'none';
 }
@@ -782,8 +792,8 @@ function setTool(t) {
   else if (t === 'msg:self') setHint('자기 호출: 참여자의 세로선을 원하는 높이에서 클릭하세요.');
   else if (t.startsWith('msg:')) setHint(`${MSG_KINDS[t.slice(4)]}: 보내는 참여자의 세로선을 원하는 높이에서 클릭하세요.`);
   else if (t.startsWith('rel:')) setHint(`${CARDS[t.slice(4)].label} (${identMode ? 'identifying' : 'non-identifying'}): click the parent table.`);
-  else if (t === 'table') setHint('Click on the canvas to place a new table.');
-  else if (t === 'memo') setHint('Click on the canvas to place a memo.');
+  else if (t === 'table') setHint('캔버스를 클릭해 새 테이블을 놓으세요.');
+  else if (t === 'memo') setHint('캔버스를 클릭해 메모를 놓으세요.');
   else setHint('');
   renderCanvas();
 }
@@ -797,6 +807,7 @@ function select(type, ids, additive = false) {
   } else {
     sel = { type: ids.length ? type : null, ids };
   }
+  if (!(sel.type === 'table' && sel.ids.length === 1 && selCol?.t === sel.ids[0])) selCol = null;
   if (panelView !== 'comments') panelView = 'auto';
   // only update highlights so the clicked element survives (keeps double-click working)
   const ts = selectedSet('table'), ms = selectedSet('memo'), ss = selectedSet('shape');
@@ -804,6 +815,7 @@ function select(type, ids, additive = false) {
   $('nodes').querySelectorAll('.erd-memo').forEach((el) => el.classList.toggle('sel', ms.has(el.dataset.memo)));
   $('nodes').querySelectorAll('.erd-shape').forEach((el) => el.classList.toggle('sel', ss.has(el.dataset.shape)));
   team.selection?.(sel);
+  renderTableTools();
   // connectors only change colour, so the element under the pointer survives for a double-click
   if (prevType === 'rel' || sel.type === 'rel') drawRels();
   else {
@@ -897,8 +909,8 @@ function createMsg(from, to, y, kind) {
 
 function createRelation(parentId, childId) {
   const parent = tableById(parentId);
-  if (!parent.columns.some((c) => c.pk)) { toast('The parent table needs a primary key (PK) first.'); return false; }
-  if (parentId === childId && identMode) toast('A table cannot identify itself, so this relation is non-identifying.');
+  if (!parent.columns.some((c) => c.pk)) { toast('부모 테이블에 기본키(PK)가 먼저 있어야 해요.'); return false; }
+  if (parentId === childId && identMode) toast('자기 자신을 참조하는 관계는 식별 관계가 될 수 없어 비식별 관계로 만들었어요.');
   const card = tool.slice(4);
   const id = uid('r');
   mutate('Add relation', () => {
@@ -906,6 +918,230 @@ function createRelation(parentId, childId) {
     sel = { type: 'rel', ids: [id] };
   });
   return true;
+}
+
+// ------------------------------------------------------------------ table tools (buttons around a selected table and row)
+let selCol = null; // { t: table id, c: column id } — the row picked inside the one selected table
+let hoverKey = '';
+const TT_ICON = (n) => `<span class="material-icons">${n}</span>`;
+function soleTable() { return sel.type === 'table' && sel.ids.length === 1 ? tableById(sel.ids[0]) : null; }
+function renderTableTools() {
+  const box = $('ttools');
+  if (!box) return;
+  const t = soleTable();
+  const r = t && rects[t.id];
+  $('nodes').querySelectorAll('tr.rowsel').forEach((x) => x.classList.remove('rowsel'));
+  $('nodes').querySelectorAll('.cellsel').forEach((x) => x.classList.remove('cellsel'));
+  if (!t || !r || readOnlyNow()) { box.innerHTML = ''; return; }
+  if (selCol && (selCol.t !== t.id || !t.columns.some((c) => c.id === selCol.c))) selCol = null;
+  let html = `<div class="tt-bar tt-l" style="left:${r.x}px;top:${r.y - 26}px">
+<button class="tt-b tt-pk" data-tt="addpk" title="기본키 컬럼 추가">${TT_ICON('add')}</button><button class="tt-b tt-col" data-tt="addcol" title="컬럼 추가">${TT_ICON('add')}</button></div>
+<div class="tt-bar tt-r" style="left:${r.x + r.w}px;top:${r.y - 26}px">
+<button class="tt-b" data-tt="dup" title="테이블 복제">${TT_ICON('content_copy')}</button><button class="tt-b" data-tt="color" title="색상">${TT_ICON('palette')}</button><button class="tt-b" data-tt="info" title="속성">${TT_ICON('info')}</button><button class="tt-b" data-tt="del" title="테이블 삭제">${TT_ICON('delete')}</button></div>`;
+  if (selCol && r.rows[selCol.c] != null) {
+    const y = r.y + r.rows[selCol.c];
+    const i = t.columns.findIndex((c) => c.id === selCol.c);
+    const trEl = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(t.id)}"] tr[data-col="${CSS.escape(selCol.c)}"]`);
+    trEl?.classList.add('rowsel');
+    if (trEl && selCol.f) trEl.querySelector(`[data-f="${selCol.f}"]`)?.classList.add('cellsel');
+    html += `<div class="row-grip" data-grip="${esc(selCol.c)}" style="left:${r.x - 22}px;top:${y - 10}px" title="끌어서 순서 바꾸기 · 다른 테이블로 끌면 관계 만들기">${TT_ICON('drag_indicator')}</div>
+<div class="tt-bar tt-row" style="left:${r.x + r.w + 6}px;top:${y - 10}px">
+<button class="tt-b" data-rt="info" title="컬럼 속성">${TT_ICON('info')}</button><button class="tt-b" data-rt="del" title="컬럼 삭제">${TT_ICON('delete')}</button>${i > 0 ? `<button class="tt-b" data-rt="up" title="위로">${TT_ICON('arrow_upward')}</button>` : ''}${i < t.columns.length - 1 ? `<button class="tt-b" data-rt="down" title="아래로">${TT_ICON('arrow_downward')}</button>` : ''}</div>`;
+  }
+  box.innerHTML = html;
+}
+function rowCells(tr) { return [...tr.querySelectorAll('[data-f]')]; }
+function selCellEl() {
+  if (!selCol) return null;
+  const tr = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(selCol.t)}"] tr[data-col="${CSS.escape(selCol.c)}"]`);
+  return tr && (tr.querySelector(`[data-f="${selCol.f}"]`) || rowCells(tr)[0]);
+}
+// move the selected cell by rows (dr) or by cells within the row (dc)
+function moveCell(dr, dc) {
+  const t = soleTable();
+  if (!t || !selCol) return false;
+  const tEl = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(t.id)}"]`);
+  const rows = [...tEl.querySelectorAll('tr[data-col]')];
+  let ri = rows.findIndex((r) => r.dataset.col === selCol.c);
+  if (ri < 0) return false;
+  let cells = rowCells(rows[ri]);
+  let ci = Math.max(0, cells.findIndex((c) => c.dataset.f === selCol.f));
+  if (dr) ri = Math.max(0, Math.min(rows.length - 1, ri + dr));
+  if (dc) { ci += dc; if (ci < 0) { if (ri > 0) { ri--; ci = 1e9; } else ci = 0; } else if (ci >= cells.length) { if (ri < rows.length - 1) { ri++; ci = 0; } else ci = cells.length - 1; } }
+  cells = rowCells(rows[ri]);
+  ci = Math.min(ci, cells.length - 1);
+  selCol = { t: t.id, c: rows[ri].dataset.col, f: cells[ci]?.dataset.f };
+  renderTableTools();
+  return true;
+}
+function cellKeys(e) {
+  if (!selCol || !soleTable() || readOnlyNow()) return false;
+  const k = e.key;
+  if (k === 'ArrowUp') return moveCell(-1, 0);
+  if (k === 'ArrowDown') return moveCell(1, 0);
+  if (k === 'ArrowLeft') return moveCell(0, -1);
+  if (k === 'ArrowRight' || (k === 'Tab' && !e.shiftKey)) return moveCell(0, 1);
+  if (k === 'Tab') return moveCell(0, -1);
+  const cell = selCellEl();
+  if (!cell) return false;
+  if (k === 'Enter' || k === 'F2' || (k === ' ' && cell.dataset.f === 'nn')) { inlineEdit(selCol.t, cell); return true; }
+  if (k.length === 1) { if (cell.dataset.f !== 'nn') inlineEdit(selCol.t, cell, k); return true; }
+  if (k === 'Delete' || k === 'Backspace') { const t = soleTable(); const c = selCol.c; selCol = null; deleteColumn(t, c); return true; }
+  return false;
+}
+function readOnlyNow() { return !!team.readOnly; }
+
+function deleteColumn(t, cid) {
+  mutate('Delete column', () => {
+    t.columns = t.columns.filter((c) => c.id !== cid);
+    D.relations = D.relations.filter((rel) => !(rel.to === t.id && rel.cols.some((p) => p.child === cid)));
+  });
+}
+function moveColumn(t, cid, to) {
+  const from = t.columns.findIndex((c) => c.id === cid);
+  to = Math.max(0, Math.min(t.columns.length - 1, to));
+  if (from < 0 || from === to) return;
+  mutate('Move column', () => { const [c] = t.columns.splice(from, 1); t.columns.splice(to, 0, c); });
+}
+function addColumnInline(t, pk) {
+  const id = uid('c');
+  let n = t.columns.length + 1;
+  while (t.columns.some((c) => c.physical === `column_${n}`)) n++;
+  mutate(pk ? 'Add key column' : 'Add column', () => {
+    const c = { id, logical: pk ? '번호' : `컬럼${n}`, physical: pk ? (t.columns.some((x) => x.physical === 'id') ? `${t.physical}_no` : 'id') : `column_${n}`, type: pk ? 'BIGINT' : 'VARCHAR(255)', domainId: '', pk, nn: pk, uq: false, ai: false, def: '', comment: '' };
+    if (pk) { let at = -1; t.columns.forEach((x, i) => { if (x.pk) at = i; }); t.columns.splice(at + 1, 0, c); } else t.columns.push(c);
+  });
+  selCol = { t: t.id, c: id, f: 'logical' };
+  renderTableTools();
+  const cell = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(t.id)}"] tr[data-col="${CSS.escape(id)}"] [data-f]`);
+  if (cell) inlineEdit(t.id, cell);
+}
+function colorPop(btn, t) {
+  document.querySelector('.tt-pop')?.remove();
+  const pop = document.createElement('div');
+  pop.className = 'tt-pop';
+  pop.innerHTML = Object.entries(THEMES).map(([k, v]) => `<button data-color="${k}" style="background:${v.head}" class="${t.color === k ? 'on' : ''}" title="${k}"></button>`).join('');
+  const r = btn.getBoundingClientRect();
+  Object.assign(pop.style, { left: r.left + 'px', top: r.bottom + 4 + 'px' });
+  document.body.appendChild(pop);
+  pop.addEventListener('pointerdown', (e) => e.stopPropagation());
+  pop.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-color]');
+    if (b) mutate('Change colour', () => { t.color = b.dataset.color; });
+    pop.remove();
+  });
+  setTimeout(() => document.addEventListener('pointerdown', () => pop.remove(), { once: true }));
+}
+function tableTool(act, btn) {
+  const t = soleTable();
+  if (!t) return;
+  switch (act) {
+    case 'addpk': addColumnInline(t, true); break;
+    case 'addcol': addColumnInline(t, false); break;
+    case 'dup': duplicateTable(t); break;
+    case 'color': colorPop(btn, t); break;
+    case 'info': openPanelMobile(); document.body.classList.add('panel-open'); focusPanelField('[data-k="t.logical"]'); break;
+    case 'del': deleteSelection(); break;
+  }
+}
+function rowTool(act) {
+  const t = soleTable();
+  if (!t || !selCol) return;
+  const i = t.columns.findIndex((c) => c.id === selCol.c);
+  if (act === 'info') { openPanelMobile(); document.body.classList.add('panel-open'); focusPanelField(`[data-k="c.logical"][data-col="${CSS.escape(selCol.c)}"]`); }
+  else if (act === 'del') { const c = selCol.c; selCol = null; deleteColumn(t, c); }
+  else if (act === 'up') moveColumn(t, selCol.c, i - 1);
+  else if (act === 'down') moveColumn(t, selCol.c, i + 1);
+}
+
+// hovering a key column lights up the matching column on the other side of its relations
+function fkLinks(tid, cid) {
+  const out = [];
+  for (const r of D.relations) for (const p of r.cols) {
+    if ((r.to === tid && p.child === cid) || (r.from === tid && p.parent === cid)) out.push({ r, p });
+  }
+  return out;
+}
+function applyHover() {
+  const nodes = $('nodes');
+  nodes.querySelectorAll('.fk-hl').forEach((x) => x.classList.remove('fk-hl', 'fk-hl-p', 'fk-hl-c'));
+  $('rels').querySelectorAll('.rel.hl').forEach((x) => x.classList.remove('hl'));
+  if (!hoverKey) return;
+  const [tid, cid] = hoverKey.split('\n');
+  const row = (t, c) => nodes.querySelector(`.erd-table[data-id="${CSS.escape(t)}"] tr[data-col="${CSS.escape(c)}"]`);
+  for (const { r, p } of fkLinks(tid, cid)) {
+    row(r.from, p.parent)?.classList.add('fk-hl', 'fk-hl-p');
+    row(r.to, p.child)?.classList.add('fk-hl', 'fk-hl-c');
+    $('rels').querySelector(`.rel[data-rel="${CSS.escape(r.id)}"]`)?.classList.add('hl');
+  }
+}
+function hoverAt(e) {
+  const tr = e.target.closest?.('.erd-table tr[data-col]');
+  const tid = tr?.closest('.erd-table')?.dataset.id;
+  const k = tr && fkLinks(tid, tr.dataset.col).length ? `${tid}\n${tr.dataset.col}` : '';
+  if (k !== hoverKey) { hoverKey = k; applyHover(); }
+}
+
+// dragging a row's grip: inside its table it reorders, onto another table it makes a relation
+function relZones(show) {
+  let z = $('relZones');
+  if (!show) { z?.remove(); return; }
+  if (!z) {
+    z = document.createElement('div');
+    z.id = 'relZones'; z.className = 'relzones';
+    z.innerHTML = '<div class="rz" data-zone="1">식별 관계<small>외래키가 기본키가 됨 · 실선</small></div><div class="rz" data-zone="0">비식별 관계<small>일반 컬럼으로 추가 · 점선</small></div>';
+    $('canvas').appendChild(z);
+  }
+  return z;
+}
+function gripMove(e, w) {
+  const d = drag;
+  const src = rects[d.t.id];
+  const inside = w.x >= src.x - 30 && w.x <= src.x + src.w + 30 && w.y >= src.y && w.y <= src.y + src.h;
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const zone = under?.closest?.('[data-zone]');
+  $('relZones')?.querySelectorAll('.rz').forEach((x) => x.classList.toggle('on', x === zone));
+  if (zone) return;
+  const tEl = under?.closest?.('.erd-table');
+  const target = tEl && tEl.dataset.id !== d.t.id ? tEl.dataset.id : null;
+  if (inside && !d.rel) {
+    // reorder: find the row slot under the pointer
+    const ids = d.t.columns.map((c) => c.id);
+    let to = ids.length - 1;
+    for (let i = 0; i < ids.length; i++) if (w.y < src.y + (src.rows[ids[i]] ?? 0)) { to = i; break; }
+    d.to = to;
+    const ref = ids[to];
+    const y = src.y + (src.rows[ref] ?? src.h) + (to > ids.indexOf(d.cid) ? 10 : -10);
+    tempLink = { x1: src.x, y1: y, x2: src.x + src.w, y2: y };
+    drawRels();
+    return;
+  }
+  d.rel = true; d.to = null;
+  $('nodes').querySelectorAll('.erd-table.rel-tgt').forEach((x) => x.classList.remove('rel-tgt'));
+  $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(d.t.id)}"]`)?.classList.add('rel-src');
+  if (target) { d.target = target; tEl.classList.add('rel-tgt'); relZones(true); }
+  else if (d.target) $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(d.target)}"]`)?.classList.add('rel-tgt');
+  tempLink = { x1: src.x + src.w, y1: src.y + (src.rows[d.cid] ?? 14), x2: w.x, y2: w.y };
+  drawRels();
+}
+function gripUp(e, d) {
+  tempLink = null;
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const zone = under?.closest?.('[data-zone]');
+  const tEl = under?.closest?.('.erd-table');
+  relZones(false);
+  $('nodes').querySelectorAll('.rel-src,.rel-tgt').forEach((x) => x.classList.remove('rel-src', 'rel-tgt'));
+  if (!d.rel) { if (d.to != null) moveColumn(d.t, d.cid, d.to); else drawRels(); return; }
+  const target = zone ? d.target : tEl && tEl.dataset.id !== d.t.id ? tEl.dataset.id : null;
+  if (!target) { drawRels(); return; }
+  if (!d.t.columns.some((c) => c.pk)) { toast('부모 테이블에 기본키(PK)가 먼저 있어야 해요.'); drawRels(); return; }
+  const ident = zone ? zone.dataset.zone === '1' : false;
+  const id = uid('r');
+  mutate(ident ? 'Add identifying relation' : 'Add relation', () => {
+    D.relations.push({ id, from: d.t.id, to: target, card: 'z-n', identifying: ident, cols: [] });
+    sel = { type: 'rel', ids: [id] };
+  });
+  toast(`${d.t.logical || d.t.physical} → ${tableById(target)?.logical || ''}: ${ident ? '식별' : '비식별'} 관계를 만들었어요.`);
 }
 
 let lastDownTarget = null;
@@ -920,6 +1156,10 @@ function onPointerDown(e) {
     return;
   }
   if (e.target.closest('.minimap')) { minimapJump(e); drag = { kind: 'mini' }; canvas.setPointerCapture(e.pointerId); return; }
+  const ttb = e.target.closest('[data-tt],[data-rt]');
+  if (ttb) { e.preventDefault(); if (ttb.dataset.tt) tableTool(ttb.dataset.tt, ttb); else rowTool(ttb.dataset.rt); return; }
+  const grip = e.target.closest('[data-grip]');
+  if (grip && soleTable()) { drag = { kind: 'grip', t: soleTable(), cid: grip.dataset.grip, to: null }; canvas.setPointerCapture(e.pointerId); return; }
   const w = toWorld(e);
   const tEl = e.target.closest('.erd-table');
   const mEl = e.target.closest('.erd-memo');
@@ -936,9 +1176,9 @@ function onPointerDown(e) {
     if (!tEl) { setTool('select'); return; }
     const id = tEl.dataset.id;
     if (!pendingParent) {
-      if (!tableById(id).columns.some((c) => c.pk)) { toast('The parent table needs a primary key (PK) first.'); return; }
+      if (!tableById(id).columns.some((c) => c.pk)) { toast('부모 테이블에 기본키(PK)가 먼저 있어야 해요.'); return; }
       pendingParent = id;
-      setHint('Now click the child table (the one that gets the foreign key).');
+      setHint('이제 자식 테이블(외래키를 받을 테이블)을 클릭하세요.');
       renderCanvas();
     } else {
       const p = pendingParent;
@@ -1007,7 +1247,15 @@ function onPointerDown(e) {
   if (tEl || mEl || sEl) {
     const type = tEl ? 'table' : mEl ? 'memo' : 'shape';
     const id = tEl ? tEl.dataset.id : mEl ? mEl.dataset.memo : sEl.dataset.shape;
+    const wasSole = type === 'table' && sel.type === 'table' && sel.ids.length === 1 && sel.ids[0] === id;
+    const rowEl = type === 'table' ? e.target.closest('tr[data-col]') : null;
+    let clickCell = null;
+    if (type === 'table' && !e.shiftKey) {
+      if (rowEl && wasSole && selCol?.c === rowEl.dataset.col) clickCell = e.target.closest('[data-f]');
+      selCol = rowEl ? { t: id, c: rowEl.dataset.col, f: e.target.closest('[data-f]')?.dataset.f || rowCells(rowEl)[0]?.dataset.f } : null;
+    }
     if (!(sel.type === type && sel.ids.includes(id)) || e.shiftKey) select(type, [id], e.shiftKey);
+    else if (type === 'table') renderTableTools();
     let items = sel.ids.map((i) => objById(sel.type, i)).filter(Boolean);
     if (sel.type === 'shape') {
       // a frame or group carries what lies inside it
@@ -1019,7 +1267,7 @@ function onPointerDown(e) {
     }
     const elOf = (o) => (o.columns ? $('nodes').querySelector(`[data-id="${CSS.escape(o.id)}"]`)
       : o.kind ? $('nodes').querySelector(`[data-shape="${CSS.escape(o.id)}"]`) : $('nodes').querySelector(`[data-memo="${CSS.escape(o.id)}"]`));
-    drag = { kind: 'move', items: items.map((o) => ({ o, x0: o.x, y0: o.y, el: elOf(o) })), sx: w.x, sy: w.y, before: snap(), moved: false };
+    drag = { kind: 'move', items: items.map((o) => ({ o, x0: o.x, y0: o.y, el: elOf(o) })), sx: w.x, sy: w.y, before: snap(), moved: false, clickCell, tid: id };
     canvas.setPointerCapture(e.pointerId);
     return;
   }
@@ -1053,7 +1301,7 @@ function lifelineAt(w) {
 function onPointerMove(e) {
   if (team.shared && e.pointerType !== 'touch') { const w0 = toWorld(e); team.cursor(w0.x, w0.y); }
   if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (!drag) return;
+  if (!drag) { if (e.pointerType !== 'touch') hoverAt(e); return; }
   if (drag.kind === 'pinch' && pointers.size === 2) {
     const [a, b] = [...pointers.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y);
@@ -1079,6 +1327,7 @@ function onPointerMove(e) {
       if (rects[it.o.id]) { rects[it.o.id].x = it.o.x; rects[it.o.id].y = it.o.y; }
     }
     drawRels();
+    renderTableTools();
     renderMinimap();
     team.live?.(drag.items.map((it) => [it.o.id, it.o.x, it.o.y]));
   } else if (drag.kind === 'sresize') {
@@ -1101,6 +1350,8 @@ function onPointerMove(e) {
       if (el) el.style.transform = deg ? `rotate(${deg}deg)` : '';
       setHint(`회전 ${deg}°`);
     }
+  } else if (drag.kind === 'grip') {
+    gripMove(e, w);
   } else if (drag.kind === 'link') {
     tempLink = { x1: drag.x0, y1: drag.y0, x2: w.x, y2: w.y };
     drawRels();
@@ -1132,6 +1383,8 @@ function onPointerUp(e) {
   $('canvas').classList.remove('panning');
   if (d.kind === 'pan') { save(); return; }
   if (d.kind === 'move' && d.moved) { commit(d.before, 'Move'); renderMinimap(); }
+  if (d.kind === 'move' && !d.moved && d.clickCell && d.clickCell.isConnected) inlineEdit(d.tid, d.clickCell);
+  if (d.kind === 'grip') gripUp(e, d);
   if (d.kind === 'resize') { commit(d.before, 'Resize memo'); renderCanvas(); }
   if (d.kind === 'sresize') { if (d.moved) commit(d.before, 'Resize shape'); renderCanvas(); }
   if (d.kind === 'srot') { setHint(''); if (d.moved) commit(d.before, 'Rotate shape'); renderCanvas(); }
@@ -1221,7 +1474,7 @@ function editableCells(tid) {
 function placeOver(el, r, minW) {
   Object.assign(el.style, { left: r.left + 'px', top: r.top + 'px', width: Math.max(r.width, minW) + 'px', height: r.height + 'px' });
 }
-function inlineEdit(tid, cell) {
+function inlineEdit(tid, cell, typed) {
   closeInline(true);
   const t = tableById(tid);
   if (!t) return;
@@ -1239,8 +1492,10 @@ function inlineEdit(tid, cell) {
   placeOver(inp, cell.getBoundingClientRect(), 70);
   inp.style.fontSize = Math.max(11, 15 * viewport.zoom) + 'px';
   document.body.appendChild(inp);
-  inp.focus(); inp.select();
+  inp.focus();
+  if (typed != null) { inp.value = typed; } else inp.select();
   const key = cellKey(cell);
+  if (colId) selCol = { t: tid, c: colId, f };
   inline = {
     el: inp,
     commit: () => {
@@ -1259,6 +1514,11 @@ function inlineEdit(tid, cell) {
     e.stopPropagation();
     if (e.key === 'Enter') { e.preventDefault(); closeInline(true); }
     else if (e.key === 'Escape') { e.preventDefault(); closeInline(false); }
+    else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && colId) {
+      e.preventDefault();
+      closeInline(true);
+      if (moveCell(e.key === 'ArrowUp' ? -1 : 1, 0)) { const n = selCellEl(); if (n && n.dataset.f !== 'nn') inlineEdit(tid, n); }
+    }
     else if (e.key === 'Tab') {
       e.preventDefault();
       const keys = editableCells(tid).map(cellKey);
@@ -1396,27 +1656,27 @@ function panelTable(t) {
     return `<div class="col-card${c.pk ? ' is-pk' : ''}" data-colcard="${esc(c.id)}">
   <div class="cc-row">
     <span class="cc-no">${i + 1}</span>
-    <input data-k="c.logical" data-col="${esc(c.id)}" value="${esc(c.logical)}" placeholder="logical name" aria-label="Logical name">
-    <input data-k="c.physical" data-col="${esc(c.id)}" value="${esc(c.physical)}" placeholder="physical_name" aria-label="Physical name" class="mono">
+    <input data-k="c.logical" data-col="${esc(c.id)}" value="${esc(c.logical)}" placeholder="논리명" aria-label="논리명">
+    <input data-k="c.physical" data-col="${esc(c.id)}" value="${esc(c.physical)}" placeholder="physical_name" aria-label="물리명" class="mono">
   </div>
   <div class="cc-row">
-    <select data-k="c.domainId" data-col="${esc(c.id)}" aria-label="Domain" title="Domain">${domOpts(c)}</select>
-    <input data-k="c.type" data-col="${esc(c.id)}" value="${esc(dom ? dom.type : c.type)}" list="typeList" aria-label="Data type" class="mono"${dom || fk ? ' disabled' : ''} title="${fk ? 'Comes from the parent key' : dom ? 'Set by the domain' : 'Data type'}">
+    <select data-k="c.domainId" data-col="${esc(c.id)}" aria-label="도메인" title="도메인">${domOpts(c)}</select>
+    <input data-k="c.type" data-col="${esc(c.id)}" value="${esc(dom ? dom.type : c.type)}" list="typeList" aria-label="데이터 타입" class="mono"${dom || fk ? ' disabled' : ''} title="${fk ? '부모 키에서 옴' : dom ? '도메인이 정함' : 'Data type'}">
   </div>
   <div class="cc-row flags">
-    <label class="flag pk" title="Primary key"><input type="checkbox" data-k="c.pk" data-col="${esc(c.id)}"${c.pk ? ' checked' : ''}>PK</label>
-    <span class="flag fk${fk ? ' on' : ''}" title="Foreign key (set by relations)">FK</span>
-    <label class="flag" title="Not null"><input type="checkbox" data-k="c.nn" data-col="${esc(c.id)}"${c.nn ? ' checked' : ''}${c.pk ? ' disabled' : ''}>NN</label>
-    <label class="flag" title="Unique"><input type="checkbox" data-k="c.uq" data-col="${esc(c.id)}"${c.uq ? ' checked' : ''}>UQ</label>
-    <label class="flag" title="Auto increment"><input type="checkbox" data-k="c.ai" data-col="${esc(c.id)}"${c.ai ? ' checked' : ''}${fk ? ' disabled' : ''}>AI</label>
+    <label class="flag pk" title="기본키"><input type="checkbox" data-k="c.pk" data-col="${esc(c.id)}"${c.pk ? ' checked' : ''}>PK</label>
+    <span class="flag fk${fk ? ' on' : ''}" title="외래키 (관계로 정해짐)">FK</span>
+    <label class="flag" title="NOT NULL"><input type="checkbox" data-k="c.nn" data-col="${esc(c.id)}"${c.nn ? ' checked' : ''}${c.pk ? ' disabled' : ''}>NN</label>
+    <label class="flag" title="중복 불가 (UNIQUE)"><input type="checkbox" data-k="c.uq" data-col="${esc(c.id)}"${c.uq ? ' checked' : ''}>UQ</label>
+    <label class="flag" title="자동 증가"><input type="checkbox" data-k="c.ai" data-col="${esc(c.id)}"${c.ai ? ' checked' : ''}${fk ? ' disabled' : ''}>AI</label>
     <span class="grow"></span>
-    <button class="mini" data-act="colup" data-col="${esc(c.id)}" title="Move up"><span class="material-icons">arrow_upward</span></button>
-    <button class="mini" data-act="coldown" data-col="${esc(c.id)}" title="Move down"><span class="material-icons">arrow_downward</span></button>
-    <button class="mini danger" data-act="coldel" data-col="${esc(c.id)}" title="Delete column"><span class="material-icons">delete_outline</span></button>
+    <button class="mini" data-act="colup" data-col="${esc(c.id)}" title="위로"><span class="material-icons">arrow_upward</span></button>
+    <button class="mini" data-act="coldown" data-col="${esc(c.id)}" title="아래로"><span class="material-icons">arrow_downward</span></button>
+    <button class="mini danger" data-act="coldel" data-col="${esc(c.id)}" title="컬럼 삭제"><span class="material-icons">delete_outline</span></button>
   </div>
   <div class="cc-row">
-    <input data-k="c.def" data-col="${esc(c.id)}" value="${esc(c.def)}" placeholder="default" aria-label="Default value" class="mono">
-    <input data-k="c.comment" data-col="${esc(c.id)}" value="${esc(c.comment)}" placeholder="comment" aria-label="Comment">
+    <input data-k="c.def" data-col="${esc(c.id)}" value="${esc(c.def)}" placeholder="기본값" aria-label="기본값" class="mono">
+    <input data-k="c.comment" data-col="${esc(c.id)}" value="${esc(c.comment)}" placeholder="설명" aria-label="설명">
   </div>
 </div>`;
   }).join('');
@@ -1425,15 +1685,15 @@ function panelTable(t) {
     return `<li><button class="link" data-act="selrel" data-rel="${esc(r.id)}">${r.from === t.id ? '→' : '←'} ${esc(other?.physical)} <small>${esc(CARDS[r.card].label)}${r.identifying ? ', identifying' : ''}</small></button></li>`;
   }).join('');
   return `<div class="pf">
-  <label>Logical name<input data-k="t.logical" value="${esc(t.logical)}"></label>
-  <label>Physical name<input data-k="t.physical" value="${esc(t.physical)}" class="mono"></label>
-  <label>Comment<input data-k="t.comment" value="${esc(t.comment)}"></label>
-  <div class="lbl">Colour</div>${colorSwatches(t.color, 'table')}
-  <div class="cols-head"><span>Columns (${t.columns.length})</span><button class="btn sm" data-act="coladd"><span class="material-icons">add</span>Column</button></div>
-  ${cols || '<p class="muted">No columns yet.</p>'}
+  <label>논리명<input data-k="t.logical" value="${esc(t.logical)}"></label>
+  <label>물리명<input data-k="t.physical" value="${esc(t.physical)}" class="mono"></label>
+  <label>설명<input data-k="t.comment" value="${esc(t.comment)}"></label>
+  <div class="lbl">색</div>${colorSwatches(t.color, 'table')}
+  <div class="cols-head"><span>Columns (${t.columns.length})</span><button class="btn sm" data-act="coladd"><span class="material-icons">add</span>컬럼</button></div>
+  ${cols || '<p class="muted">아직 컬럼이 없습니다.</p>'}
   <datalist id="typeList">${TYPE_LIST.map((x) => `<option value="${x}">`).join('')}</datalist>
-  ${rels ? `<div class="lbl">Relations</div><ul class="plain">${rels}</ul>` : ''}
-  <div class="row-btns"><button class="btn" data-act="dupTable"><span class="material-icons">content_copy</span>Duplicate</button><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>Delete table</button></div>
+  ${rels ? `<div class="lbl">관계</div><ul class="plain">${rels}</ul>` : ''}
+  <div class="row-btns"><button class="btn" data-act="dupTable"><span class="material-icons">content_copy</span>복제</button><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>테이블 삭제</button></div>
 </div>`;
 }
 
@@ -1445,24 +1705,24 @@ function panelRel(r) {
   }).join('');
   return `<div class="pf">
   <p class="rel-sum"><b>${esc(p.logical || p.physical)}</b> (parent) → <b>${esc(c.logical || c.physical)}</b> (child)</p>
-  <div class="lbl">Cardinality</div>
+  <div class="lbl">카디널리티</div>
   <div class="card-grid">${CARD_ORDER.map((k) => `<button class="card-opt${k === r.card ? ' on' : ''}" data-act="card" data-card="${k}" title="${CARDS[k].label}">${cardIcon(k)}<span>${CARDS[k].label}</span></button>`).join('')}</div>
-  <div class="lbl">Type</div>
+  <div class="lbl">종류</div>
   <div class="seg">
-    <button class="${r.identifying ? 'on' : ''}" data-act="ident" data-v="1"${r.from === r.to ? ' disabled' : ''}>Identifying</button>
-    <button class="${!r.identifying ? 'on' : ''}" data-act="ident" data-v="0">Non-identifying</button>
+    <button class="${r.identifying ? 'on' : ''}" data-act="ident" data-v="1"${r.from === r.to ? ' disabled' : ''}>식별</button>
+    <button class="${!r.identifying ? 'on' : ''}" data-act="ident" data-v="0">비식별</button>
   </div>
-  <p class="muted">Identifying: the foreign key is part of the child's primary key (solid line). Non-identifying: it is a normal column (dashed line).</p>
-  <div class="lbl">Foreign key columns</div><ul class="plain">${pairs || '<li class="muted">The parent has no primary key.</li>'}</ul>
-  <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>Delete relation</button></div>
+  <p class="muted">식별: 외래키가 자식 테이블의 기본키에 포함됩니다 (실선). 비식별: 일반 컬럼으로 들어갑니다 (점선).</p>
+  <div class="lbl">외래키 컬럼</div><ul class="plain">${pairs || '<li class="muted">부모 테이블에 기본키가 없습니다.</li>'}</ul>
+  <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>관계 삭제</button></div>
 </div>`;
 }
 
 function panelMemo(m) {
   return `<div class="pf">
-  <label>Text<textarea data-k="m.text" rows="7">${esc(m.text)}</textarea></label>
-  <div class="lbl">Colour</div>${colorSwatches(m.color, 'memo')}
-  <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>Delete memo</button></div>
+  <label>내용<textarea data-k="m.text" rows="7">${esc(m.text)}</textarea></label>
+  <div class="lbl">색</div>${colorSwatches(m.color, 'memo')}
+  <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>메모 삭제</button></div>
 </div>`;
 }
 
@@ -1520,28 +1780,47 @@ function panelMsg(m) {
 </div>`;
 }
 
+let entQ = '', entSort = { k: 'logical', dir: 1 };
+function entityRows() {
+  const q = entQ.trim().toLowerCase();
+  const list = D.tables.filter((t) => !q || `${t.logical} ${t.physical}`.toLowerCase().includes(q))
+    .sort((a, b) => entSort.dir * String(a[entSort.k] || '').localeCompare(String(b[entSort.k] || ''), 'ko'));
+  return list.map((t) => `<tr><td><button class="link" data-act="goto" data-id="${esc(t.id)}"><span class="dot" style="background:${(THEMES[t.color] || THEMES.default).head}"></span>${esc(t.logical || t.physical)}</button></td><td class="mono"><button class="link" data-act="goto" data-id="${esc(t.id)}">${esc(t.physical)}</button></td><td><button class="mini danger" data-act="entdel" data-id="${esc(t.id)}" title="삭제"><span class="material-icons">close</span></button></td></tr>`).join('')
+    || `<tr><td colspan="3" class="muted">${D.tables.length ? '찾는 테이블이 없습니다.' : '아직 테이블이 없습니다.'}</td></tr>`;
+}
 function panelDiagram() {
-  const list = D.tables.map((t) => `<li><button class="link" data-act="goto" data-id="${esc(t.id)}"><span class="dot" style="background:${(THEMES[t.color] || THEMES.default).head}"></span>${esc(t.logical || t.physical)} <small class="mono">${esc(t.physical)}</small></button></li>`).join('');
+  const arrow = (k) => (entSort.k === k ? (entSort.dir > 0 ? ' ▼' : ' ▲') : '');
   return `<div class="pf">
-  <label>Diagram name<input data-k="d.name" value="${esc(D.name)}"></label>
-  <label>Description<input data-k="d.description" value="${esc(D.description || '')}"></label>
-  <p class="muted">${D.tables.length} tables · ${D.relations.length} relations · ${D.memos.length} memos · ${D.domains.length} domains</p>
-  <div class="cols-head"><span>Tables</span><button class="btn sm" data-act="newtable"><span class="material-icons">add</span>Table</button></div>
-  <ul class="plain tlist">${list || '<li class="muted">No tables yet. Pick the table tool on the left and click the canvas.</li>'}</ul>
-  <div class="lbl">How to</div>
-  <ul class="help">
-    <li>Double-click the canvas or use the table tool to add a table.</li>
-    <li>Pick a relation tool on the left, click the parent table, then the child table.</li>
-    <li>The two buttons in the dark group choose identifying or non-identifying relations.</li>
-    <li>½ / L / P switch between both names, logical and physical view.</li>
-    <li>Drag the empty canvas to move around, scroll or pinch to zoom.</li>
-    <li>Ctrl+Z undo, Ctrl+Y redo, Delete removes the selection.</li>
-  </ul>
+  <div class="ent-search"><input id="entQ" placeholder="엔티티 검색" value="${esc(entQ)}" autocomplete="off"><span class="material-icons">search</span></div>
+  <table class="ent-tbl"><thead><tr><th><button class="link" data-act="entsort" data-k="logical">논리명${arrow('logical')}</button></th><th><button class="link" data-act="entsort" data-k="physical">물리명${arrow('physical')}</button></th><th><button class="mini danger" data-act="entdelall" title="전체 삭제"><span class="material-icons">delete_sweep</span></button></th></tr></thead>
+  <tbody id="entList">${entityRows()}</tbody></table>
+  <div class="row-btns"><button class="btn sm" data-act="newtable"><span class="material-icons">add</span>테이블</button></div>
+  <p class="muted">테이블 ${D.tables.length} · 관계 ${D.relations.length} · 메모 ${D.memos.length} · 도메인 ${D.domains.length}</p>
 </div>`;
 }
 
+// ------------------------------------------------------------------ chat about this diagram
+const chatStore = createStore(team, 'chat', { localKey: () => `erd:chat:${DIAGRAM_ID}`, limit: 300, onChange: () => { if (panelView === 'chat') renderChat(); }, onError: storeErr });
+function chatHtml() {
+  const mine = me();
+  const list = [...chatStore.list()].reverse();
+  return list.map((m) => `<div class="chat-m${m.by === mine ? ' me' : ''}"><small>${esc(m.by || '')} · ${timeAgo(m.at)}</small><div>${esc(m.text)}</div></div>`).join('')
+    || `<p class="muted">${chatStore.shared ? '팀원과 이 다이어그램에 대해 이야기를 나눠 보세요.' : '팀 공유 중인 다이어그램에서는 팀원과 실시간으로 대화할 수 있어요. 지금은 이 브라우저에만 남습니다.'}</p>`;
+}
+function panelChat() {
+  return `<div class="chat-wrap"><div class="chat-list" id="chatList">${chatHtml()}</div>
+  <form class="chat-form" id="chatForm"><input id="chatIn" placeholder="메시지" autocomplete="off" maxlength="1000"><button class="mini" title="보내기"><span class="material-icons">keyboard_return</span></button></form></div>`;
+}
+function renderChat() {
+  const l = $('chatList');
+  if (!l) return;
+  const atEnd = l.scrollTop + l.clientHeight >= l.scrollHeight - 30;
+  l.innerHTML = chatHtml();
+  if (atEnd) l.scrollTop = l.scrollHeight;
+}
+
 function panelMemos() {
-  return `<div class="pf"><div class="cols-head"><span>Memos (${D.memos.length})</span><button class="btn sm" data-act="newmemo"><span class="material-icons">add</span>Memo</button></div>
+  return `<div class="pf"><div class="cols-head"><span>Memos (${D.memos.length})</span><button class="btn sm" data-act="newmemo"><span class="material-icons">add</span>메모</button></div>
   <ul class="plain tlist">${D.memos.map((m) => `<li><button class="link" data-act="gotomemo" data-id="${esc(m.id)}"><span class="dot" style="background:${MEMO_COLORS[m.color]}"></span>${esc((m.text || '').split('\n')[0].slice(0, 40) || '(empty)')}</button></li>`).join('') || '<li class="muted">No memos yet.</li>'}</ul></div>`;
 }
 
@@ -1891,8 +2170,8 @@ function renderPanel() {
   pruneSelection();
   let title = 'Diagram', html;
   if (panelView !== 'auto') {
-    title = { tables: 'Tables', memos: 'Memos', snapshots: '스냅샷', history: '변경 이력', comments: '댓글' }[panelView];
-    html = { tables: panelDiagram, memos: panelMemos, snapshots: panelSnapshots, history: panelHistory, comments: panelComments }[panelView]();
+    title = { tables: '엔티티', memos: '메모', snapshots: '스냅샷', history: '변경 이력', comments: '댓글', chat: '메시지' }[panelView];
+    html = { tables: panelDiagram, memos: panelMemos, snapshots: panelSnapshots, history: panelHistory, comments: panelComments, chat: panelChat }[panelView]();
   } else if (sel.type === 'table' && sel.ids.length === 1) {
     title = 'Table'; html = panelTable(tableById(sel.ids[0]));
   } else if (sel.type === 'rel' && sel.ids.length === 1) {
@@ -1907,11 +2186,11 @@ function renderPanel() {
     title = '메시지'; html = panelMsg(D.msgs.find((m) => m.id === sel.ids[0]));
   } else if (sel.type && sel.ids.length > 1) {
     title = `${sel.ids.length} selected`;
-    html = `<div class="pf"><p>${sel.ids.length} ${sel.type === 'table' ? 'tables' : sel.type === 'shape' ? 'shapes' : 'memos'} selected. Drag one to move them together.</p>
-    ${sel.type === 'table' ? `<div class="lbl">Colour</div>${colorSwatches('', 'table')}` : ''}
+    html = `<div class="pf"><p>${sel.ids.length} ${sel.type === 'table' ? '테이블' : sel.type === 'shape' ? '도형' : '메모'} 개 선택됨. 하나를 끌면 함께 움직입니다.</p>
+    ${sel.type === 'table' ? `<div class="lbl">색</div>${colorSwatches('', 'table')}` : ''}
     ${sel.type === 'shape' ? `<div class="lbl">채우기</div>${swatchRow(FILLS, '', 'fill')}<div class="lbl">테두리</div>${swatchRow(STROKES, '', 'stroke')}
     <div class="lbl">정렬</div><div class="row-btns"><button class="btn sm" data-act="align" data-a="left">왼쪽</button><button class="btn sm" data-act="align" data-a="cx">가운데</button><button class="btn sm" data-act="align" data-a="top">위</button><button class="btn sm" data-act="align" data-a="cy">중간</button><button class="btn sm" data-act="align" data-a="hdist">가로 간격</button><button class="btn sm" data-act="align" data-a="vdist">세로 간격</button></div>` : ''}
-    <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>Delete</button></div></div>`;
+    <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>삭제</button></div></div>`;
   } else {
     // quiet by default, like the original's empty side column
     title = 'Properties';
@@ -1976,6 +2255,7 @@ function wirePanel() {
   body.addEventListener('keydown', (e) => {
     if (e.target.id === 'cmtText' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); body.querySelector('[data-act=cmtadd]')?.click(); return; }
     if (e.target.id === 'cmtRep' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); body.querySelector('[data-act=cmtrepsend]')?.click(); return; }
+    if (e.target.id === 'chatIn' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); sendChat(); return; }
     if (e.target.id === 'snapName' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); body.querySelector('[data-act=snapsave]')?.click(); return; }
     if (e.key === 'Enter' && e.target.tagName === 'INPUT') {
       e.target.blur();
@@ -2065,6 +2345,9 @@ function wirePanel() {
       }
       case 'snapdel': { const x = snapStore.get(b.dataset.id); if (x && confirm(`스냅샷 "${x.name}"을(를) 지울까요?`)) snapStore.remove(x.id); break; }
       case 'logrevert': revertLog(b.dataset.id); break;
+      case 'entsort': entSort = { k: b.dataset.k, dir: entSort.k === b.dataset.k ? -entSort.dir : 1 }; renderPanel(); break;
+      case 'entdel': { const t = tableById(b.dataset.id); if (t && confirm(`테이블 '${t.logical || t.physical}'을(를) 지울까요?`)) { sel = { type: 'table', ids: [t.id] }; deleteSelection(); panelView = 'tables'; renderPanel(); } break; }
+      case 'entdelall': if (D.tables.length && confirm(`테이블 ${D.tables.length}개를 모두 지울까요? 실행 취소로 되돌릴 수 있어요.`)) { sel = { type: 'table', ids: D.tables.map((t) => t.id) }; deleteSelection(); panelView = 'tables'; renderPanel(); } break;
       case 'cmtadd': addComment($('cmtText').value, targetOfSel()); $('cmtText').value = ''; break;
       case 'cmtreply': cmtReply = cmtReply === b.dataset.id ? null : b.dataset.id; renderPanel(); $('cmtRep')?.focus(); break;
       case 'cmtrepsend': addComment($('cmtRep').value, cmtStore.get(b.dataset.id)?.target, b.dataset.id); cmtReply = null; renderPanel(); break;
@@ -2141,7 +2424,7 @@ function duplicateTable(t) {
 let CLIP = null, pasteCount = 0;
 const CLIP_TAG = 'erd-studio-clip';
 function copySelection(cut = false) {
-  if (!sel.type || !sel.ids.length || ['rel', 'link', 'msg'].includes(sel.type)) { if (sel.type) toast('Select tables, shapes or memos to copy.'); return false; }
+  if (!sel.type || !sel.ids.length || ['rel', 'link', 'msg'].includes(sel.type)) { if (sel.type) toast('복사할 테이블·도형·메모를 먼저 선택하세요.'); return false; }
   const ids = new Set(sel.ids);
   const clip = { [CLIP_TAG]: 1, at: Date.now(), tables: [], relations: [], memos: [], domains: [], shapes: [], links: [], msgs: [] };
   if (sel.type === 'table') {
@@ -2157,8 +2440,8 @@ function copySelection(cut = false) {
   CLIP = clip; pasteCount = 0;
   try { navigator.clipboard?.writeText(JSON.stringify(clip)).catch(() => {}); } catch { /* clipboard blocked */ }
   const n = clip.tables.length + clip.memos.length + clip.shapes.length;
-  if (cut) { deleteSelection(true); toast(`Cut ${n} item${n > 1 ? 's' : ''}.`); }
-  else toast(`Copied ${n} item${n > 1 ? 's' : ''}. Press Ctrl+V to paste.`);
+  if (cut) { deleteSelection(true); toast(`${n}개를 잘라냈어요.`); }
+  else toast(`${n}개를 복사했어요. Ctrl+V로 붙여 넣으세요.`);
   return true;
 }
 function shapeClip(ids) {
@@ -2214,7 +2497,7 @@ function pasteClip(clip) {
     sel = newT.length ? { type: 'table', ids: newT } : newS.length ? { type: 'shape', ids: newS } : newM.length ? { type: 'memo', ids: newM } : { type: null, ids: [] };
   });
   const n = newT.length + newM.length + newS.length;
-  toast(`Pasted ${n} item${n > 1 ? 's' : ''}.`);
+  toast(`${n}개를 붙여 넣었어요.`);
   return true;
 }
 function pasteText(text) {
@@ -2237,7 +2520,7 @@ function pasteText(text) {
     applyImport(res, 'merge');
     commit(before, 'Paste SQL');
     renderAll();
-    toast(`Added ${res.tables.length} tables from the pasted SQL.`);
+    toast(`붙여 넣은 SQL에서 테이블 ${res.tables.length}개를 추가했어요.`);
     return true;
   }
   return false;
@@ -2265,10 +2548,10 @@ function gotoTable(id) {
 }
 
 // ------------------------------------------------------------------ dialogs
-function modal(title, bodyHtml, { wide = false } = {}) {
+function modal(title, bodyHtml, { wide = false, sheet = false } = {}) {
   const root = $('modalRoot');
-  root.innerHTML = `<div class="modal-back"><div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
-  <header><h2>${esc(title)}</h2><button class="mini" data-close aria-label="Close"><span class="material-icons">close</span></button></header>
+  root.innerHTML = `<div class="modal-back${sheet ? ' sheet-back' : ''}"><div class="modal${wide ? ' wide' : ''}${sheet ? ' sheet' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+  <header><h2>${esc(title)}</h2><button class="mini" data-close aria-label="닫기"><span class="material-icons">close</span></button></header>
   <div class="modal-body">${bodyHtml}</div></div></div>`;
   const back = root.querySelector('.modal-back');
   back.addEventListener('click', (e) => { if (e.target === back || e.target.closest('[data-close]')) closeModal(); });
@@ -2277,19 +2560,28 @@ function modal(title, bodyHtml, { wide = false } = {}) {
 function closeModal() { $('modalRoot').innerHTML = ''; renderAll(); }
 
 function domainDialog() {
+  let body0 = null;
   const draw = () => {
     const usage = (id) => D.tables.reduce((n, t) => n + t.columns.filter((c) => c.domainId === id).length, 0);
-    return `<p class="muted">A domain is a reusable data type. Columns that use a domain always follow its type, so changing it here changes them all.</p>
-    <div class="dom-table"><div class="dom-row head"><span>Name</span><span>Data type</span><span>Default</span><span>Comment</span><span>Used</span><span></span></div>
-    ${D.domains.map((d) => `<div class="dom-row" data-dom="${esc(d.id)}">
-      <input data-f="name" value="${esc(d.name)}" aria-label="Domain name"><input data-f="type" value="${esc(d.type)}" list="typeList2" class="mono" aria-label="Data type">
-      <input data-f="def" value="${esc(d.def)}" class="mono" aria-label="Default"><input data-f="comment" value="${esc(d.comment)}" aria-label="Comment">
-      <span class="used">${usage(d.id)}</span><button class="mini danger" data-del="${esc(d.id)}" title="Delete domain"><span class="material-icons">delete_outline</span></button></div>`).join('') || '<p class="muted">No domains yet.</p>'}
+    const q = (body0?.querySelector('#domQ')?.value || '').trim().toLowerCase();
+    return `<div class="opts"><input id="domQ" placeholder="도메인 검색" value="${esc(q)}" style="max-width:240px"></div><p class="muted">도메인은 다시 쓰는 데이터 타입입니다. 도메인을 쓰는 컬럼은 항상 그 타입을 따르므로, 여기서 바꾸면 모두 함께 바뀝니다.</p>
+    <div class="dom-table"><div class="dom-row head"><span>도메인 이름</span><span>타입</span><span>기본값</span><span>설명</span><span>사용</span><span></span></div>
+    ${D.domains.filter((d) => !q || `${d.name} ${d.type} ${d.comment}`.toLowerCase().includes(q)).map((d) => `<div class="dom-row" data-dom="${esc(d.id)}">
+      <input data-f="name" value="${esc(d.name)}" aria-label="도메인 이름"><input data-f="type" value="${esc(d.type)}" list="typeList2" class="mono" aria-label="데이터 타입">
+      <input data-f="def" value="${esc(d.def)}" class="mono" aria-label="기본값"><input data-f="comment" value="${esc(d.comment)}" aria-label="설명">
+      <span class="used">${usage(d.id)}</span><button class="mini danger" data-del="${esc(d.id)}" title="도메인 삭제"><span class="material-icons">delete_outline</span></button></div>`).join('') || '<p class="muted">아직 도메인이 없습니다.</p>'}
     </div>
     <datalist id="typeList2">${TYPE_LIST.map((x) => `<option value="${x}">`).join('')}</datalist>
-    <div class="row-btns"><button class="btn" data-add><span class="material-icons">add</span>Add domain</button><button class="btn primary" data-close>Done</button></div>`;
+    <div class="row-btns"><button class="btn" data-add><span class="material-icons">add</span>도메인 추가</button><button class="btn primary" data-close>닫기</button></div>`;
   };
-  const body = modal('Domains', draw(), { wide: true });
+  const body = modal('도메인', draw(), { wide: true, sheet: true });
+  body0 = body;
+  body.addEventListener('input', (e) => {
+    if (e.target.id !== 'domQ') return;
+    const pos = e.target.selectionStart;
+    body.innerHTML = draw();
+    const qi = body.querySelector('#domQ'); qi.focus(); qi.setSelectionRange(pos, pos);
+  });
   let before = null;
   body.addEventListener('focusin', () => { before = snap(); });
   body.addEventListener('change', (e) => {
@@ -2346,7 +2638,7 @@ async function exportPng(scale = 2) {
   sel = { type: null, ids: [] };
   renderCanvas();
   try {
-    const blob = await diagramPng($('world'), diagramBox(), { bg: CANVAS_BG, scale });
+    const blob = await diagramPng($('world'), diagramBox(), { bg: canvasBg(), scale });
     return blob;
   } finally { sel = keep; renderCanvas(); }
 }
@@ -2359,6 +2651,10 @@ function exportDialog(tab = 'sql') {
   <div data-pane="sql">
     <div class="opts">
       <label>데이터베이스 <select id="exDialect">${DIALECTS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
+      <label class="chk"><input type="checkbox" id="exPk" checked> PK 제약조건 이름 붙이기</label>
+      <label class="chk"><input type="checkbox" id="exFk" checked> FK 제약조건</label>
+      <label class="chk"><input type="checkbox" id="exFkNon" checked> 비식별 관계 FK 포함</label>
+      <label class="chk"><input type="checkbox" id="exOnly"${sel.type === 'table' && sel.ids.length ? '' : ' disabled'}> 선택한 테이블만${sel.type === 'table' && sel.ids.length ? ` (${sel.ids.length}개)` : ''}</label>
       <label class="chk"><input type="checkbox" id="exDrop"> DROP TABLE 먼저</label>
       <label class="chk"><input type="checkbox" id="exComments" checked> 주석</label>
       <label class="chk"><input type="checkbox" id="exLogical" checked> 주석이 비면 논리명 사용</label>
@@ -2385,12 +2681,16 @@ function exportDialog(tab = 'sql') {
     <p class="muted">다이어그램 전체(테이블, 관계, 메모, 도메인, 도형, 위치)를 JSON으로 보관합니다. 가져오기에 붙여 넣으면 그대로 복원됩니다.</p>
     <textarea id="exJsonOut" class="code" spellcheck="false" readonly></textarea>
     <div class="row-btns"><button class="btn primary" id="exJson"><span class="material-icons">content_copy</span>백업 복사</button>${DL ? '<button class="btn" id="exJsonDl"><span class="material-icons">download</span>.json 다운로드</button>' : ''}</div>
-  </div>`, { wide: true });
+  </div>`, { wide: true, sheet: true });
   const sel1 = body.querySelector('#exDialect');
   sel1.value = D.settings.dialect || 'mysql';
   const gen = () => {
     body.querySelector('#exOut').value = exportSql(D, sel1.value, {
       drop: body.querySelector('#exDrop').checked,
+      pkConstraint: body.querySelector('#exPk').checked,
+      fk: body.querySelector('#exFk').checked,
+      fkNon: body.querySelector('#exFkNon').checked,
+      only: body.querySelector('#exOnly').checked && sel.type === 'table' ? new Set(sel.ids) : null,
       comments: body.querySelector('#exComments').checked,
       logicalAsComment: body.querySelector('#exLogical').checked,
     });
@@ -2438,22 +2738,22 @@ function exportDialog(tab = 'sql') {
 }
 
 function importDialog() {
-  const body = modal('Import', `
-  <p class="muted">Paste CREATE TABLE statements (MySQL, PostgreSQL or Oracle) or open a .sql / .json backup file. Foreign keys become relations, and column comments become logical names.</p>
+  const body = modal('가져오기', `
+  <p class="muted">CREATE TABLE 문(MySQL, PostgreSQL, Oracle)을 붙여 넣거나 .sql / .json 백업 파일을 여세요. 외래키는 관계가 되고, 컬럼 주석은 논리명이 됩니다.</p>
   <textarea id="imIn" class="code" spellcheck="false" placeholder="CREATE TABLE member (\n  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  name VARCHAR(50) NOT NULL COMMENT '이름'\n);"></textarea>
   <div class="opts">
-    <label class="btn file"><span class="material-icons">folder_open</span>Open file<input type="file" id="imFile" accept=".sql,.txt,.json,.ddl" hidden></label>
-    <label class="chk"><input type="radio" name="immode" value="merge" checked> Add to this diagram</label>
-    <label class="chk"><input type="radio" name="immode" value="replace"> Replace this diagram</label>
+    <label class="btn file"><span class="material-icons">folder_open</span>파일 열기<input type="file" id="imFile" accept=".sql,.txt,.json,.ddl" hidden></label>
+    <label class="chk"><input type="radio" name="immode" value="merge" checked> 지금 다이어그램에 추가</label>
+    <label class="chk"><input type="radio" name="immode" value="replace"> 지금 다이어그램을 바꾸기</label>
   </div>
-  <div class="row-btns"><button class="btn" data-close>Cancel</button><button class="btn primary" id="imGo"><span class="material-icons">move_to_inbox</span>Import</button></div>`, { wide: true });
+  <div class="row-btns"><button class="btn" data-close>취소</button><button class="btn primary" id="imGo"><span class="material-icons">move_to_inbox</span>가져오기</button></div>`, { wide: true, sheet: true });
   body.querySelector('#imFile').addEventListener('change', async (e) => {
     const f = e.target.files[0];
     if (f) body.querySelector('#imIn').value = await f.text();
   });
   body.querySelector('#imGo').addEventListener('click', () => {
     const text = body.querySelector('#imIn').value.trim();
-    if (!text) { toast('Paste some SQL first.'); return; }
+    if (!text) { toast('먼저 SQL을 붙여 넣으세요.'); return; }
     const mode = body.querySelector('input[name=immode]:checked').value;
     if (text.startsWith('{')) {
       try {
@@ -2464,18 +2764,18 @@ function importDialog() {
         if (mode === 'replace') { D = ensureShape({ ...d, id: DIAGRAM_ID }); delete D.viewport; }
         else mergeDiagram(d);
         normalize(); commit(before, 'Import JSON');
-        closeModal(); fit(); toast(`Imported ${d.tables.length} tables.`);
-      } catch { toast('That file is not a diagram backup.'); }
+        closeModal(); fit(); toast(`테이블 ${d.tables.length}개를 가져왔어요.`);
+      } catch { toast('다이어그램 백업 파일이 아니에요.'); }
       return;
     }
     const res = importSql(text);
-    if (!res.tables.length) { toast('No CREATE TABLE statements were found.'); return; }
+    if (!res.tables.length) { toast('CREATE TABLE 문을 찾지 못했어요.'); return; }
     const before = snap();
     applyImport(res, mode);
     commit(before, 'Import SQL');
     closeModal();
     fit();
-    toast(`Imported ${res.tables.length} tables and ${res.fks.length} relations.`);
+    toast(`테이블 ${res.tables.length}개, 관계 ${res.fks.length}개를 가져왔어요.`);
   });
 }
 
@@ -2534,22 +2834,56 @@ function applyImport(res, mode) {
 }
 
 function settingsDialog() {
-  const body = modal('Settings', `
-  <label class="chk"><input type="checkbox" id="stSnap"${D.settings.snap ? ' checked' : ''}> Snap tables to a 10 px grid while moving</label>
-  <label class="chk"><input type="checkbox" id="stGrid"${D.settings.grid ? ' checked' : ''}> Show the grid on the canvas</label>
-  <label class="field">Default database for export <select id="stDialect">${DIALECTS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
-  <hr>
-  <p class="muted">This diagram is stored only in this browser under the id <span class="mono">${esc(DIAGRAM_ID)}</span>.</p>
+  const show = showOf(D);
+  const chip = (group, v, label, on) => `<button type="button" class="chip${on ? ' on' : ''}" data-g="${group}" data-v="${v}">${label}</button>`;
+  const body = modal('ERD 설정', `
+  <div class="st-grid">
+    <section class="st-card"><h4>기본 정보</h4>
+      <label class="field">제목 <input id="stName" value="${esc(D.name || '')}"></label>
+      <label class="field">설명 <textarea id="stDesc" rows="3" placeholder="이 다이어그램에 대한 설명">${esc(D.description || '')}</textarea></label>
+      <label class="field">태그 <input id="stTags" value="${esc((D.tags || []).join(', '))}" placeholder="쉼표로 구분 (예: 쇼핑몰, 과제)"></label>
+      <label class="field">내보내기 기본 데이터베이스 <select id="stDialect">${DIALECTS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
+    </section>
+    <section class="st-card"><h4>보기</h4>
+      <p class="st-l">시작 보기 모드</p>
+      <div class="chips">${chip('view', 'both', '논리 + 물리', (D.view || 'both') === 'both')}${chip('view', 'logical', '논리', D.view === 'logical')}${chip('view', 'physical', '물리', D.view === 'physical')}</div>
+      <p class="st-l">컬럼에 표시할 항목</p>
+      <div class="chips">${chip('show', 'domain', '도메인', show.domain)}${chip('show', 'type', '타입', show.type)}${chip('show', 'nn', 'NULL 허용', show.nn)}${chip('show', 'def', '기본값', show.def)}${chip('show', 'cmt', '설명', show.cmt)}</div>
+      <h4 style="margin-top:16px">캔버스</h4>
+      <p class="st-l">테마</p>
+      <div class="chips">${chip('theme', 'dark', '● 다크', D.settings.theme !== 'light')}${chip('theme', 'light', '○ 화이트', D.settings.theme === 'light')}</div>
+      <label class="chk"><input type="checkbox" id="stGrid"${D.settings.grid ? ' checked' : ''}> 캔버스에 격자 표시</label>
+      <label class="chk"><input type="checkbox" id="stSnap"${D.settings.snap ? ' checked' : ''}> 이동할 때 10px 격자에 맞추기</label>
+    </section>
+  </div>
+  <p class="muted">이 다이어그램 id: <span class="mono">${esc(DIAGRAM_ID)}</span></p>
   <div class="row-btns">
-    ${getSample(DIAGRAM_ID) ? '<button class="btn" id="stReset"><span class="material-icons">restart_alt</span>Reset to the example</button>' : ''}
-    <button class="btn primary" data-close>Done</button>
-  </div>`);
+    ${getSample(DIAGRAM_ID) ? '<button class="btn" id="stReset"><span class="material-icons">restart_alt</span>예제로 되돌리기</button>' : ''}
+    <button class="btn" data-close><span class="material-icons">close</span>취소</button>
+    <button class="btn primary" id="stSave"><span class="material-icons">check</span>저장</button>
+  </div>`, { wide: true });
   body.querySelector('#stDialect').value = D.settings.dialect || 'mysql';
-  body.addEventListener('change', () => {
-    D.settings.snap = body.querySelector('#stSnap').checked;
-    D.settings.grid = body.querySelector('#stGrid').checked;
-    D.settings.dialect = body.querySelector('#stDialect').value;
-    save(); updateToolButtons();
+  body.addEventListener('click', (e) => {
+    const c = e.target.closest('.chip');
+    if (!c) return;
+    if (c.dataset.g === 'show') c.classList.toggle('on');
+    else body.querySelectorAll(`.chip[data-g="${c.dataset.g}"]`).forEach((x) => x.classList.toggle('on', x === c));
+  });
+  body.querySelector('#stSave').addEventListener('click', () => {
+    const on = (g) => [...body.querySelectorAll(`.chip.on[data-g="${g}"]`)].map((x) => x.dataset.v);
+    const shown = on('show');
+    mutate('Diagram settings', () => {
+      D.name = body.querySelector('#stName').value.trim() || D.name;
+      D.description = body.querySelector('#stDesc').value;
+      D.tags = body.querySelector('#stTags').value.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 20);
+      D.view = on('view')[0] || 'both';
+      D.settings.show = Object.fromEntries(Object.keys(SHOW_DEFAULT).map((k) => [k, shown.includes(k)]));
+      D.settings.theme = on('theme')[0] === 'light' ? 'light' : 'dark';
+      D.settings.grid = body.querySelector('#stGrid').checked;
+      D.settings.snap = body.querySelector('#stSnap').checked;
+      D.settings.dialect = body.querySelector('#stDialect').value;
+    });
+    closeModal();
   });
   body.querySelector('#stReset')?.addEventListener('click', () => {
     const before = snap();
@@ -2567,13 +2901,13 @@ function settingsDialog() {
 }
 
 function searchDialog() {
-  const body = modal('Find a table', `<input id="findIn" placeholder="Name of a table or column" autocomplete="off"><ul class="plain tlist" id="findOut"></ul>`);
+  const body = modal('테이블 찾기', `<input id="findIn" placeholder="테이블 또는 컬럼 이름" autocomplete="off"><ul class="plain tlist" id="findOut"></ul>`);
   const input = body.querySelector('#findIn');
   const out = body.querySelector('#findOut');
   const run = () => {
     const q = input.value.trim().toLowerCase();
     const hits = D.tables.filter((t) => !q || [t.logical, t.physical, ...t.columns.flatMap((c) => [c.logical, c.physical])].some((s) => String(s).toLowerCase().includes(q)));
-    out.innerHTML = hits.map((t) => `<li><button class="link" data-goto="${esc(t.id)}">${esc(t.logical || t.physical)} <small class="mono">${esc(t.physical)}</small></button></li>`).join('') || '<li class="muted">Nothing found.</li>';
+    out.innerHTML = hits.map((t) => `<li><button class="link" data-goto="${esc(t.id)}">${esc(t.logical || t.physical)} <small class="mono">${esc(t.physical)}</small></button></li>`).join('') || '<li class="muted">찾는 결과가 없습니다.</li>';
   };
   input.addEventListener('input', run);
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') out.querySelector('[data-goto]')?.click(); });
@@ -2598,30 +2932,99 @@ function renameTitle() {
   input.addEventListener('blur', () => done(true), { once: true });
 }
 
+const LAYOUTS = [
+  ['grid', 'grid_view', '기본 격자'], ['shuffle', 'shuffle', '섞인 격자'], ['circle', 'radio_button_checked', '원형'],
+  ['spiral', 'motion_photos_on', '나선형'], ['hflow', 'view_headline', '가로 흐름'], ['vflow', 'view_week', '세로 흐름'],
+  ['group', 'account_tree', '관계별 묶음'], ['diag', 'north_east', '대각선'], ['scatter', 'grain', '무작위 흩뿌리기'],
+];
 function arrange() {
-  mutate('Arrange tables', () => {
-    // parents first (fewest incoming relations), in a grid of columns
-    const incoming = (t) => D.relations.filter((r) => r.to === t.id && r.from !== t.id).length;
-    const order = [...D.tables].sort((a, b) => incoming(a) - incoming(b));
-    const perRow = Math.max(2, Math.ceil(Math.sqrt(order.length)));
-    let y = 40;
-    for (let i = 0; i < order.length; i += perRow) {
-      const row = order.slice(i, i + perRow);
-      let x = 40, h = 0;
-      for (const t of row) {
-        const r = rects[t.id] || { w: 260, h: 140 };
-        t.x = x; t.y = y;
-        x += r.w + 90;
-        h = Math.max(h, r.h);
-      }
-      y += h + 90;
+  if (!D.tables.length) { toast('정렬할 테이블이 없어요.'); return; }
+  const body = modal('자동 정렬', `<div class="lay-grid">${LAYOUTS.map(([k, ic, n]) => `<button class="lay-b" data-lay="${k}"><span class="material-icons">${ic}</span>${n}</button>`).join('')}</div>
+  <p class="muted">선택한 테이블이 2개 이상이면 그 테이블만, 아니면 전체를 정렬합니다. 실행 취소(Ctrl+Z)로 되돌릴 수 있어요.</p>`);
+  body.addEventListener('click', (e) => { const b = e.target.closest('[data-lay]'); if (b) { closeModal(); layoutTables(b.dataset.lay); } });
+}
+function layoutTables(mode) {
+  const pick = sel.type === 'table' && sel.ids.length > 1 ? new Set(sel.ids) : null;
+  const list = D.tables.filter((t) => !pick || pick.has(t.id));
+  const size = (t) => rects[t.id] || { w: 300, h: 160 };
+  const G = 80;
+  const ox = pick ? Math.min(...list.map((t) => t.x)) : 40, oy = pick ? Math.min(...list.map((t) => t.y)) : 40;
+  const ids = new Set(list.map((t) => t.id));
+  const rels = D.relations.filter((r) => ids.has(r.from) && ids.has(r.to) && r.from !== r.to);
+  // dependency level: parents first
+  const level = new Map(list.map((t) => [t.id, 0]));
+  for (let k = 0; k < list.length; k++) for (const r of rels) if (level.get(r.to) < level.get(r.from) + 1 && level.get(r.from) + 1 < list.length) level.set(r.to, level.get(r.from) + 1);
+  const byLevel = [...list].sort((a, b) => level.get(a.id) - level.get(b.id));
+  const gridAt = (arr, x0, y0, perRow) => {
+    let y = y0, maxX = x0;
+    for (let i = 0; i < arr.length; i += perRow) {
+      let x = x0, h = 0;
+      for (const t of arr.slice(i, i + perRow)) { const r = size(t); t.x = x; t.y = y; x += r.w + G; h = Math.max(h, r.h); }
+      maxX = Math.max(maxX, x); y += h + G;
     }
+    return { w: maxX - x0, h: y - y0 };
+  };
+  const shuffled = (a) => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+  const perRow = Math.max(2, Math.ceil(Math.sqrt(list.length)));
+  mutate('Auto layout', () => {
+    if (mode === 'grid') gridAt(byLevel, ox, oy, perRow);
+    else if (mode === 'shuffle') gridAt(shuffled(list), ox, oy, perRow);
+    else if (mode === 'circle') {
+      const span = list.reduce((s, t) => s + Math.max(size(t).w, size(t).h) + G, 0);
+      const R = Math.max(250, span / (2 * Math.PI));
+      byLevel.forEach((t, i) => { const a = (i / list.length) * 2 * Math.PI - Math.PI / 2; const r = size(t); t.x = Math.round(ox + R + R * Math.cos(a) - r.w / 2 + 200); t.y = Math.round(oy + R + R * Math.sin(a) - r.h / 2 + 100); });
+    } else if (mode === 'spiral') {
+      let a = 0;
+      byLevel.forEach((t, i) => {
+        const r = size(t);
+        const rad = i ? 460 + 110 * a : 0;
+        t.x = Math.round(ox + 900 + rad * Math.cos(a) - r.w / 2); t.y = Math.round(oy + 700 + rad * Math.sin(a) * 0.8 - r.h / 2);
+        a += i ? Math.max(0.5, (Math.max(r.w, r.h) + G) / Math.max(260, rad)) : 0.0001;
+      });
+    } else if (mode === 'hflow' || mode === 'vflow' || mode === 'diag') {
+      const levels = [];
+      for (const t of byLevel) (levels[level.get(t.id)] ||= []).push(t);
+      let p = mode === 'vflow' ? oy : ox;
+      if (mode === 'diag') { let x = ox, y = oy; for (const t of byLevel) { t.x = x; t.y = y; const r = size(t); x += Math.round(r.w * 0.55); y += r.h + 30; } }
+      else for (const lv of levels.filter(Boolean)) {
+        let q = mode === 'vflow' ? ox : oy, thick = 0;
+        for (const t of lv) {
+          const r = size(t);
+          if (mode === 'hflow') { t.x = p; t.y = q; q += r.h + G / 2; thick = Math.max(thick, r.w); }
+          else { t.x = q; t.y = p; q += r.w + G / 2; thick = Math.max(thick, r.h); }
+        }
+        p += thick + G * 1.5;
+      }
+    } else if (mode === 'group') {
+      // connected groups, each in its own small grid, placed side by side
+      const comp = new Map(list.map((t) => [t.id, t.id]));
+      const find = (x) => (comp.get(x) === x ? x : find(comp.get(x)));
+      for (const r of rels) comp.set(find(r.from), find(r.to));
+      const groups = new Map();
+      for (const t of byLevel) { const k = find(t.id); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); }
+      let x = ox;
+      for (const g of [...groups.values()].sort((a, b) => b.length - a.length)) { const box = gridAt(g, x, oy, Math.max(1, Math.ceil(Math.sqrt(g.length)))); x += box.w + G; }
+    } else if (mode === 'scatter') {
+      const W = perRow * 520, H = perRow * 320;
+      const placed = [];
+      for (const t of shuffled(list)) {
+        const r = size(t);
+        let best = null;
+        for (let k = 0; k < 40; k++) {
+          const c = { x: ox + Math.random() * W, y: oy + Math.random() * H, w: r.w, h: r.h };
+          if (!placed.some((q) => c.x < q.x + q.w + 30 && q.x < c.x + c.w + 30 && c.y < q.y + q.h + 30 && q.y < c.y + c.h + 30)) { best = c; break; }
+          best ||= c;
+        }
+        t.x = Math.round(best.x); t.y = Math.round(best.y); placed.push(best);
+      }
+    }
+    for (const t of list) { t.x = Math.round(t.x); t.y = Math.round(t.y); }
   });
   fit();
 }
 
 function cycleColor() {
-  if (sel.type !== 'table' || !sel.ids.length) { toast('Select one or more tables first.'); return; }
+  if (sel.type !== 'table' || !sel.ids.length) { toast('먼저 테이블을 하나 이상 선택하세요.'); return; }
   const keys = Object.keys(THEMES);
   mutate('Change colour', () => {
     for (const id of sel.ids) { const t = tableById(id); t.color = keys[(keys.indexOf(t.color) + 1) % keys.length]; }
@@ -2646,7 +3049,7 @@ function visibilityDialog() {
 
 async function share() {
   const url = location.origin + location.pathname + location.search;
-  try { await navigator.clipboard.writeText(url); toast('Link copied. Note: the diagram itself lives in this browser; use Export → backup file to move it.', 4200); }
+  try { await navigator.clipboard.writeText(url); toast('링크를 복사했어요. 다이어그램은 이 브라우저에 저장되어 있으니, 옮기려면 내보내기 → 백업 파일을 쓰세요.', 4200); }
   catch { toast(url, 5000); }
 }
 
@@ -2781,6 +3184,7 @@ function wire() {
       return;
     }
     if (typing) return;
+    if (!mod && !e.altKey && cellKeys(e)) { e.preventDefault(); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelection(); return; }
     if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); if (D.tables.length && (palette === 'erd' || !D.shapes.length)) select('table', D.tables.map((t) => t.id)); else select('shape', D.shapes.map((x) => x.id)); return; }
     if (mod && e.key.toLowerCase() === 'c') { if (copySelection()) e.preventDefault(); return; }
@@ -2803,9 +3207,28 @@ function wire() {
     const text = e.clipboardData?.getData('text/plain') || '';
     if (pasteText(text) || pasteClip(CLIP)) e.preventDefault();
   });
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'entQ') { entQ = e.target.value; const l = $('entList'); if (l) l.innerHTML = entityRows(); }
+  });
+  document.addEventListener('submit', (e) => {
+    if (e.target.id !== 'chatForm') return;
+    e.preventDefault();
+    sendChat();
+  });
   document.addEventListener('keyup', (e) => { if (e.key === ' ') { spaceDown = false; $('canvas').classList.remove('space'); } });
   window.addEventListener('resize', () => renderMinimap());
   window.addEventListener('beforeunload', () => { clearTimeout(saveTimer); saveNow(); });
+}
+
+function sendChat() {
+  const inp = $('chatIn');
+  const text = inp.value.trim();
+  if (!text) return;
+  chatStore.add({ text: text.slice(0, 1000), by: me() });
+  notifyFor(text, null, null);
+  inp.value = '';
+  renderChat();
+  const l = $('chatList'); if (l) l.scrollTop = l.scrollHeight;
 }
 
 // ------------------------------------------------------------------ boot

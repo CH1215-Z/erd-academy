@@ -307,9 +307,14 @@ export const SAMPLE_LIST = [
 
 export function getSample(id) {
   const f = SAMPLE_FACTORIES[id];
-  return f ? f() : null;
+  if (!f) return null;
+  // tables now show a NULL / NOT NULL column too, so spread the layout out a little
+  const d = f();
+  for (const t of d.tables || []) t.x = Math.round(t.x * 1.3);
+  for (const m of d.memos || []) m.x = Math.round(m.x * 1.3);
+  return d;
 }
 
 export function blankDiagram(id) {
-  return { id, name: 'Untitled', description: '', view: 'both', tables: [], relations: [], memos: [], domains: [] };
+  return { id, name: '제목 없음', description: '', view: 'both', tables: [], relations: [], memos: [], domains: [] };
 }

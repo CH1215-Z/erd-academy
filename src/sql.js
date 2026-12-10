@@ -114,7 +114,12 @@ function mapDefault(def, dialect) {
 }
 
 export function exportSql(d, dialect = 'mysql', opts = {}) {
-  const { drop = false, comments = true, logicalAsComment = true } = opts;
+  const { drop = false, comments = true, logicalAsComment = true, pkConstraint = true, fk = true, fkNon = true, only = null } = opts;
+  if (only && only.size) {
+    d = { ...d, tables: d.tables.filter((t) => only.has(t.id)) };
+    d.relations = d.relations.filter((r) => only.has(r.from) && only.has(r.to));
+  }
+  const relOk = (r) => fk && (fkNon || r.identifying);
   const out = [];
   const tbl = (t) => q(t.physical, dialect);
   const col = (c) => q(c.physical, dialect);
@@ -163,13 +168,13 @@ export function exportSql(d, dialect = 'mysql', opts = {}) {
       if (comments && dialect === 'mysql' && cComment(c)) line += ` COMMENT ${str(cComment(c))}`;
       lines.push(line);
     }
-    if (pk.length && !inlinePk) lines.push(`  CONSTRAINT ${q('PK_' + t.physical, dialect)} PRIMARY KEY (${pk.map(col).join(', ')})`);
+    if (pk.length && !inlinePk) lines.push(`  ${pkConstraint ? `CONSTRAINT ${q('PK_' + t.physical, dialect)} ` : ''}PRIMARY KEY (${pk.map(col).join(', ')})`);
     for (const c of t.columns.filter((x) => x.uq && !x.pk)) {
       lines.push(`  CONSTRAINT ${q(`UQ_${t.physical}_${c.physical}`, dialect)} UNIQUE (${col(c)})`);
     }
     if (dialect === 'sqlite') {
       for (const r of d.relations) {
-        if (r.to !== t.id) continue;
+        if (r.to !== t.id || !relOk(r)) continue;
         const f = fkOf(r);
         if (f) lines.push(`  CONSTRAINT ${q(f.name, dialect)} FOREIGN KEY (${f.cc.map(col).join(', ')}) REFERENCES ${tbl(f.parent)} (${f.pc.map(col).join(', ')})`);
       }
@@ -194,6 +199,7 @@ export function exportSql(d, dialect = 'mysql', opts = {}) {
 
   for (const r of d.relations) {
     if (dialect === 'sqlite') break;
+    if (!relOk(r)) continue;
     const f = fkOf(r);
     if (!f) continue;
     const { parent, child, pc, cc, name } = f;

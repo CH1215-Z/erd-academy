@@ -469,6 +469,7 @@ function buildShell() {
 </div>
 
 <section class="ed-left" aria-label="도구" id="leftbar"></section>
+<section class="subbar" aria-label="도형 도구" id="subbar"></section>
 <div class="pal-menu" id="palMenu" role="menu"></div>
 
 <section class="ed-rbar" aria-label="보조 도구">
@@ -516,19 +517,15 @@ function renderLeft() {
   <button class="lt" data-tool="select" title="선택 (V)">${ICON.pointer}</button>
   <button class="lt" data-tool="range" title="범위 선택 (R)">${ICON.range}</button>
   <button class="lt" data-cmd="fit" title="화면에 맞추기"><span class="material-icons">crop_free</span></button>
-  <button class="lt" data-tool="hand" title="화면 이동 (H 또는 Space 누른 채)"><span class="material-icons">pan_tool</span></button>`;
+  <button class="lt" data-tool="hand" title="화면 이동 (H 또는 Space 누른 채)"><span class="material-icons">pan_tool</span></button>
+  <div class="lgroup">${SUBS.map(([k, ic, n]) => `<button class="lt sm${subOpen === k ? ' on' : ''}" data-sub="${k}" title="${n}"><span class="material-icons">${ic}</span></button>`).join('')}</div>`;
   let body;
   if (palette === 'erd') {
     body = `
-  <div class="lgroup">
-    <button class="lt sm" data-ident="1" title="식별 관계 (자식의 기본키에 부모 키 포함)">${ICON.ident}</button>
-    <button class="lt sm" data-ident="0" title="비식별 관계">${ICON.nonident}</button>
-    <button class="lt sm" data-cmd="arrange" title="자동 정렬"><span class="material-icons">account_tree</span></button>
-    <button class="lt sm" data-cmd="color" title="테이블 색 바꾸기"><span class="material-icons">palette</span></button>
-  </div>
   <button class="lt" data-tool="table" title="New table (T): click on the canvas"><span class="material-icons">table_chart</span></button>
   <button class="lt" data-tool="memo" title="New memo (M): click on the canvas"><span class="material-icons">description</span></button>
   <span class="lsep"></span>
+  <div class="lgroup"><button class="lt sm" data-ident="1" title="식별 관계 (자식의 기본키에 부모 키 포함, 실선)">${ICON.ident}</button><button class="lt sm" data-ident="0" title="비식별 관계 (점선)">${ICON.nonident}</button></div>
   ${CARD_ORDER.map((c) => `<button class="lt" data-tool="rel:${c}" title="Relation: ${CARDS[c].label}. Click the parent table, then the child table.">${cardIcon(c)}</button>`).join('')}
   <span class="lsep"></span>
   <button class="lt" data-view="both" title="논리명 + 물리명">${ICON.both}</button>
@@ -542,6 +539,29 @@ function renderLeft() {
   <span class="lsep"></span>${links}${msgs}`;
   }
   $('leftbar').innerHTML = common + body;
+  updateToolButtons();
+}
+
+// the four dark buttons open a second, one-column tool bar next to the left bar
+const SUBS = [['shapes', 'category', '기본 도형'], ['link', 'sync_alt', '연결선 · 시퀀스'], ['flow', 'account_tree', '플로차트'], ['uml', 'class', 'UML']];
+let subOpen = null;
+function subTools(k) {
+  const sh = (kind) => `<button class="lt" data-tool="shape:${kind}" title="${KINDS[kind].label}: 캔버스를 클릭해 놓기">${kindIcon(kind)}</button>`;
+  const ln = (p) => `<button class="lt" data-tool="link:${p}" title="${LINK_PRESETS[p].label}: 시작 도형을 클릭한 뒤 끝 도형을 클릭">${linkIcon(p)}</button>`;
+  const mg = (m) => `<button class="lt" data-tool="msg:${m}" title="${MSG_KINDS[m]}: 보내는 참여자의 세로선을 클릭한 뒤 받는 참여자를 클릭">${msgIcon(m)}</button>`;
+  const sep = '<span class="lsep"></span>';
+  if (k === 'shapes') return PALETTES.shapes.kinds.map(sh).join('') + sep + MORE_KINDS.map(sh).join('');
+  if (k === 'link') return Object.keys(LINK_PRESETS).map(ln).join('') + sep + PALETTES.seq.kinds.map(sh).join('') + Object.keys(MSG_KINDS).map(mg).join('');
+  if (k === 'flow') return PALETTES.flow.kinds.map(sh).join('') + sep + PALETTES.flow.links.map(ln).join('');
+  if (k === 'uml') return PALETTES.uml.kinds.map(sh).join('') + sep + PALETTES.uml.links.map(ln).join('');
+  return '';
+}
+function toggleSub(k) {
+  subOpen = subOpen === k ? null : k;
+  const bar = $('subbar');
+  bar.innerHTML = subOpen ? subTools(subOpen) : '';
+  bar.classList.toggle('open', !!subOpen);
+  document.querySelectorAll('[data-sub]').forEach((b) => b.classList.toggle('on', b.dataset.sub === subOpen));
   updateToolButtons();
 }
 
@@ -3131,6 +3151,8 @@ function wire() {
     const pb = e.target.closest('[data-pal]');
     if (pb) { setPalette(pb.dataset.pal); return; }
     if (!e.target.closest('#palMenu, .pal-btn, .more-btn')) $('palMenu').classList.remove('open');
+    const sb = e.target.closest('[data-sub]');
+    if (sb) { toggleSub(sb.dataset.sub); return; }
     const b = e.target.closest('[data-tool],[data-cmd],[data-view],[data-ident],[data-panel]');
     if (!b || b.closest('#panelBody') || b.closest('.modal')) return;
     if (b.dataset.tool) setTool(tool === b.dataset.tool && b.dataset.tool !== 'select' ? 'select' : b.dataset.tool);

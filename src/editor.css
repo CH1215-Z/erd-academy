@@ -538,3 +538,7 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 .chat-m.me { align-self: flex-end; background: #3b3170; border-radius: 10px 10px 2px 10px; }
 .chat-form { display: flex; gap: 4px; padding-top: 6px; border-top: 1px solid #ffffff14; }
 .chat-form input { flex: 1; }
+.subbar { position: fixed; left: 40px; top: 40px; bottom: 42px; width: 40px; background: #3d3d3d; border-left: 1px solid #00000040; z-index: 19; display: none; flex-direction: column; align-items: center; gap: 4px; padding: 6px 0; overflow-y: auto; scrollbar-width: none; }
+.subbar.open { display: flex; }
+.subbar::-webkit-scrollbar { display: none; }
+.subbar .lt svg { width: 22px; height: 18px; }

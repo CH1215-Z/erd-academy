@@ -8,6 +8,7 @@ import {
 import { exportSql, importSql } from './sql.js';
 import { zip, tableWorkbook, typescript, diagramPng } from './exporters.js';
 import { createTeam } from './team.js';
+import { createGallery } from './gallery.js';
 import {
   KINDS, PALETTES, LINK_PRESETS, MARKERS, MSG_KINDS, FILLS, STROKES, LINK_COLORS, ICONS, isLifeline, isClassLike,
   newShape, shapeHtml, linkSvg, msgSvg, kindIcon, linkIcon, msgIcon, linkLabelPoint, msgLabelPoint, LL_HEAD,
@@ -45,7 +46,9 @@ let editLabel = '';
 let palette = 'erd';
 
 const uid = (p) => p + Math.random().toString(36).slice(2, 9);
+let gallery = null;
 const team = createTeam({
+  galleryChanged: () => gallery && gallery.refresh(),
   getD: () => D,
   setD: (d) => { D = ensureShape(d); normalize(); },
   setKey: (k) => { KEY = k || LOCAL_KEY; },
@@ -76,6 +79,18 @@ const team = createTeam({
   renderRemote: (peers) => { remotePeers = peers; renderRemote(); },
 });
 let remotePeers = [];
+gallery = createGallery({
+  team,
+  esc: (x) => esc(x),
+  modal: (t, h, o) => modal(t, h, o),
+  closeModal: () => closeModal(),
+  currentId: () => (team.shared ? null : DIAGRAM_ID),
+  openLocal: (id) => {
+    if (id === DIAGRAM_ID) { if (team.shared) team.leave(); return; }
+    saveNow();
+    location.href = `${window.ACADEMY ? location.pathname : '/d/'}?id=${encodeURIComponent(id)}`;
+  },
+});
 function teamDialog() { team.dialog(); }
 const snap = () => JSON.stringify(D);
 const tableById = (id) => D.tables.find((t) => t.id === id);
@@ -445,6 +460,7 @@ function buildShell() {
   <div class="ed-top-right">
     <button class="tb ai-btn" data-cmd="ai" title="AI로 그리기·고치기"><span class="material-icons">auto_awesome</span><span class="tb-txt">AI</span></button>
     <button class="tb bell-btn" data-cmd="notifs" title="알림"><span class="material-icons">notifications_none</span><i class="rb-count" id="notifCount"></i></button>
+    <button class="tb" data-cmd="gallery" title="갤러리"><span class="material-icons">photo_library</span></button>
     <button class="tb" data-cmd="new" title="새 다이어그램"><span class="material-icons">note_add</span></button>
     <button class="tb" data-cmd="lock" title="공개 범위와 공유"><span class="material-icons">lock_open</span></button>
     <button class="tb" data-cmd="team" title="팀 공유"><span class="material-icons">groups</span></button>
@@ -453,6 +469,7 @@ function buildShell() {
   </div>
   <button class="tb ed-menu-btn" data-cmd="menu" aria-label="메뉴"><span class="material-icons">menu</span></button>
   <div class="ed-menu" id="edMenu">
+    <button data-cmd="gallery"><span class="material-icons">photo_library</span>갤러리</button>
     <button data-cmd="new"><span class="material-icons">note_add</span>새 다이어그램</button>
     <button data-cmd="settings"><span class="material-icons">settings</span>설정</button>
     <button data-cmd="panel"><span class="material-icons">tune</span>속성 패널</button>
@@ -3166,6 +3183,7 @@ function runCmd(cmd) {
     case 'ai': aiDialog(); break;
     case 'notifs': notifMenu(); break;
     case 'settings': settingsDialog(); break;
+    case 'gallery': gallery.open(); break;
     case 'team': teamDialog(); break;
     case 'palette': paletteMenu(); break;
     case 'moreShapes': moreShapesMenu(document.querySelector('.more-btn')); break;

@@ -163,12 +163,21 @@ async function inlineCss() {
     for (const r of rules) {
       let txt = r.cssText;
       if (r instanceof CSSFontFaceRule) {
-        const urls = [...txt.matchAll(/url\("?([^")]+)"?\)\s*format\("?woff2"?\)/g)].map((m) => m[1]);
-        if (!urls.length) continue;
-        const abs = new URL(urls[0], sh.href || location.href).href;
-        const d = await dataUrl(abs);
+        // the bundler may already have inlined the fonts as data: URLs, whose `;base64` would cut a
+        // regex on `src:[^;]+;` short and leave an unclosed string that swallows every later rule;
+        // so the rule is rebuilt from its declarations instead of patched as text
+        const src = r.style.getPropertyValue('src');
+        const m = src.match(/url\(\s*(["']?)([^"')]+)\1\s*\)\s*format\(\s*["']?woff2["']?\s*\)/);
+        if (!m) continue;
+        const d = m[2].startsWith('data:') ? m[2] : await dataUrl(new URL(m[2], sh.href || location.href).href);
         if (!d) continue;
-        txt = txt.replace(/src:[^;]+;/, `src: url("${d}") format("woff2");`);
+        const decls = [];
+        for (let i = 0; i < r.style.length; i++) {
+          const p = r.style[i];
+          if (p !== 'src') decls.push(`${p}: ${r.style.getPropertyValue(p)};`);
+        }
+        decls.push(`src: url("${d}") format("woff2");`);
+        txt = `@font-face { ${decls.join(' ')} }`;
       }
       out.push(txt);
     }

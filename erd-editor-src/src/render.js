@@ -196,7 +196,21 @@ export function relationSvg(d, rel, rects, { selected = false, idx = 0, canvasBg
 <polyline points="${pts}" fill="none" stroke="${selected ? '#ffffff' : color}" stroke-width="${selected ? 2.4 : 1.6}" ${dash}/>
 ${markerSvg(card.parent, start, g.pDir, selected ? '#fff' : color, canvasBg)}
 ${markerSvg(card.child, end, g.cDir, selected ? '#fff' : color, canvasBg)}
+${rel.mongo === 'embed' ? embedBadge(g.pts, selected ? '#fff' : color, canvasBg) : ''}
 </g>`;
+}
+
+// "{ }" at the middle of the line: the child is embedded in the parent document (MongoDB export)
+function embedBadge(pts, color, bg) {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  let left = total / 2, x = pts[0][0], y = pts[0][1];
+  for (let i = 1; i < pts.length; i++) {
+    const l = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    if (l >= left) { const k = l ? left / l : 0; x = pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * k; y = pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * k; break; }
+    left -= l;
+  }
+  return `<g class="embed-badge" pointer-events="none"><title>MongoDB: 부모 문서에 내장</title><rect x="${x - 13}" y="${y - 8}" width="26" height="16" rx="8" fill="${bg}" stroke="${color}" stroke-width="1.2"/><text x="${x}" y="${y + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="${color}" font-family="monospace">{ }</text></g>`;
 }
 
 // Measure table boxes inside a rendered world (world coordinates, unscaled).

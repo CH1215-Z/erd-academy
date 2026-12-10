@@ -7,6 +7,7 @@ import {
 } from './render.js';
 import { exportSql, importSql } from './sql.js';
 import { zip, tableWorkbook, typescript, diagramPng } from './exporters.js';
+import { mongoShell, mongoose, mongoExamples } from './mongo.js';
 import { createTeam } from './team.js';
 import { createGallery } from './gallery.js';
 import {
@@ -1780,6 +1781,12 @@ function panelRel(r) {
     <button class="${!r.identifying ? 'on' : ''}" data-act="ident" data-v="0">비식별</button>
   </div>
   <p class="muted">식별: 외래키가 자식 테이블의 기본키에 포함됩니다 (실선). 비식별: 일반 컬럼으로 들어갑니다 (점선).</p>
+  <div class="lbl">MongoDB로 내보낼 때</div>
+  <div class="seg">
+    <button class="${r.mongo !== 'embed' ? 'on' : ''}" data-act="mongo" data-v="ref">참조</button>
+    <button class="${r.mongo === 'embed' ? 'on' : ''}" data-act="mongo" data-v="embed"${r.from === r.to ? ' disabled' : ''}>내장</button>
+  </div>
+  <p class="muted">${r.mongo === 'embed' ? `<b>${esc(c.physical)}</b>가 <b>${esc(p.physical)}</b> 문서 안에 ${['z-1', 'o-1', '1'].includes(r.card) ? '하위 문서' : '배열'}로 들어가고, 따로 컬렉션을 만들지 않습니다.` : `<b>${esc(c.physical)}</b>.${esc(r.cols.map((x) => c.columns.find((k) => k.id === x.child)?.physical).filter(Boolean).join(', ') || '외래키')} 필드가 <b>${esc(p.physical)}</b> 문서를 가리킵니다.`}</p>
   <div class="lbl">외래키 컬럼</div><ul class="plain">${pairs || '<li class="muted">부모 테이블에 기본키가 없습니다.</li>'}</ul>
   <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>관계 삭제</button></div>
 </div>`;
@@ -2396,6 +2403,7 @@ function wirePanel() {
       case 'dupTable': duplicateTable(t); break;
       case 'selrel': select('rel', [b.dataset.rel]); break;
       case 'card': mutate('Change cardinality', () => { r.card = b.dataset.card; }); break;
+      case 'mongo': mutate('Change MongoDB mapping', () => { if (b.dataset.v === 'embed' && r.from !== r.to) r.mongo = 'embed'; else delete r.mongo; }); renderPanel(); break;
       case 'ident': mutate('Change relation type', () => {
         const on = b.dataset.v === '1';
         if (r.identifying && !on) { const child = tableById(r.to); for (const p of r.cols) { const c = child.columns.find((x) => x.id === p.child); if (c) c.pk = false; } }
@@ -2729,7 +2737,7 @@ const DIALECTS = [['mysql', 'MySQL / MariaDB'], ['postgresql', 'PostgreSQL'], ['
 function exportDialog(tab = 'sql') {
   const hasTables = D.tables.length > 0;
   const body = modal('내보내기', `
-  <div class="tabs"><button data-tab="sql">SQL DDL</button><button data-tab="ts">TypeScript</button><button data-tab="img">이미지 (PNG)</button><button data-tab="xls">엑셀 (.xlsx)</button><button data-tab="json">백업 (JSON)</button></div>
+  <div class="tabs"><button data-tab="sql">SQL DDL</button><button data-tab="ts">TypeScript</button><button data-tab="mongo">MongoDB</button><button data-tab="img">이미지 (PNG)</button><button data-tab="xls">엑셀 (.xlsx)</button><button data-tab="json">백업 (JSON)</button></div>
   <div data-pane="sql">
     <div class="opts">
       <label>데이터베이스 <select id="exDialect">${DIALECTS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
@@ -2748,6 +2756,18 @@ function exportDialog(tab = 'sql') {
     <p class="muted">테이블마다 TypeScript interface를 만듭니다. NOT NULL이 아닌 컬럼은 선택 속성(<code>?</code>)과 <code>| null</code>이 됩니다.</p>
     <textarea id="exTs" class="code" spellcheck="false" readonly></textarea>
     <div class="row-btns"><button class="btn primary" id="exTsCopy"><span class="material-icons">content_copy</span>복사</button>${DL ? '<button class="btn" id="exTsDl"><span class="material-icons">download</span>.ts 다운로드 (zip)</button>' : ''}</div>
+  </div>
+  <div data-pane="mongo" hidden>
+    <p class="muted">테이블마다 컬렉션 하나를 만듭니다. 관계는 기본으로 참조(외래키 필드 + 인덱스)가 되고, 관계 속성에서 <b>내장</b>으로 바꾸면 자식 테이블이 부모 문서 안에 배열(…많음) 또는 하위 문서(…하나)로 들어갑니다.</p>
+    <div class="opts">
+      <label>형식 <select id="exMgFmt"><option value="shell">$jsonSchema (mongosh 스크립트)</option><option value="mongoose">Mongoose 스키마</option><option value="example">문서 모양 예시</option></select></label>
+      <label class="chk"><input type="checkbox" id="exMgId" checked> 단일 PK를 _id로</label>
+      <label class="chk"><input type="checkbox" id="exMgIdx" checked> 참조 필드 인덱스</label>
+      <label class="chk"><input type="checkbox" id="exMgCmt" checked> 설명(논리명·주석)</label>
+      <label class="chk"><input type="checkbox" id="exMgOnly"${sel.type === 'table' && sel.ids.length ? '' : ' disabled'}> 선택한 테이블만</label>
+    </div>
+    <textarea id="exMg" class="code" spellcheck="false" readonly></textarea>
+    <div class="row-btns"><button class="btn primary" id="exMgCopy"><span class="material-icons">content_copy</span>복사</button>${DL ? '<button class="btn" id="exMgDl"><span class="material-icons">download</span>다운로드 (zip)</button>' : ''}</div>
   </div>
   <div data-pane="img" hidden>
     <p class="muted">다이어그램 전체를 PNG 이미지로 저장합니다. 선택 표시와 핸들은 빠집니다.</p>
@@ -2779,8 +2799,23 @@ function exportDialog(tab = 'sql') {
   };
   gen();
   body.querySelector('#exTs').value = typescript(D);
+  const mgFmt = body.querySelector('#exMgFmt');
+  mgFmt.value = D.settings.mongoFormat || 'shell';
+  const genMongo = () => {
+    const o = {
+      idFromPk: body.querySelector('#exMgId').checked,
+      refIndexes: body.querySelector('#exMgIdx').checked,
+      comments: body.querySelector('#exMgCmt').checked,
+      only: body.querySelector('#exMgOnly').checked && sel.type === 'table' ? new Set(sel.ids) : null,
+    };
+    body.querySelector('#exMg').value = mgFmt.value === 'mongoose' ? mongoose(D, o) : mgFmt.value === 'example' ? mongoExamples(D, o) : mongoShell(D, o);
+    body.querySelector('#exMgIdx').disabled = mgFmt.value === 'example';
+  };
+  genMongo();
   body.addEventListener('change', (e) => {
     if (e.target === sel1) { D.settings.dialect = sel1.value; save(); }
+    if (e.target === mgFmt) { D.settings.mongoFormat = mgFmt.value; save(); }
+    if (e.target.id?.startsWith('exMg')) { genMongo(); return; }
     if (e.target.id === 'exScale') return;
     gen();
   });
@@ -2800,6 +2835,12 @@ function exportDialog(tab = 'sql') {
     try { await navigator.clipboard.writeText(ta.value); toast(msg); } catch { ta.select(); document.execCommand('copy'); toast(msg); }
   };
   body.querySelector('#exCopy').addEventListener('click', () => copy(body.querySelector('#exOut'), 'SQL을 복사했습니다.'));
+  body.querySelector('#exMgCopy').addEventListener('click', () => copy(body.querySelector('#exMg'), 'MongoDB 코드를 복사했습니다.'));
+  body.querySelector('#exMgDl')?.addEventListener('click', () => {
+    const f = mgFmt.value, ext = f === 'example' ? 'json' : 'js';
+    const nm = `${fileBase()}_${f === 'mongoose' ? 'mongoose_models' : f === 'example' ? 'mongo_examples' : 'mongo_schema'}`;
+    download(`${nm}.zip`, zip([{ name: `${nm}.${ext}`, data: body.querySelector('#exMg').value }]));
+  });
   body.querySelector('#exTsCopy').addEventListener('click', () => copy(body.querySelector('#exTs'), 'TypeScript를 복사했습니다.'));
   // .sql and .ts are not downloadable file types here, so they travel inside a .zip
   body.querySelector('#exSave')?.addEventListener('click', () => download(`${fileBase()}_${sel1.value}.zip`, zip([{ name: `${fileBase()}_${sel1.value}.sql`, data: body.querySelector('#exOut').value }])));

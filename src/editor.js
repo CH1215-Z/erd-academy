@@ -1,0 +1,2827 @@
+import './site.css';
+import './editor.css';
+import { LOGO_SVG, BOOKS_SVG, BRAND, toast, mountNotice, wireCommon, newDiagramId } from './site.js';
+import { getSample, blankDiagram } from './samples.js';
+import {
+  THEMES, MEMO_COLORS, CARDS, CARD_ORDER, REL_COLORS, esc, cardIcon, tableHtml, memoHtml, measure, drawRelations, fkColumnIds, colType,
+} from './render.js';
+import { exportSql, importSql } from './sql.js';
+import { zip, tableWorkbook, typescript, diagramPng } from './exporters.js';
+import { createTeam } from './team.js';
+import {
+  KINDS, PALETTES, LINK_PRESETS, MARKERS, MSG_KINDS, FILLS, STROKES, LINK_COLORS, ICONS, isLifeline, isClassLike,
+  newShape, shapeHtml, linkSvg, msgSvg, kindIcon, linkIcon, msgIcon, linkLabelPoint, msgLabelPoint, LL_HEAD,
+  isContainer, canRotate, MORE_KINDS, laneList,
+} from './shapes.js';
+import { TEMPLATES } from './templates.js';
+import { itemsOf, setItem, patch, orderLike, parseKey, ARRAYS, merge3 } from './model.js';
+import { createStore, changesOf, timeAgo } from './collab.js';
+import * as AI from './ai.js';
+
+// ------------------------------------------------------------------ state
+const params = new URLSearchParams(location.search);
+const pathId = (location.pathname.match(/\/d\/([^/.]+)/) || [])[1];
+const DIAGRAM_ID = params.get('id') || pathId || 'A2soSyPB2aE2CwXWR';
+const LOCAL_KEY = `erd:d:${DIAGRAM_ID}`;
+let KEY = LOCAL_KEY;
+const SNAP_KEY = `erd:snap:${DIAGRAM_ID}`;
+const CANVAS_BG = '#282828';
+
+let D;
+let viewport = { zoom: 1, x: 40, y: 40 };
+let sel = { type: null, ids: [] };
+let tool = 'select';
+let identMode = false;
+let pendingParent = null;
+let pendingFrom = null; // link / message tools: { id, y }
+let tempLink = null;
+let panelView = 'auto';
+let undoStack = [];
+let redoStack = [];
+let rects = {};
+let showMinimap = true;
+let editBefore = null;
+let editLabel = '';
+let palette = 'erd';
+
+const uid = (p) => p + Math.random().toString(36).slice(2, 9);
+const team = createTeam({
+  getD: () => D,
+  setD: (d) => { D = ensureShape(d); normalize(); },
+  setKey: (k) => { KEY = k || LOCAL_KEY; },
+  reloadLocal: () => { KEY = LOCAL_KEY; viewport = { zoom: 1, x: 40, y: 40 }; load(); normalize(); },
+  resetHistory: () => { undoStack = []; redoStack = []; sel = { type: null, ids: [] }; updateUndoButtons(); },
+  renderAll: () => renderAll(),
+  fit: () => fit(),
+  saveLocal: () => saveNow(),
+  setSaved: (t) => setSaved(t),
+  toast: (m, ms) => toast(m, ms),
+  modal: (t, h, o) => modal(t, h, o),
+  closeModal: () => closeModal(),
+  esc: (x) => esc(x),
+  items: () => itemsOf(D),
+  shareChanged: () => resetStores(),
+  copyFromTeam: (items) => copyFromTeam(items),
+  busy: () => !!(drag && ['move', 'resize', 'sresize', 'srot', 'msgmove'].includes(drag.kind)),
+  applyItems: (list) => applyRemoteItems(list),
+  loadedTeam: (order) => {
+    // put items in the order they were created on the team copy, then fit the view
+    for (const [p, arr] of Object.entries(ARRAYS)) {
+      D[arr].sort((a, b) => (order.get(`${p}~${a.id}`) ?? 0) - (order.get(`${p}~${b.id}`) ?? 0));
+    }
+    delete D.kind; ensureShape(D);
+    renderAll(); fit();
+  },
+  applyLive: (list) => applyLive(list),
+  renderRemote: (peers) => { remotePeers = peers; renderRemote(); },
+});
+let remotePeers = [];
+function teamDialog() { team.dialog(); }
+const snap = () => JSON.stringify(D);
+const tableById = (id) => D.tables.find((t) => t.id === id);
+const shapeById = (id) => D.shapes.find((x) => x.id === id);
+const shapesMap = () => Object.fromEntries(D.shapes.map((x) => [x.id, x]));
+const objById = (type, id) => (type === 'table' ? tableById(id) : type === 'memo' ? D.memos.find((m) => m.id === id)
+  : type === 'rel' ? D.relations.find((r) => r.id === id) : type === 'shape' ? shapeById(id)
+    : type === 'link' ? D.links.find((l) => l.id === id) : type === 'msg' ? D.msgs.find((m) => m.id === id) : null);
+
+function ensureShape(d) {
+  d.tables ||= []; d.relations ||= []; d.memos ||= []; d.domains ||= [];
+  d.shapes ||= []; d.links ||= []; d.msgs ||= [];
+  if (!d.kind) {
+    const groups = {};
+    for (const x of d.shapes) { const g = KINDS[x.kind]?.group; if (g) groups[g] = (groups[g] || 0) + 1; }
+    const top = Object.entries(groups).sort((a, b) => b[1] - a[1])[0];
+    d.kind = !d.tables.length && top ? top[0] : 'erd';
+  }
+  d.view ||= 'both';
+  d.settings ||= { snap: true, grid: false, dialect: 'mysql' };
+  return d;
+}
+
+function load() {
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { d = null; }
+  if (!d) {
+    d = getSample(DIAGRAM_ID) || blankDiagram(DIAGRAM_ID);
+    if (params.get('new') === '1') d = blankDiagram(DIAGRAM_ID);
+  }
+  if (d.viewport) { viewport = d.viewport; delete d.viewport; }
+  D = ensureShape(d);
+  D.id = DIAGRAM_ID;
+  if (params.get('new') === '1') { history.replaceState(null, '', `/d/?id=${DIAGRAM_ID}`); saveNow(); }
+}
+
+let saveTimer;
+function saveNow() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ ...D, viewport }));
+    const list = JSON.parse(localStorage.getItem('erd:list') || '[]').filter((x) => x.id !== D.id);
+    list.unshift({ id: D.id, name: D.name, tables: D.tables.length, updated: Date.now() });
+    localStorage.setItem('erd:list', JSON.stringify(list.slice(0, 100)));
+    setSaved(team.shared ? team.status() : 'Saved in this browser');
+  } catch (e) {
+    setSaved('Could not save (storage full?)');
+  }
+}
+function save() { clearTimeout(saveTimer); setSaved('Saving…'); saveTimer = setTimeout(saveNow, 300); if (team.shared && !team.applying) team.queuePush(); }
+function setSaved(t) { const el = document.getElementById('savedState'); if (el) el.textContent = t; }
+
+// ------------------------------------------------------------------ snapshots, change log, comments
+const LOG_KEY = `erd:log:${DIAGRAM_ID}`, CMT_KEY = `erd:cmt:${DIAGRAM_ID}`;
+const me = () => team.nick || '나';
+let storesReady = false;
+const sideChanged = (which) => () => {
+  if (!storesReady) return;
+  if (panelView === which) renderPanelKeep();
+  if (which === 'comments') renderBadges();
+};
+const storeErr = (e) => toast(e && e.code === 'invalid_argument' ? '팀 저장소에 쓸 권한이 없습니다.' : e && (e.code === 'quota_exceeded' || e.code === 'resource_exhausted') ? '저장 공간이 부족하거나 너무 자주 저장했습니다. 잠시 뒤 다시 시도하세요.' : '저장하지 못했습니다.', 4000);
+const snapStore = createStore(team, 'snaps', { localKey: () => SNAP_KEY, limit: 40, onChange: sideChanged('snapshots'), onError: storeErr });
+const logStore = createStore(team, 'log', { localKey: () => LOG_KEY, limit: 200, onChange: sideChanged('history'), onError: () => {} });
+const cmtStore = createStore(team, 'comments', { localKey: () => CMT_KEY, limit: 300, onChange: sideChanged('comments'), onError: storeErr });
+function resetStores() { lastLog = null; snapStore.reset(); logStore.reset(); cmtStore.reset(); storesReady = true; renderBadges(); if (typeof startNotifs === 'function') startNotifs(); }
+
+// one log entry per edit (quick repeats of the same edit are folded together), kept with
+// the diagram so the history survives a reload and is shared on a team diagram
+let lastLog = null;
+const LABEL_KO = {
+  'Add column': '컬럼 추가', 'Add connector': '연결선 추가', 'Add domain': '도메인 추가', 'Add lane': '레인 추가', 'Add memo': '메모 추가', 'Add message': '메시지 추가',
+  'Add relation': '관계 추가', 'Add shape': '도형 추가', 'Add table': '테이블 추가', Align: '정렬', 'Arrange tables': '테이블 자동 배치', 'Change cardinality': '카디널리티 변경',
+  'Change colour': '색 변경', 'Change connector': '연결선 변경', 'Change icon': '아이콘 변경', 'Change relation type': '관계 종류 변경', 'Change view': '보기 변경',
+  'Delete column': '컬럼 삭제', 'Delete domain': '도메인 삭제', 'Duplicate table': '테이블 복제', 'Edit label': '글자 수정', 'Edit memo': '메모 수정', 'Edit text': '글자 수정',
+  'Flip connector': '연결선 방향 바꿈', 'Flip message': '메시지 방향 바꿈', 'Import JSON': 'JSON 가져오기', 'Import SQL': 'SQL 가져오기', 'Move column': '컬럼 이동',
+  'New diagram': '새 다이어그램', Paste: '붙여넣기', 'Paste SQL': 'SQL 붙여넣기', 'Rename diagram': '이름 변경', Reorder: '순서 변경', 'Reset to example': '예제로 초기화',
+  'Rotate shape': '도형 회전', 'Move message': '메시지 이동', Move: '이동', 'Resize memo': '메모 크기 변경', 'Resize shape': '도형 크기 변경', Edit: '속성 수정',
+  'Delete table': '테이블 삭제', 'Delete memo': '메모 삭제', 'Delete shape': '도형 삭제', 'Delete rel': '관계 삭제', 'Delete link': '연결선 삭제', 'Delete msg': '메시지 삭제',
+};
+const koLabel = (l) => { const m = /^(실행 취소|다시 실행|되돌림): (.*)$/.exec(l); if (m) return `${m[1]}: ${koLabel(m[2])}`; return LABEL_KO[l] || (/^Toggle /.test(l) ? '속성 변경' : l); };
+const KIND_NAME = { tb: '테이블', rl: '관계', mm: '메모', dm: '도메인', sh: '도형', ln: '연결선', ms: '메시지', meta: '다이어그램 정보' };
+function itemName(key, json) {
+  const { prefix } = parseKey(key);
+  let o = null;
+  try { o = json ? JSON.parse(json) : null; } catch { /* skip */ }
+  const n = !o ? '' : prefix === 'tb' ? (o.logical || o.physical) : prefix === 'sh' ? (o.text || KINDS[o.kind]?.label) : prefix === 'mm' ? String(o.text || '').split('\n')[0] : prefix === 'dm' ? o.name : prefix === 'ln' || prefix === 'ms' ? o.label : prefix === 'meta' ? o.name : '';
+  return `${KIND_NAME[prefix] || prefix}${n ? ` ${String(n).slice(0, 24)}` : ''}`;
+}
+function logChange(before, after, label) {
+  if (!storesReady || team.readOnly) return;
+  let ch;
+  try { ch = changesOf(itemsOf(JSON.parse(before)), itemsOf(JSON.parse(after))); } catch { return; }
+  const keys = Object.keys(ch);
+  if (!keys.length) return;
+  const now = Date.now();
+  if (lastLog && lastLog.label === koLabel(label) && now - lastLog.t < 5000 && lastLog.keys === keys.slice().sort().join('|') && logStore.get(lastLog.id)?.ch) {
+    const prev = logStore.get(lastLog.id).ch;
+    const merged = {};
+    for (const k of keys) merged[k] = [prev[k] ? prev[k][0] : ch[k][0], ch[k][1]];
+    lastLog.t = now;
+    logStore.update(lastLog.id, { ch: merged, at: now });
+    return;
+  }
+  const sum = keys.slice(0, 3).map((k) => itemName(k, ch[k][1] ?? ch[k][0]));
+  const entry = { label: koLabel(label), by: me(), sum, n: keys.length };
+  if (JSON.stringify(ch).length < 150000) entry.ch = ch;
+  lastLog = { id: null, label: koLabel(label), t: now, keys: keys.slice().sort().join('|') };
+  const mark = lastLog;
+  logStore.add(entry).then((id) => { mark.id = id; });
+}
+function revertLog(id) {
+  const e = logStore.get(id);
+  if (!e || !e.ch) return;
+  const P = (x) => { try { return x == null ? null : JSON.parse(x); } catch { return null; } };
+  const before = snap();
+  const cur = itemsOf(D);
+  for (const [k, [b, a]] of Object.entries(e.ch)) {
+    const res = merge3(P(a), P(cur.get(k) ?? null), P(b));
+    setItem(D, k, res ?? null);
+  }
+  ensureShape(D); normalize();
+  commit(before, `되돌림: ${e.label}`);
+  sel.ids = sel.ids.filter((x) => objById(sel.type, x)); if (!sel.ids.length) sel.type = null;
+  renderAll();
+  toast(`"${e.label}" 변경을 되돌렸습니다.`);
+}
+
+// keep what the user is typing in the side panel when a list in it updates
+function renderPanelKeep() {
+  const a = document.activeElement;
+  const keep = a && $('panelBody')?.contains(a) && a.id ? { id: a.id, v: a.value, s: a.selectionStart, e: a.selectionEnd } : null;
+  const vals = {};
+  $('panelBody')?.querySelectorAll('input[id], textarea[id]').forEach((el) => { if (el.type !== 'checkbox') vals[el.id] = el.value; });
+  renderPanel();
+  for (const [id, v] of Object.entries(vals)) { const el = document.getElementById(id); if (el && $('panelBody').contains(el)) el.value = v; }
+  if (keep) { const el = document.getElementById(keep.id); if (el) { el.focus(); try { el.setSelectionRange(keep.s, keep.e); } catch { /* not text */ } } }
+}
+
+function commit(before, label = 'Edit') {
+  const after = snap();
+  if (before === after) return;
+  undoStack.push({ b: before, a: after, label });
+  if (undoStack.length > 200) undoStack.shift();
+  logChange(before, after, label);
+  redoStack = [];
+  save();
+  updateUndoButtons();
+  if (panelView === 'history') renderPanel();
+}
+
+function mutate(label, fn, { panel = true } = {}) {
+  const before = snap();
+  fn();
+  normalize();
+  commit(before, label);
+  renderCanvas();
+  if (panel) renderPanel();
+}
+
+// Undo and redo change only the items the step itself changed, so a teammate's edits
+// made in the meantime (to other tables or shapes) stay as they are.
+function jump(from, to) {
+  const f = JSON.parse(from), t = JSON.parse(to);
+  patch(D, f, t);
+  if (f.view !== t.view) D.view = t.view;
+  if (f.kind !== t.kind) D.kind = t.kind;
+  if (JSON.stringify(f.settings) !== JSON.stringify(t.settings)) D.settings = t.settings;
+  ensureShape(D);
+}
+function undo() {
+  const e = undoStack.pop();
+  if (!e) return;
+  redoStack.push(e);
+  jump(e.a, e.b);
+  logChange(e.a, e.b, `실행 취소: ${e.label}`);
+  afterHistoryJump();
+}
+function redo() {
+  const e = redoStack.pop();
+  if (!e) return;
+  undoStack.push(e);
+  jump(e.b, e.a);
+  logChange(e.b, e.a, `다시 실행: ${e.label}`);
+  afterHistoryJump();
+}
+function afterHistoryJump() {
+  sel.ids = sel.ids.filter((id) => objById(sel.type, id));
+  if (!sel.ids.length) sel.type = null;
+  save(); renderAll(); updateUndoButtons();
+}
+function applyRemoteItems(list) {
+  for (const [k, v] of list) {
+    let obj = null;
+    if (v != null) { try { obj = JSON.parse(v); } catch { continue; } }
+    setItem(D, k, obj);
+  }
+  ensureShape(D);
+  pruneSelection();
+  try { localStorage.setItem(KEY, JSON.stringify({ ...D, viewport })); } catch { /* storage blocked */ }
+  renderCanvas();
+  // keep the panel as it is while someone types in it
+  if (!$('panelBody').contains(document.activeElement)) renderPanel();
+}
+
+function applyLive(list) {
+  for (const [id, x, y] of list) {
+    const o = tableById(id) || D.memos.find((m) => m.id === id) || shapeById(id);
+    if (!o) continue;
+    o.x = x; o.y = y;
+    const el = o.columns ? $('nodes').querySelector(`[data-id="${CSS.escape(id)}"]`)
+      : o.kind ? $('nodes').querySelector(`[data-shape="${CSS.escape(id)}"]`) : $('nodes').querySelector(`[data-memo="${CSS.escape(id)}"]`);
+    if (el) { el.style.left = x + 'px'; el.style.top = y + 'px'; }
+    if (rects[id]) { rects[id].x = x; rects[id].y = y; }
+  }
+  drawRels();
+  renderMinimap();
+  renderRemote();
+}
+
+// teammates' pointers and selections
+function renderRemote() {
+  const layer = $('cursors');
+  if (!layer) return;
+  document.querySelectorAll('.rsel').forEach((el) => { el.classList.remove('rsel'); el.style.removeProperty('--rc'); });
+  let html = '';
+  for (const p of remotePeers) {
+    if (p.cur) {
+      const sx = viewport.x + p.cur[0] * viewport.zoom, sy = viewport.y + p.cur[1] * viewport.zoom;
+      html += `<div class="rcur" style="left:${sx}px;top:${sy}px"><svg width="18" height="20" viewBox="0 0 18 20"><path d="M1 1 L1 16 L5 12 L8 19 L11 18 L8 11 L14 11 Z" fill="${p.color}" stroke="#fff" stroke-width="1.2"/></svg><span style="background:${p.color}">${esc(p.nick)}</span></div>`;
+    }
+    if (p.sel) {
+      for (const id of p.sel.ids) {
+        const el = p.sel.type === 'table' ? $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(id)}"]`)
+          : p.sel.type === 'memo' ? $('nodes').querySelector(`[data-memo="${CSS.escape(id)}"]`)
+            : p.sel.type === 'shape' ? $('nodes').querySelector(`[data-shape="${CSS.escape(id)}"]`) : null;
+        if (el) { el.classList.add('rsel'); el.style.setProperty('--rc', p.color); }
+        const r = rects[id];
+        if (r && el) html += `<div class="rsel-tag" style="left:${viewport.x + r.x * viewport.zoom}px;top:${viewport.y + r.y * viewport.zoom - 4}px;background:${p.color}">${esc(p.nick)}</div>`;
+      }
+    }
+  }
+  layer.innerHTML = html;
+}
+
+function updateUndoButtons() {
+  document.getElementById('btnUndo')?.classList.toggle('off', !undoStack.length);
+  document.getElementById('btnRedo')?.classList.toggle('off', !redoStack.length);
+}
+
+// ------------------------------------------------------------------ model rules
+function fkName(parent, pc, child, used) {
+  let base = pc.physical === 'id' ? `${parent.physical}_id` : pc.physical;
+  let name = base, i = 2;
+  while (child.columns.some((c) => c.physical === name && used.has(c.id))) name = `${base}_${i++}`;
+  return name;
+}
+
+function normalize() {
+  const sids = new Set(D.shapes.map((x) => x.id));
+  D.links = D.links.filter((l) => sids.has(l.from) && sids.has(l.to));
+  D.msgs = D.msgs.filter((m) => sids.has(m.from) && sids.has(m.to));
+  const tids = new Set(D.tables.map((t) => t.id));
+  D.relations = D.relations.filter((r) => tids.has(r.from) && tids.has(r.to));
+  for (let pass = 0; pass < 6; pass++) {
+    let changed = false;
+    for (const r of D.relations) {
+      const parent = tableById(r.from);
+      const child = tableById(r.to);
+      const self = r.from === r.to;
+      if (self && r.identifying) r.identifying = false;
+      const pks = parent.columns.filter((c) => c.pk);
+      const used = new Set(D.relations.filter((x) => x !== r && x.to === r.to).flatMap((x) => x.cols.map((p) => p.child)));
+      const pairs = [];
+      for (const pc of pks) {
+        let pair = r.cols.find((p) => p.parent === pc.id);
+        let cc = pair && child.columns.find((c) => c.id === pair.child);
+        if (!cc) {
+          const name = fkName(parent, pc, child, used);
+          cc = child.columns.find((c) => c.physical === name && !used.has(c.id) && !pairs.some((p) => p.child === c.id) && !(c.pk && pc.id === c.id));
+          if (!cc) {
+            cc = { id: uid('c'), physical: name, logical: pc.logical, type: pc.type, domainId: pc.domainId || '', pk: false, nn: true, uq: false, ai: false, def: '', comment: '' };
+            let at = -1;
+            child.columns.forEach((c, i) => { if (c.pk) at = i; });
+            child.columns.splice(at + 1, 0, cc);
+          }
+          changed = true;
+        }
+        if (cc.type !== pc.type || (cc.domainId || '') !== (pc.domainId || '')) { cc.type = pc.type; cc.domainId = pc.domainId || ''; changed = true; }
+        if (cc.ai) cc.ai = false;
+        if (r.identifying && !self && !cc.pk) { cc.pk = true; cc.nn = true; changed = true; }
+        pairs.push({ parent: pc.id, child: cc.id });
+      }
+      // drop child columns whose parent key disappeared
+      for (const old of r.cols) {
+        if (!pairs.some((p) => p.child === old.child)) {
+          const stillUsed = D.relations.some((x) => x !== r && x.cols.some((p) => p.child === old.child));
+          if (!stillUsed && pks.length) { child.columns = child.columns.filter((c) => c.id !== old.child); changed = true; }
+        }
+      }
+      if (JSON.stringify(pairs) !== JSON.stringify(r.cols)) { r.cols = pairs; changed = true; }
+    }
+    if (!changed) break;
+  }
+}
+
+function removeRelation(r) {
+  const child = tableById(r.to);
+  for (const p of r.cols) {
+    const stillUsed = D.relations.some((x) => x !== r && x.cols.some((q) => q.child === p.child));
+    if (!stillUsed && child) child.columns = child.columns.filter((c) => c.id !== p.child);
+  }
+  D.relations = D.relations.filter((x) => x !== r);
+}
+
+function deleteSelection(quiet = false) {
+  if (!sel.type || !sel.ids.length) return;
+  const ids = new Set(sel.ids);
+  const n = ids.size;
+  mutate(`Delete ${sel.type}`, () => {
+    if (sel.type === 'table') {
+      for (const r of [...D.relations]) if (ids.has(r.from) || ids.has(r.to)) { if (!ids.has(r.to)) removeRelation(r); else D.relations = D.relations.filter((x) => x !== r); }
+      D.tables = D.tables.filter((t) => !ids.has(t.id));
+    } else if (sel.type === 'memo') {
+      D.memos = D.memos.filter((m) => !ids.has(m.id));
+    } else if (sel.type === 'rel') {
+      for (const r of [...D.relations]) if (ids.has(r.id)) removeRelation(r);
+    } else if (sel.type === 'shape') {
+      D.shapes = D.shapes.filter((x) => !ids.has(x.id));
+      D.links = D.links.filter((l) => !ids.has(l.from) && !ids.has(l.to));
+      D.msgs = D.msgs.filter((m) => !ids.has(m.from) && !ids.has(m.to));
+    } else if (sel.type === 'link') {
+      D.links = D.links.filter((l) => !ids.has(l.id));
+    } else if (sel.type === 'msg') {
+      D.msgs = D.msgs.filter((m) => !ids.has(m.id));
+    }
+    sel = { type: null, ids: [] };
+  });
+  if (!quiet) toast(`Deleted ${n} item${n > 1 ? 's' : ''}. Press Ctrl+Z to undo.`);
+}
+
+// ------------------------------------------------------------------ icons
+const ICON = {
+  pointer: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 3l12 9-5.2 1.2L15.5 19l-2.4 1.1-2.7-5.8L6 18z" fill="none" stroke="#fff" stroke-width="1.7" stroke-linejoin="round"/></svg>',
+  range: '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="4" y="5" width="16" height="14" fill="none" stroke="#fff" stroke-width="1.7" stroke-dasharray="3 2.4"/></svg>',
+  ident: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M3 12h18" stroke="#fff" stroke-width="2"/><path d="M6 8v8M17 7l4 5-4 5" stroke="#fff" stroke-width="1.8" fill="none"/></svg>',
+  nonident: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M3 12h18" stroke="#fff" stroke-width="2" stroke-dasharray="3 2.4"/><path d="M6 8v8M17 7l4 5-4 5" stroke="#fff" stroke-width="1.8" fill="none"/></svg>',
+  both: '<span class="txt-ico">½</span>',
+  L: '<span class="txt-ico">L</span>',
+  P: '<span class="txt-ico">P</span>',
+};
+
+// ------------------------------------------------------------------ layout
+function buildShell() {
+  const app = document.getElementById('app');
+  app.innerHTML = `
+<article class="sr-only" id="a11y"></article>
+<header class="ed-top">
+  <span class="ed-logo" title="${BRAND}">${LOGO_SVG}</span>
+  <h1 class="ed-title"><a id="title" href="#" title="Diagram name"></a></h1>
+  <button class="tb" id="btnRename" title="Rename diagram"><span class="material-icons">edit</span></button>
+  <span class="sep"></span>
+  <button class="tb off" id="btnUndo" title="Undo (Ctrl+Z)"><span class="material-icons">undo</span></button>
+  <button class="tb off" id="btnRedo" title="Redo (Ctrl+Y)"><span class="material-icons">redo</span></button>
+  <span class="sep"></span>
+  <button class="tb" id="btnGrid" title="Show grid / snap to grid"><span class="material-icons">grid_view</span></button>
+  <div class="ed-top-right">
+    <button class="tb ai-btn" data-cmd="ai" title="AI로 그리기·고치기"><span class="material-icons">auto_awesome</span><span class="tb-txt">AI</span></button>
+    <button class="tb bell-btn" data-cmd="notifs" title="알림"><span class="material-icons">notifications_none</span><i class="rb-count" id="notifCount"></i></button>
+    <button class="tb" data-cmd="new" title="New diagram"><span class="material-icons">note_add</span></button>
+    <button class="tb" data-cmd="lock" title="공개 범위와 공유"><span class="material-icons">lock_open</span></button>
+    <button class="tb" data-cmd="team" title="팀 공유"><span class="material-icons">groups</span></button>
+    <button class="tb" data-cmd="settings" title="Settings"><span class="material-icons">settings</span></button>
+    <button class="tb" data-cmd="search" title="Find a table"><span class="material-icons">search</span></button>
+  </div>
+  <button class="tb ed-menu-btn" data-cmd="menu" aria-label="Menu"><span class="material-icons">menu</span></button>
+  <div class="ed-menu" id="edMenu">
+    <button data-cmd="new"><span class="material-icons">note_add</span>New diagram</button>
+    <button data-cmd="settings"><span class="material-icons">settings</span>Settings</button>
+    <button data-cmd="panel"><span class="material-icons">tune</span>Properties panel</button>
+    <button data-cmd="search"><span class="material-icons">search</span>Find a table</button>
+  </div>
+</header>
+
+<div class="ed-canvas" id="canvas" tabindex="0" aria-label="Diagram canvas">
+  <div class="world" id="world"><svg class="rels" id="rels"></svg><div class="nodes" id="nodes"></div><div class="cbadges" id="cbadges"></div><div class="marquee" id="marquee"></div></div>
+  <div class="cursors" id="cursors" aria-hidden="true"></div>
+  <div class="hint" id="hint"></div>
+  <div class="minimap" id="minimap"><canvas id="mini" width="152" height="100"></canvas></div>
+  <div class="zoom-label" id="zoomLabel">100%</div>
+</div>
+
+<section class="ed-left" aria-label="Tools" id="leftbar"></section>
+<div class="pal-menu" id="palMenu" role="menu"></div>
+
+<section class="ed-rbar" aria-label="Side tools">
+  <button class="lt" data-cmd="panel" title="Properties (Enter)"><span class="material-icons">tune</span></button>
+  <button class="lt" data-panel="tables" title="Tables"><span class="material-icons">assignment</span></button>
+  <button class="lt" data-panel="memos" title="Memos"><span class="material-icons">chat_bubble_outline</span></button>
+  <button class="lt" data-panel="snapshots" title="Snapshots"><span class="material-icons">camera_roll</span></button>
+  <button class="lt" data-panel="history" title="변경 이력"><span class="material-icons">history</span></button>
+  <button class="lt" data-panel="comments" title="댓글"><span class="material-icons">forum</span><i class="rb-count" id="cmtCount"></i></button>
+  <div class="rbar-bottom">
+    <button class="lt" data-cmd="minimap" title="Show / hide minimap"><span class="material-icons">picture_in_picture_alt</span></button>
+    <button class="lt" data-cmd="zoomin" title="Zoom in"><span class="material-icons">add_circle_outline</span></button>
+    <button class="lt" data-cmd="zoomout" title="Zoom out"><span class="material-icons">remove_circle_outline</span></button>
+    <button class="lt" data-cmd="zoom100" title="Actual size (100%)"><span class="material-icons">center_focus_strong</span></button>
+    <button class="lt" data-cmd="fullscreen" title="Full screen"><span class="material-icons">fullscreen</span></button>
+  </div>
+</section>
+
+<section class="ed-bottom" aria-label="Diagram actions">
+  <button class="bb" data-cmd="domain"><span class="material-icons">content_paste</span>Domain</button>
+  <button class="bb" data-cmd="import"><span class="material-icons">move_to_inbox</span>Import</button>
+  <button class="bb" data-cmd="export"><span class="material-icons">outbox</span>Export</button>
+  <button class="bb team-chip" data-cmd="team" id="teamChip"><span class="material-icons">groups</span><span id="teamChipText">팀 공유</span></button>
+  <span class="peers" id="peers" aria-live="polite"></span>
+  <span class="saved" id="savedState">Saved in this browser</span>
+</section>
+
+<aside class="ed-panel" id="panel" aria-label="Properties">
+  <div class="panel-bar"><span id="panelTitle">Diagram</span><button class="panel-close" data-cmd="closepanel" aria-label="Close panel"><span class="material-icons">close</span></button></div>
+  <div class="panel-body" id="panelBody"></div>
+</aside>
+
+<div id="modalRoot"></div>`;
+}
+
+const $ = (id) => document.getElementById(id);
+
+// ------------------------------------------------------------------ left tool bar (per diagram kind)
+function renderLeft() {
+  const P = PALETTES[palette] || PALETTES.erd;
+  const common = `
+  <button class="lt pal-btn" data-cmd="palette" title="다이어그램 종류: ${P.label} (바꾸려면 클릭)"><span class="material-icons">${P.icon}</span><span class="pal-caret">▾</span></button>
+  <span class="lsep"></span>
+  <button class="lt" data-tool="select" title="Select (V)">${ICON.pointer}</button>
+  <button class="lt" data-tool="range" title="Range select (R)">${ICON.range}</button>
+  <button class="lt" data-cmd="fit" title="Fit diagram to screen"><span class="material-icons">crop_free</span></button>
+  <button class="lt" data-tool="hand" title="Move the view (H or hold Space)"><span class="material-icons">pan_tool</span></button>`;
+  let body;
+  if (palette === 'erd') {
+    body = `
+  <div class="lgroup">
+    <button class="lt sm" data-ident="1" title="Identifying relation (child's key includes parent's key)">${ICON.ident}</button>
+    <button class="lt sm" data-ident="0" title="Non-identifying relation">${ICON.nonident}</button>
+    <button class="lt sm" data-cmd="arrange" title="Arrange tables automatically"><span class="material-icons">account_tree</span></button>
+    <button class="lt sm" data-cmd="color" title="Change table colour"><span class="material-icons">palette</span></button>
+  </div>
+  <button class="lt" data-tool="table" title="New table (T): click on the canvas"><span class="material-icons">table_chart</span></button>
+  <button class="lt" data-tool="memo" title="New memo (M): click on the canvas"><span class="material-icons">description</span></button>
+  <span class="lsep"></span>
+  ${CARD_ORDER.map((c) => `<button class="lt" data-tool="rel:${c}" title="Relation: ${CARDS[c].label}. Click the parent table, then the child table.">${cardIcon(c)}</button>`).join('')}
+  <span class="lsep"></span>
+  <button class="lt" data-view="both" title="Show logical and physical names">${ICON.both}</button>
+  <button class="lt" data-view="logical" title="Logical view">${ICON.L}</button>
+  <button class="lt" data-view="physical" title="Physical view">${ICON.P}</button>`;
+  } else {
+    const kinds = P.kinds.map((k) => `<button class="lt" data-tool="shape:${k}" title="${KINDS[k].label}: 캔버스를 클릭해 놓기">${kindIcon(k)}</button>`).join('');
+    const links = (P.links || []).map((k) => `<button class="lt" data-tool="link:${k}" title="${LINK_PRESETS[k].label}: 시작 도형을 클릭한 뒤 끝 도형을 클릭 (도형 가장자리의 점을 끌어도 됩니다)">${linkIcon(k)}</button>`).join('');
+    const msgs = (P.msgs || []).map((k) => `<button class="lt" data-tool="msg:${k}" title="${MSG_KINDS[k]}: 보내는 참여자의 세로선을 원하는 높이에서 클릭한 뒤 받는 참여자를 클릭">${msgIcon(k)}</button>`).join('');
+    body = `${kinds}<button class="lt more-btn" data-cmd="moreShapes" title="도형 더 보기 (${MORE_KINDS.length}종)"><span class="material-icons">add_box</span></button><button class="lt" data-tool="memo" title="New memo (M): click on the canvas"><span class="material-icons">description</span></button>
+  <span class="lsep"></span>${links}${msgs}`;
+  }
+  $('leftbar').innerHTML = common + body;
+  updateToolButtons();
+}
+
+function paletteMenu() {
+  const m = $('palMenu');
+  if (m.classList.contains('open') && !m.classList.contains('more')) { m.classList.remove('open'); return; }
+  m.classList.remove('more');
+  m.style.top = '';
+  m.innerHTML = '<div class="pal-h">다이어그램 종류 (도구 모음)</div>' + Object.entries(PALETTES).map(([k, v]) => `<button data-pal="${k}" class="${k === palette ? 'on' : ''}"><span class="material-icons">${v.icon}</span>${v.label}</button>`).join('')
+    + '<div class="pal-note">한 캔버스에 여러 종류를 섞어 그릴 수 있습니다.</div>';
+  m.classList.add('open');
+}
+function moreShapesMenu(btn) {
+  const m = $('palMenu');
+  if (m.classList.contains('open') && m.classList.contains('more')) { m.classList.remove('open', 'more'); return; }
+  const P = PALETTES[palette] || PALETTES.shapes;
+  const others = Object.keys(KINDS).filter((k) => !MORE_KINDS.includes(k) && !(P.kinds || []).includes(k) && KINDS[k].group !== 'seq');
+  const cell = (k) => `<button data-tool="shape:${k}" title="${KINDS[k].label}">${kindIcon(k)}<span>${KINDS[k].label}</span></button>`;
+  m.innerHTML = `<div class="pal-h">도형 더 보기 — 고른 뒤 캔버스를 클릭</div><div class="more-grid">${MORE_KINDS.map(cell).join('')}</div><div class="pal-h">다른 도구 모음의 도형</div><div class="more-grid">${others.map(cell).join('')}</div>`;
+  m.classList.add('open', 'more');
+  const r = btn?.getBoundingClientRect();
+  m.style.top = r ? `${Math.max(8, Math.min(r.top - 40, innerHeight - 480))}px` : '';
+}
+function setPalette(k, { remember = true } = {}) {
+  if (!PALETTES[k]) return;
+  palette = k;
+  if (remember && D.kind !== k) { D.kind = k; save(); }
+  $('palMenu').classList.remove('open');
+  if (tool !== 'select' && tool !== 'range' && tool !== 'hand') tool = 'select';
+  renderLeft();
+  setHint('');
+}
+
+
+// ------------------------------------------------------------------ canvas rendering
+function selectedSet(type) { return sel.type === type ? new Set(sel.ids) : new Set(); }
+
+function renderCanvas() {
+  pruneSelection();
+  const tsel = selectedSet('table');
+  const msel = selectedSet('memo');
+  const ssel = selectedSet('shape');
+  const fks = fkColumnIds(D);
+  const back = isContainer;
+  $('nodes').innerHTML = D.shapes.filter(back).map((x) => shapeHtml(x, { selected: ssel.has(x.id) })).join('')
+    + D.shapes.filter((x) => !back(x)).map((x) => shapeHtml(x, { selected: ssel.has(x.id) })).join('')
+    + D.tables.map((t) => tableHtml(D, t, { selected: tsel.has(t.id), fks })).join('')
+    + D.memos.map((m) => memoHtml(m, msel.has(m.id))).join('');
+  if (pendingFrom) $('nodes').querySelector(`[data-shape="${CSS.escape(pendingFrom.id)}"]`)?.classList.add('pending');
+  if (pendingParent) $('nodes').querySelector(`[data-id="${CSS.escape(pendingParent)}"]`)?.classList.add('pending');
+  rects = measure($('world'));
+  drawRels();
+  $('title').textContent = D.name || 'Untitled';
+  document.title = `${D.name || 'Untitled'} - ${BRAND}`;
+  updateToolButtons();
+  renderMinimap();
+  renderA11y();
+  renderRemote();
+  renderBadges();
+}
+
+function drawRels() {
+  const svg = $('rels');
+  drawRelations(D, svg, rects, sel.type === 'rel' ? sel.ids[0] : null, CANVAS_BG);
+  if (!D.links.length && !D.msgs.length && !tempLink) return;
+  const sm = shapesMap();
+  const lsel = selectedSet('link'), gsel = selectedSet('msg');
+  // number messages top to bottom, like a sequence diagram
+  const order = D.msgs.map((m) => ({ m, y: (rects[m.from]?.y || 0) + (m.y || 0) })).sort((a, b) => a.y - b.y);
+  const num = new Map(order.map((o, i) => [o.m.id, i + 1]));
+  let html = D.links.map((l) => linkSvg(l, rects, sm, { selected: lsel.has(l.id), bg: CANVAS_BG })).join('')
+    + D.msgs.map((m) => msgSvg(m, rects, sm, { selected: gsel.has(m.id), bg: CANVAS_BG, num: D.seqNumbers === false ? 0 : num.get(m.id) })).join('');
+  if (tempLink) html += `<line x1="${tempLink.x1}" y1="${tempLink.y1}" x2="${tempLink.x2}" y2="${tempLink.y2}" stroke="#8b7cf6" stroke-width="1.8" stroke-dasharray="5 4"/>`;
+  svg.insertAdjacentHTML('beforeend', html);
+}
+
+function applyTransform() {
+  const { zoom, x, y } = viewport;
+  $('world').style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+  const c = $('canvas');
+  c.style.backgroundSize = `${20 * zoom}px ${20 * zoom}px`;
+  c.style.backgroundPosition = `${x}px ${y}px`;
+  const zl = $('zoomLabel');
+  const txt = `${Math.round(zoom * 100)}%`;
+  if (zl.textContent !== txt) {
+    zl.textContent = txt;
+    zl.classList.add('show');
+    clearTimeout(zl._t);
+    zl._t = setTimeout(() => zl.classList.remove('show'), 1000);
+  }
+  renderMinimap();
+  renderRemote();
+}
+
+function updateToolButtons() {
+  document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === tool));
+  document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === D.view));
+  document.querySelectorAll('[data-ident]').forEach((b) => b.classList.toggle('on', (b.dataset.ident === '1') === identMode));
+  $('btnGrid').classList.toggle('on', !!D.settings.grid);
+  $('canvas').classList.toggle('grid', !!D.settings.grid);
+  $('canvas').dataset.mode = tool.startsWith('rel:') ? 'rel' : tool;
+  $('minimap').style.display = showMinimap ? '' : 'none';
+}
+
+function renderA11y() {
+  const fks = fkColumnIds(D);
+  const items = D.tables.map((t) => {
+    const cols = t.columns.map((c) => {
+      const bits = [c.physical, colType(D, c)];
+      if (c.pk) bits.push('Primary key');
+      if (fks.has(c.id)) {
+        const r = D.relations.find((x) => x.cols.some((p) => p.child === c.id));
+        const pt = r && tableById(r.from);
+        const pc = pt && pt.columns.find((x) => x.id === r.cols.find((p) => p.child === c.id).parent);
+        bits.push(`Foreign key → ${pt ? pt.physical : '?'}.${pc ? pc.physical : '?'}`);
+      }
+      if (c.nn) bits.push('NOT NULL');
+      return `<li>${esc(bits.join(' — '))}</li>`;
+    }).join('');
+    return `<section><h3>${esc(t.physical)}</h3><ul>${cols}</ul></section>`;
+  }).join('');
+  $('a11y').innerHTML = `<h1>${esc(D.name)}</h1><p>${esc(D.description || '')}</p><h2>Tables (${D.tables.length})</h2>${items}`;
+}
+
+// ------------------------------------------------------------------ minimap
+function contentBounds() {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const r of Object.values(rects)) { minX = Math.min(minX, r.x); minY = Math.min(minY, r.y); maxX = Math.max(maxX, r.x + r.w); maxY = Math.max(maxY, r.y + r.h); }
+  for (const m of D.memos) { minX = Math.min(minX, m.x); minY = Math.min(minY, m.y); maxX = Math.max(maxX, m.x + m.w); maxY = Math.max(maxY, m.y + m.h); }
+  if (minX === Infinity) return { minX: 0, minY: 0, maxX: 800, maxY: 600 };
+  return { minX, minY, maxX, maxY };
+}
+
+function visibleArea() {
+  const c = $('canvas').getBoundingClientRect();
+  const panelW = $('panel').getBoundingClientRect();
+  const rbar = document.querySelector('.ed-rbar').getBoundingClientRect();
+  const right = Math.min(c.right, rbar.left);
+  return { left: 40, top: 40, width: Math.max(100, right - c.left - 40), height: Math.max(100, c.height - 80), panelW };
+}
+
+let miniMap = null;
+function renderMinimap() {
+  const cv = $('mini');
+  if (!cv || !showMinimap) return;
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = '#4a4a4a';
+  ctx.fillRect(0, 0, W, H);
+  const b = contentBounds();
+  const va = visibleArea();
+  const vx = (va.left - viewport.x) / viewport.zoom, vy = (va.top - viewport.y) / viewport.zoom;
+  const vw = va.width / viewport.zoom, vh = va.height / viewport.zoom;
+  const minX = Math.min(b.minX, vx) - 20, minY = Math.min(b.minY, vy) - 20;
+  const maxX = Math.max(b.maxX, vx + vw) + 20, maxY = Math.max(b.maxY, vy + vh) + 20;
+  const s = Math.min(W / (maxX - minX), H / (maxY - minY));
+  const ox = (W - (maxX - minX) * s) / 2, oy = (H - (maxY - minY) * s) / 2;
+  miniMap = { s, minX, minY, ox, oy };
+  const tx = (x) => ox + (x - minX) * s, ty = (y) => oy + (y - minY) * s;
+  for (const t of D.tables) {
+    const r = rects[t.id];
+    if (!r) continue;
+    ctx.fillStyle = (THEMES[t.color] || THEMES.default).mini;
+    ctx.fillRect(tx(r.x), ty(r.y), Math.max(2, r.w * s), Math.max(2, r.h * s));
+  }
+  for (const x of D.shapes) {
+    const r = rects[x.id];
+    if (!r) continue;
+    ctx.fillStyle = x.fill && x.fill !== 'none' ? FILLS[x.fill] : '#8a93a3';
+    if (isContainer(x) || isLifeline(x)) { ctx.strokeStyle = '#8a93a3'; ctx.lineWidth = 1; ctx.strokeRect(tx(r.x), ty(r.y), r.w * s, r.h * s); }
+    else ctx.fillRect(tx(r.x), ty(r.y), Math.max(2, r.w * s), Math.max(2, r.h * s));
+  }
+  for (const m of D.memos) { ctx.fillStyle = MEMO_COLORS[m.color] || '#fff6a8'; ctx.fillRect(tx(m.x), ty(m.y), m.w * s, m.h * s); }
+  ctx.strokeStyle = '#e0242f';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(tx(vx), ty(vy), vw * s, vh * s);
+}
+
+function minimapJump(e) {
+  if (!miniMap) return;
+  const r = $('mini').getBoundingClientRect();
+  const mx = (e.clientX - r.left) * ($('mini').width / r.width);
+  const my = (e.clientY - r.top) * ($('mini').height / r.height);
+  const wx = (mx - miniMap.ox) / miniMap.s + miniMap.minX;
+  const wy = (my - miniMap.oy) / miniMap.s + miniMap.minY;
+  centerOn(wx, wy);
+}
+
+function centerOn(wx, wy) {
+  const va = visibleArea();
+  viewport.x = va.left + va.width / 2 - wx * viewport.zoom;
+  viewport.y = va.top + va.height / 2 - wy * viewport.zoom;
+  applyTransform();
+  save();
+}
+
+function zoomAt(factor, cx, cy) {
+  const z = Math.min(3, Math.max(0.15, viewport.zoom * factor));
+  const k = z / viewport.zoom;
+  viewport.x = cx - (cx - viewport.x) * k;
+  viewport.y = cy - (cy - viewport.y) * k;
+  viewport.zoom = z;
+  applyTransform();
+  save();
+}
+
+function zoomCenter(f) { const va = visibleArea(); zoomAt(f, va.left + va.width / 2, va.top + va.height / 2); }
+
+function fit() {
+  const b = contentBounds();
+  const va = visibleArea();
+  const z = Math.min(1.5, Math.max(0.15, Math.min((va.width - 40) / (b.maxX - b.minX), (va.height - 40) / (b.maxY - b.minY))));
+  viewport.zoom = z;
+  viewport.x = va.left + (va.width - (b.maxX - b.minX) * z) / 2 - b.minX * z;
+  viewport.y = va.top + (va.height - (b.maxY - b.minY) * z) / 2 - b.minY * z;
+  applyTransform();
+  save();
+}
+
+// ------------------------------------------------------------------ pointer interaction
+const toWorld = (e) => {
+  const r = $('canvas').getBoundingClientRect();
+  return { x: (e.clientX - r.left - viewport.x) / viewport.zoom, y: (e.clientY - r.top - viewport.y) / viewport.zoom };
+};
+const snapV = (v) => (D.settings.snap ? Math.round(v / 10) * 10 : Math.round(v));
+
+let drag = null;
+let spaceDown = false;
+const pointers = new Map();
+
+function setHint(t) { const h = $('hint'); h.textContent = t || ''; h.style.display = t ? 'block' : 'none'; }
+
+function setTool(t) {
+  tool = t;
+  pendingParent = null;
+  pendingFrom = null;
+  $('palMenu')?.classList.remove('open');
+  if (t.startsWith('shape:')) setHint(`${KINDS[t.slice(6)].label}: 캔버스를 클릭해 놓으세요.`);
+  else if (t.startsWith('link:')) setHint(`${LINK_PRESETS[t.slice(5)].label}: 시작 도형을 클릭하세요.`);
+  else if (t === 'msg:self') setHint('자기 호출: 참여자의 세로선을 원하는 높이에서 클릭하세요.');
+  else if (t.startsWith('msg:')) setHint(`${MSG_KINDS[t.slice(4)]}: 보내는 참여자의 세로선을 원하는 높이에서 클릭하세요.`);
+  else if (t.startsWith('rel:')) setHint(`${CARDS[t.slice(4)].label} (${identMode ? 'identifying' : 'non-identifying'}): click the parent table.`);
+  else if (t === 'table') setHint('Click on the canvas to place a new table.');
+  else if (t === 'memo') setHint('Click on the canvas to place a memo.');
+  else setHint('');
+  renderCanvas();
+}
+
+function select(type, ids, additive = false) {
+  const prevType = sel.type;
+  if (additive && sel.type === type) {
+    const s = new Set(sel.ids);
+    for (const id of ids) { if (s.has(id)) s.delete(id); else s.add(id); }
+    sel = { type: s.size ? type : null, ids: [...s] };
+  } else {
+    sel = { type: ids.length ? type : null, ids };
+  }
+  if (panelView !== 'comments') panelView = 'auto';
+  // only update highlights so the clicked element survives (keeps double-click working)
+  const ts = selectedSet('table'), ms = selectedSet('memo'), ss = selectedSet('shape');
+  $('nodes').querySelectorAll('.erd-table').forEach((el) => el.classList.toggle('sel', ts.has(el.dataset.id)));
+  $('nodes').querySelectorAll('.erd-memo').forEach((el) => el.classList.toggle('sel', ms.has(el.dataset.memo)));
+  $('nodes').querySelectorAll('.erd-shape').forEach((el) => el.classList.toggle('sel', ss.has(el.dataset.shape)));
+  team.selection?.(sel);
+  // connectors only change colour, so the element under the pointer survives for a double-click
+  if (prevType === 'rel' || sel.type === 'rel') drawRels();
+  else {
+    const ls = selectedSet('link'), gs = selectedSet('msg');
+    $('rels').querySelectorAll('.lnk').forEach((el) => el.classList.toggle('sel', ls.has(el.dataset.link)));
+    $('rels').querySelectorAll('.msg').forEach((el) => el.classList.toggle('sel', gs.has(el.dataset.msg)));
+  }
+  renderPanel();
+  // the properties panel only takes room while something is selected (desktop); a cleared selection closes it everywhere
+  if (!sel.type && panelView === 'auto') document.body.classList.remove('panel-open');
+  requestAnimationFrame(() => { if (typeof renderMinimap === 'function') renderMinimap(); });
+}
+
+function addTable(x, y) {
+  let n = D.tables.length + 1;
+  while (D.tables.some((t) => t.physical === `table_${n}`)) n++;
+  const id = uid('t');
+  mutate('Add table', () => {
+    D.tables.push({
+      id, logical: `새 테이블${n}`, physical: `table_${n}`, comment: '', color: 'default', x: snapV(x), y: snapV(y),
+      columns: [{ id: uid('c'), logical: '아이디', physical: 'id', type: 'BIGINT', domainId: '', pk: true, nn: true, uq: false, ai: true, def: '', comment: '' }],
+    });
+    sel = { type: 'table', ids: [id] };
+  });
+  openPanelMobile();
+  setTool('select');
+  focusPanelField('[data-k="t.logical"]');
+}
+
+function addMemo(x, y) {
+  const id = uid('m');
+  mutate('Add memo', () => {
+    D.memos.push({ id, x: snapV(x), y: snapV(y), w: 200, h: 110, color: 'yellow', text: 'Memo' });
+    sel = { type: 'memo', ids: [id] };
+  });
+  openPanelMobile();
+  setTool('select');
+  focusPanelField('[data-k="m.text"]');
+}
+
+function addShape(kind, x, y, { link } = {}) {
+  const id = uid('s');
+  let s0;
+  mutate('Add shape', () => {
+    s0 = newShape(kind, x, y, id);
+    s0.x = snapV(s0.x); s0.y = snapV(s0.y);
+    if (kind === 'activation') {
+      // drop an activation bar onto the lifeline under the pointer
+      const ll = D.shapes.find((l) => isLifeline(l) && x >= l.x && x <= l.x + l.w && y >= l.y && y <= l.y + l.h);
+      if (ll) { s0.x = Math.round(ll.x + ll.w / 2 - s0.w / 2); s0.y = snapV(Math.max(ll.y + LL_HEAD + 8, y - 20)); }
+    }
+    if (kind === 'lifeline' || kind === 'actorline') {
+      // line up with the other participants
+      const others = D.shapes.filter(isLifeline);
+      if (others.length) { s0.y = others[0].y; s0.h = others[0].h; }
+    }
+    D.shapes.push(s0);
+    if (link) D.links.push({ id: uid('l'), from: link.from, to: id, ...linkDefaults(link.preset), fromPort: link.fromPort || '' });
+    sel = { type: 'shape', ids: [id] };
+  });
+  setTool('select');
+  return s0;
+}
+
+function linkDefaults(preset) {
+  const p = LINK_PRESETS[preset] || LINK_PRESETS.arrow;
+  return { route: p.route, dash: p.dash, start: p.start, end: p.end, label: '', color: 'default' };
+}
+function defaultLinkPreset() {
+  if (tool.startsWith('link:')) return tool.slice(5);
+  return palette === 'flow' ? 'flow' : palette === 'uml' ? 'association' : 'arrow';
+}
+
+function createLink(from, to, preset, ports = {}) {
+  if (D.links.some((l) => l.from === from && l.to === to && !ports.force)) { /* allow parallel links */ }
+  const id = uid('l');
+  mutate('Add connector', () => {
+    D.links.push({ id, from, to, ...linkDefaults(preset), fromPort: ports.fromPort || '', toPort: ports.toPort || '' });
+    sel = { type: 'link', ids: [id] };
+  });
+}
+
+function createMsg(from, to, y, kind) {
+  const id = uid('g');
+  const a = shapeById(from);
+  mutate('Add message', () => {
+    D.msgs.push({ id, from, to: kind === 'self' ? from : to, kind, y: Math.round(y - a.y), label: kind === 'reply' ? '응답' : '메시지()', color: 'default' });
+    sel = { type: 'msg', ids: [id] };
+  });
+}
+
+function createRelation(parentId, childId) {
+  const parent = tableById(parentId);
+  if (!parent.columns.some((c) => c.pk)) { toast('The parent table needs a primary key (PK) first.'); return false; }
+  if (parentId === childId && identMode) toast('A table cannot identify itself, so this relation is non-identifying.');
+  const card = tool.slice(4);
+  const id = uid('r');
+  mutate('Add relation', () => {
+    D.relations.push({ id, from: parentId, to: childId, card, identifying: identMode && parentId !== childId, cols: [] });
+    sel = { type: 'rel', ids: [id] };
+  });
+  return true;
+}
+
+let lastDownTarget = null;
+function onPointerDown(e) {
+  if (inline) closeInline(true);
+  const canvas = $('canvas');
+  lastDownTarget = e.target;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    drag = { kind: 'pinch', dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: viewport.zoom };
+    return;
+  }
+  if (e.target.closest('.minimap')) { minimapJump(e); drag = { kind: 'mini' }; canvas.setPointerCapture(e.pointerId); return; }
+  const w = toWorld(e);
+  const tEl = e.target.closest('.erd-table');
+  const mEl = e.target.closest('.erd-memo');
+  const rEl = e.target.closest('.rel');
+  const resize = e.target.closest('[data-resize]');
+  canvas.focus({ preventScroll: true });
+
+  if (e.button === 1 || spaceDown || tool === 'hand') {
+    drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: viewport.x, vy: viewport.y };
+    canvas.setPointerCapture(e.pointerId); canvas.classList.add('panning');
+    return;
+  }
+  if (tool.startsWith('rel:')) {
+    if (!tEl) { setTool('select'); return; }
+    const id = tEl.dataset.id;
+    if (!pendingParent) {
+      if (!tableById(id).columns.some((c) => c.pk)) { toast('The parent table needs a primary key (PK) first.'); return; }
+      pendingParent = id;
+      setHint('Now click the child table (the one that gets the foreign key).');
+      renderCanvas();
+    } else {
+      const p = pendingParent;
+      pendingParent = null;
+      createRelation(p, id);
+      setTool('select');
+    }
+    return;
+  }
+  const sEl = e.target.closest('.erd-shape');
+  const lnEl = e.target.closest('.lnk');
+  const gEl = e.target.closest('.msg');
+  const port = e.target.closest('.sh-port');
+  const sres = e.target.closest('[data-sresize]');
+  const srot = e.target.closest('[data-srot]');
+  if (srot && tool === 'select') {
+    const o = shapeById(srot.dataset.srot);
+    if (o) {
+      select('shape', [o.id]);
+      drag = { kind: 'srot', o, cx: o.x + o.w / 2, cy: o.y + o.h / 2, before: snap(), moved: false };
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+  }
+  if (tool.startsWith('link:')) {
+    if (!sEl) { setTool('select'); return; }
+    const id = sEl.dataset.shape;
+    if (!pendingFrom) { pendingFrom = { id }; setHint('이제 끝 도형을 클릭하세요. (같은 도형을 다시 누르면 자기 자신으로 연결)'); renderCanvas(); }
+    else { const f = pendingFrom.id; const preset = tool.slice(5); pendingFrom = null; createLink(f, id, preset); setTool('select'); }
+    return;
+  }
+  if (tool.startsWith('msg:')) {
+    const ll = lifelineAt(w);
+    if (!ll) { toast('참여자(세로선) 위를 클릭하세요.'); return; }
+    const kind = tool.slice(4);
+    if (kind === 'self') { createMsg(ll.id, ll.id, w.y, 'self'); setTool('select'); return; }
+    if (!pendingFrom) { pendingFrom = { id: ll.id, y: w.y }; setHint('이제 받는 참여자를 클릭하세요.'); renderCanvas(); }
+    else { const f = pendingFrom; pendingFrom = null; createMsg(f.id, ll.id, f.y, kind); setTool('select'); }
+    return;
+  }
+  if (tool.startsWith('shape:')) { addShape(tool.slice(6), w.x, w.y); return; }
+  if (port && sEl) {
+    const from = sEl.dataset.shape;
+    const r = rects[from];
+    const side = port.dataset.port;
+    const p0 = side === 'n' ? [r.x + r.w / 2, r.y] : side === 's' ? [r.x + r.w / 2, r.y + r.h] : side === 'e' ? [r.x + r.w, r.y + r.h / 2] : [r.x, r.y + r.h / 2];
+    drag = { kind: 'link', from, port: side, x0: p0[0], y0: p0[1], sx: w.x, sy: w.y };
+    canvas.setPointerCapture(e.pointerId);
+    return;
+  }
+  if (sres) {
+    const o = shapeById(sres.dataset.sresize);
+    if (o) {
+      select('shape', [o.id]);
+      drag = { kind: 'sresize', o, sx: w.x, sy: w.y, w0: o.w, h0: o.h, before: snap(), moved: false };
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+  }
+  if (resize) {
+    const m = D.memos.find((x) => x.id === resize.dataset.resize);
+    drag = { kind: 'resize', memo: m, sx: w.x, sy: w.y, w0: m.w, h0: m.h, before: snap() };
+    canvas.setPointerCapture(e.pointerId);
+    return;
+  }
+  if (tEl || mEl || sEl) {
+    const type = tEl ? 'table' : mEl ? 'memo' : 'shape';
+    const id = tEl ? tEl.dataset.id : mEl ? mEl.dataset.memo : sEl.dataset.shape;
+    if (!(sel.type === type && sel.ids.includes(id)) || e.shiftKey) select(type, [id], e.shiftKey);
+    let items = sel.ids.map((i) => objById(sel.type, i)).filter(Boolean);
+    if (sel.type === 'shape') {
+      // a frame or group carries what lies inside it
+      const inside = new Set(items.map((o) => o.id));
+      for (const f of items.filter(isContainer)) {
+        for (const x of D.shapes) if (!inside.has(x.id) && x.x >= f.x && x.y >= f.y && x.x + x.w <= f.x + f.w && x.y + (rects[x.id]?.h || x.h) <= f.y + f.h) { inside.add(x.id); items.push(x); }
+        for (const m of D.memos) if (!inside.has(m.id) && m.x >= f.x && m.y >= f.y && m.x + m.w <= f.x + f.w && m.y + m.h <= f.y + f.h) { inside.add(m.id); items.push(m); }
+      }
+    }
+    const elOf = (o) => (o.columns ? $('nodes').querySelector(`[data-id="${CSS.escape(o.id)}"]`)
+      : o.kind ? $('nodes').querySelector(`[data-shape="${CSS.escape(o.id)}"]`) : $('nodes').querySelector(`[data-memo="${CSS.escape(o.id)}"]`));
+    drag = { kind: 'move', items: items.map((o) => ({ o, x0: o.x, y0: o.y, el: elOf(o) })), sx: w.x, sy: w.y, before: snap(), moved: false };
+    canvas.setPointerCapture(e.pointerId);
+    return;
+  }
+  if (gEl) {
+    const m = D.msgs.find((x) => x.id === gEl.dataset.msg);
+    select('msg', [m.id]);
+    drag = { kind: 'msgmove', m, sy: w.y, y0: m.y, before: snap(), moved: false };
+    canvas.setPointerCapture(e.pointerId);
+    return;
+  }
+  if (lnEl) { select('link', [lnEl.dataset.link]); return; }
+  if (rEl) { select('rel', [rEl.dataset.rel]); return; }
+  if (tool === 'table') { addTable(w.x, w.y); return; }
+  if (tool === 'memo') { addMemo(w.x, w.y); return; }
+  if (tool === 'range' || e.shiftKey) {
+    drag = { kind: 'marquee', sx: w.x, sy: w.y };
+    canvas.setPointerCapture(e.pointerId);
+    return;
+  }
+  if (sel.type) select(null, []);
+  drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: viewport.x, vy: viewport.y };
+  canvas.setPointerCapture(e.pointerId); canvas.classList.add('panning');
+}
+
+function lifelineAt(w) {
+  const hits = D.shapes.filter((l) => isLifeline(l) && w.x >= l.x - 6 && w.x <= l.x + l.w + 6 && w.y >= l.y && w.y <= l.y + (rects[l.id]?.h || l.h));
+  hits.sort((a, b) => Math.abs(a.x + a.w / 2 - w.x) - Math.abs(b.x + b.w / 2 - w.x));
+  return hits[0] || null;
+}
+
+function onPointerMove(e) {
+  if (team.shared && e.pointerType !== 'touch') { const w0 = toWorld(e); team.cursor(w0.x, w0.y); }
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (!drag) return;
+  if (drag.kind === 'pinch' && pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    const r = $('canvas').getBoundingClientRect();
+    zoomAt((drag.zoom * d) / drag.dist / viewport.zoom, (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top);
+    return;
+  }
+  if (drag.kind === 'mini') { minimapJump(e); return; }
+  if (drag.kind === 'pan') {
+    viewport.x = drag.vx + (e.clientX - drag.sx);
+    viewport.y = drag.vy + (e.clientY - drag.sy);
+    applyTransform();
+    return;
+  }
+  const w = toWorld(e);
+  if (drag.kind === 'move') {
+    const dx = w.x - drag.sx, dy = w.y - drag.sy;
+    if (!drag.moved && Math.hypot(dx, dy) < 2) return;
+    drag.moved = true;
+    for (const it of drag.items) {
+      it.o.x = snapV(it.x0 + dx); it.o.y = snapV(it.y0 + dy);
+      if (it.el) { it.el.style.left = it.o.x + 'px'; it.el.style.top = it.o.y + 'px'; }
+      if (rects[it.o.id]) { rects[it.o.id].x = it.o.x; rects[it.o.id].y = it.o.y; }
+    }
+    drawRels();
+    renderMinimap();
+    team.live?.(drag.items.map((it) => [it.o.id, it.o.x, it.o.y]));
+  } else if (drag.kind === 'sresize') {
+    const o = drag.o;
+    const minW = o.kind === 'activation' ? 8 : 30, minH = isLifeline(o) ? 120 : o.kind === 'activation' ? 20 : 24;
+    o.w = Math.max(minW, snapV(drag.w0 + w.x - drag.sx));
+    o.h = Math.max(minH, snapV(drag.h0 + w.y - drag.sy));
+    if (isLifeline(o)) { for (const l of D.shapes) if (isLifeline(l) && l !== o && Math.abs(l.y - o.y) < 2) l.h = o.h; }
+    drag.moved = true;
+    renderCanvas();
+  } else if (drag.kind === 'srot') {
+    const o = drag.o;
+    let deg = Math.atan2(w.y - drag.cy, w.x - drag.cx) * 180 / Math.PI + 90;
+    deg = e.shiftKey ? Math.round(deg) : Math.round(deg / 15) * 15;
+    deg = ((deg % 360) + 360) % 360;
+    if (deg !== (o.rot || 0)) {
+      if (deg) o.rot = deg; else delete o.rot;
+      drag.moved = true;
+      const el = $('nodes').querySelector(`[data-shape="${CSS.escape(o.id)}"]`);
+      if (el) el.style.transform = deg ? `rotate(${deg}deg)` : '';
+      setHint(`회전 ${deg}°`);
+    }
+  } else if (drag.kind === 'link') {
+    tempLink = { x1: drag.x0, y1: drag.y0, x2: w.x, y2: w.y };
+    drawRels();
+  } else if (drag.kind === 'msgmove') {
+    const dy = w.y - drag.sy;
+    if (!drag.moved && Math.abs(dy) < 2) return;
+    drag.moved = true;
+    drag.m.y = Math.round(drag.y0 + dy);
+    drawRels();
+  } else if (drag.kind === 'resize') {
+    drag.memo.w = Math.max(80, snapV(drag.w0 + w.x - drag.sx));
+    drag.memo.h = Math.max(40, snapV(drag.h0 + w.y - drag.sy));
+    const el = $('nodes').querySelector(`[data-memo="${CSS.escape(drag.memo.id)}"]`);
+    el.style.width = drag.memo.w + 'px'; el.style.height = drag.memo.h + 'px';
+  } else if (drag.kind === 'marquee') {
+    const m = $('marquee');
+    const x = Math.min(drag.sx, w.x), y = Math.min(drag.sy, w.y);
+    Object.assign(m.style, { display: 'block', left: x + 'px', top: y + 'px', width: Math.abs(w.x - drag.sx) + 'px', height: Math.abs(w.y - drag.sy) + 'px' });
+    drag.box = { x, y, w: Math.abs(w.x - drag.sx), h: Math.abs(w.y - drag.sy) };
+  }
+}
+
+function onPointerUp(e) {
+  pointers.delete(e.pointerId);
+  if (!drag) return;
+  const d = drag;
+  drag = pointers.size ? drag : null;
+  if (d.kind === 'pinch') { drag = null; return; }
+  $('canvas').classList.remove('panning');
+  if (d.kind === 'pan') { save(); return; }
+  if (d.kind === 'move' && d.moved) { commit(d.before, 'Move'); renderMinimap(); }
+  if (d.kind === 'resize') { commit(d.before, 'Resize memo'); renderCanvas(); }
+  if (d.kind === 'sresize') { if (d.moved) commit(d.before, 'Resize shape'); renderCanvas(); }
+  if (d.kind === 'srot') { setHint(''); if (d.moved) commit(d.before, 'Rotate shape'); renderCanvas(); }
+  if (d.kind === 'msgmove' && d.moved) { commit(d.before, 'Move message'); drawRels(); }
+  if (d.kind === 'link') {
+    tempLink = null;
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    const target = under && under.closest && under.closest('.erd-shape');
+    const w = toWorld(e);
+    const src = shapeById(d.from);
+    if (target && target.dataset.shape) {
+      // dropping on the same shape makes a loop only if the pointer really travelled
+      if (target.dataset.shape !== d.from || Math.hypot(w.x - d.sx, w.y - d.sy) > 30) createLink(d.from, target.dataset.shape, defaultLinkPreset(), { fromPort: d.port });
+      else drawRels();
+    } else if (src && Math.hypot(w.x - d.sx, w.y - d.sy) > 40 && !isLifeline(src) && !isClassLike(src) && !isContainer(src) && !['activation', 'text', 'actor', 'note'].includes(src.kind)) {
+      // drag a connector into empty space: a new shape of the same kind appears there, already connected
+      addShape(src.kind === 'decision' || src.kind === 'terminator' ? 'process' : src.kind, w.x, w.y, { link: { from: d.from, preset: defaultLinkPreset(), fromPort: d.port } });
+    } else drawRels();
+  }
+  team.settled?.();
+  if (d.kind === 'marquee') {
+    $('marquee').style.display = 'none';
+    if (d.box) {
+      const b = d.box;
+      const inside = (r) => r.x >= b.x && r.y >= b.y && r.x + r.w <= b.x + b.w && r.y + r.h <= b.y + b.h;
+      const ts = D.tables.filter((t) => rects[t.id] && inside(rects[t.id])).map((t) => t.id);
+      const ms = D.memos.filter((m) => inside(m)).map((m) => m.id);
+      const ss = D.shapes.filter((x) => rects[x.id] && inside(rects[x.id])).map((x) => x.id);
+      if (ts.length) select('table', ts); else if (ss.length) select('shape', ss); else if (ms.length) select('memo', ms); else select(null, []);
+    }
+  }
+}
+
+function onDblClick(e) {
+  // the table may have been redrawn between the clicks (pointer capture also retargets dblclick), so look at what is under the pointer now
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const target = (lastDownTarget && lastDownTarget.isConnected ? lastDownTarget : (under && $('canvas').contains(under) ? under : e.target));
+  const tEl = target.closest('.erd-table');
+  const mEl = target.closest('.erd-memo');
+  const sEl = target.closest('.erd-shape');
+  const lnEl = target.closest('.lnk');
+  const gEl = target.closest('.msg');
+  if (sEl && !tEl && !mEl) {
+    const id = sEl.dataset.shape;
+    select('shape', [id]);
+    const f = target.closest('[data-sf]')?.dataset.sf || 'text';
+    inlineShape(id, f);
+    return;
+  }
+  if (lnEl || gEl) {
+    const type = lnEl ? 'link' : 'msg';
+    const id = lnEl ? lnEl.dataset.link : gEl.dataset.msg;
+    select(type, [id]);
+    inlineLabel(type, id);
+    return;
+  }
+  if (tEl) {
+    select('table', [tEl.dataset.id]);
+    const cell = target.closest('[data-f]');
+    if (cell) { inlineEdit(tEl.dataset.id, cell); return; }
+    openPanelMobile();
+    const row = target.closest('tr[data-col]');
+    focusPanelField(row ? `[data-k="c.logical"][data-col="${CSS.escape(row.dataset.col)}"]` : '[data-k="t.logical"]');
+  } else if (mEl) {
+    select('memo', [mEl.dataset.memo]);
+    inlineMemo(mEl.dataset.memo);
+  } else if (!target.closest('.rel') && tool === 'select') {
+    const w = toWorld(e);
+    if (palette === 'erd') addTable(w.x, w.y);
+    else addShape(PALETTES[palette].kinds[0], w.x, w.y);
+  }
+}
+
+// ------------------------------------------------------------------ in-place editing (double-click)
+let inline = null;
+function closeInline(keep) {
+  if (!inline) return;
+  const x = inline; inline = null;
+  x.el.remove();
+  if (keep) x.commit();
+}
+function cellKey(cell) { return `${cell.closest('tr[data-col]')?.dataset.col || ''}|${cell.dataset.f}`; }
+function editableCells(tid) {
+  const tEl = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(tid)}"]`);
+  return tEl ? [...tEl.querySelectorAll('[data-f]')].filter((x) => x.dataset.f !== 'nn') : [];
+}
+function placeOver(el, r, minW) {
+  Object.assign(el.style, { left: r.left + 'px', top: r.top + 'px', width: Math.max(r.width, minW) + 'px', height: r.height + 'px' });
+}
+function inlineEdit(tid, cell) {
+  closeInline(true);
+  const t = tableById(tid);
+  if (!t) return;
+  const f = cell.dataset.f;
+  const colId = cell.closest('tr[data-col]')?.dataset.col;
+  const c = colId ? t.columns.find((x) => x.id === colId) : null;
+  if (f === 'nn') { if (c && !c.pk) mutate('Toggle NOT NULL', () => { c.nn = !c.nn; }); return; }
+  if (!f.startsWith('t.') && !c) return;
+  const cur = String((f.startsWith('t.') ? t[f.slice(2)] : c[f]) ?? '');
+  const inp = document.createElement('input');
+  inp.className = 'inline-edit';
+  inp.value = cur;
+  inp.spellcheck = false;
+  inp.setAttribute('aria-label', { 't.logical': 'Table logical name', 't.physical': 'Table physical name', logical: 'Column logical name', physical: 'Column physical name', type: 'Data type' }[f] || f);
+  placeOver(inp, cell.getBoundingClientRect(), 70);
+  inp.style.fontSize = Math.max(11, 15 * viewport.zoom) + 'px';
+  document.body.appendChild(inp);
+  inp.focus(); inp.select();
+  const key = cellKey(cell);
+  inline = {
+    el: inp,
+    commit: () => {
+      let v = inp.value.trim();
+      if (f === 'type') v = v.toUpperCase();
+      if (v === cur || ((f === 'physical' || f === 't.physical' || f === 'type') && !v)) return;
+      mutate(`Edit ${f.replace('t.', 'table ')}`, () => {
+        const tt = tableById(tid);
+        if (!tt) return;
+        if (f.startsWith('t.')) tt[f.slice(2)] = v;
+        else { const cc = tt.columns.find((x) => x.id === colId); if (cc) cc[f] = v; }
+      });
+    },
+  };
+  inp.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); closeInline(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeInline(false); }
+    else if (e.key === 'Tab') {
+      e.preventDefault();
+      const keys = editableCells(tid).map(cellKey);
+      const i = keys.indexOf(key);
+      const nextKey = keys[(i + (e.shiftKey ? -1 : 1) + keys.length) % keys.length];
+      closeInline(true);
+      const next = editableCells(tid).find((x) => cellKey(x) === nextKey);
+      if (next) inlineEdit(tid, next);
+    }
+  });
+  inp.addEventListener('blur', () => { if (inline && inline.el === inp) closeInline(true); });
+}
+function inlineMemo(id) {
+  closeInline(true);
+  const m = D.memos.find((x) => x.id === id);
+  const el = $('nodes').querySelector(`.erd-memo[data-memo="${CSS.escape(id)}"]`);
+  if (!m || !el) return;
+  const cur = m.text || '';
+  const ta = document.createElement('textarea');
+  ta.className = 'inline-edit memo-edit';
+  ta.value = cur;
+  ta.setAttribute('aria-label', 'Memo text');
+  placeOver(ta, el.getBoundingClientRect(), 120);
+  ta.style.fontSize = Math.max(11, 14 * viewport.zoom) + 'px';
+  document.body.appendChild(ta);
+  ta.focus();
+  inline = { el: ta, commit: () => { if (ta.value !== cur) mutate('Edit memo', () => { const mm = D.memos.find((x) => x.id === id); if (mm) mm.text = ta.value; }); } };
+  ta.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); closeInline(false); }
+    else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); closeInline(true); }
+  });
+  ta.addEventListener('blur', () => { if (inline && inline.el === ta) closeInline(true); });
+}
+
+function inlineShape(id, f) {
+  closeInline(true);
+  const sh = shapeById(id);
+  const el = $('nodes').querySelector(`.erd-shape[data-shape="${CSS.escape(id)}"]`);
+  if (!sh || !el) return;
+  const part = (f !== 'text' && el.querySelector(`[data-sf="${f}"]`)) || el.querySelector('[data-sf="text"]') || el;
+  const field = part.dataset.sf || 'text';
+  const lane = field.startsWith('lane:') ? +field.slice(5) : -1;
+  const cur = String(lane >= 0 ? laneList(sh)[lane] ?? '' : sh[field] ?? '');
+  const ta = document.createElement('textarea');
+  ta.className = 'inline-edit shape-edit';
+  ta.value = cur;
+  ta.setAttribute('aria-label', field === 'attrs' ? '속성' : field === 'methods' ? '메서드' : '글자');
+  const r = (field === 'text' && !isClassLike(sh) && !isLifeline(sh) && !isContainer(sh) && !['actor', 'icon'].includes(sh.kind)) ? el.getBoundingClientRect() : part.getBoundingClientRect();
+  const lines = Math.max(1, cur.split('\n').length);
+  placeOver(ta, { left: r.left, top: r.top, width: r.width, height: Math.max(r.height, (lines + (field === 'text' ? 0 : 1)) * 20 * viewport.zoom + 8) }, 120);
+  ta.style.fontSize = Math.max(11, 14 * viewport.zoom) + 'px';
+  if (field === 'text' && !isClassLike(sh)) ta.style.textAlign = 'center';
+  document.body.appendChild(ta);
+  ta.focus(); ta.select();
+  inline = { el: ta, commit: () => { if (ta.value !== cur) mutate('Edit text', () => {
+    const x = shapeById(id); if (!x) return;
+    if (lane >= 0) { x.lanes = [...laneList(x)]; x.lanes[lane] = ta.value.replace(/\n+/g, ' ').trim(); return; }
+    x[field] = field === 'text' && isClassLike(x) ? ta.value.replace(/\n+/g, ' ').trim() : ta.value;
+  }); } };
+  ta.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); closeInline(false); }
+    // Enter finishes a one-line label; Shift+Enter (or a class's attribute list) adds a line
+    else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || (!e.shiftKey && (field === 'text' || lane >= 0)))) { e.preventDefault(); closeInline(true); }
+  });
+  ta.addEventListener('blur', () => { if (inline && inline.el === ta) closeInline(true); });
+}
+
+function inlineLabel(type, id) {
+  closeInline(true);
+  const o = objById(type, id);
+  if (!o) return;
+  const sm = shapesMap();
+  const pt = type === 'link' ? linkLabelPoint(o, rects, sm) : msgLabelPoint(o, rects, sm);
+  if (!pt) return;
+  const c = $('canvas').getBoundingClientRect();
+  const sx = c.left + viewport.x + pt[0] * viewport.zoom, sy = c.top + viewport.y + pt[1] * viewport.zoom;
+  const inp = document.createElement('input');
+  inp.className = 'inline-edit';
+  inp.value = o.label || '';
+  inp.placeholder = type === 'link' ? '선 이름' : '메시지';
+  inp.setAttribute('aria-label', type === 'link' ? '연결선 글자' : '메시지 글자');
+  const wpx = 180;
+  placeOver(inp, { left: sx - wpx / 2, top: sy - 14, width: wpx, height: 26 }, wpx);
+  inp.style.fontSize = '13px';
+  inp.style.textAlign = 'center';
+  document.body.appendChild(inp);
+  inp.focus(); inp.select();
+  const cur = o.label || '';
+  inline = { el: inp, commit: () => { if (inp.value !== cur) mutate('Edit label', () => { const x = objById(type, id); if (x) x.label = inp.value; }); } };
+  inp.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); closeInline(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeInline(false); }
+  });
+  inp.addEventListener('blur', () => { if (inline && inline.el === inp) closeInline(true); });
+}
+
+function onWheel(e) {
+  if (inline) closeInline(true);
+  e.preventDefault();
+  const r = $('canvas').getBoundingClientRect();
+  const mouseWheel = e.deltaMode === 1 || (e.deltaX === 0 && Number.isInteger(e.deltaY) && Math.abs(e.deltaY) >= 40);
+  if (e.ctrlKey || e.metaKey || (mouseWheel && !e.shiftKey)) {
+    const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    const f = Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0015));
+    zoomAt(f, e.clientX - r.left, e.clientY - r.top);
+  } else {
+    viewport.x -= e.deltaX; viewport.y -= e.deltaY;
+    applyTransform();
+    save();
+  }
+}
+
+// ------------------------------------------------------------------ properties panel
+function openPanelMobile() { document.body.classList.add('panel-open'); }
+function focusPanelField(selector) {
+  requestAnimationFrame(() => { const el = $('panelBody').querySelector(selector); if (el) { el.focus(); el.select?.(); } });
+}
+
+const TYPE_LIST = ['BIGINT', 'INT', 'SMALLINT', 'TINYINT', 'DECIMAL(10,2)', 'DOUBLE', 'FLOAT', 'BOOLEAN', 'CHAR(1)', 'VARCHAR(20)', 'VARCHAR(50)', 'VARCHAR(100)', 'VARCHAR(255)', 'TEXT', 'DATE', 'TIME', 'DATETIME', 'TIMESTAMP', 'BLOB', 'JSON'];
+
+function colorSwatches(current, kind) {
+  const set = kind === 'memo' ? MEMO_COLORS : Object.fromEntries(Object.entries(THEMES).map(([k, v]) => [k, v.head]));
+  return `<div class="swatches">${Object.entries(set).map(([k, v]) => `<button class="sw${k === current ? ' on' : ''}" data-color="${k}" data-kind="${kind}" title="${k}" style="background:${v}"></button>`).join('')}</div>`;
+}
+
+function panelTable(t) {
+  const fks = fkColumnIds(D);
+  const domOpts = (c) => `<option value="">(type)</option>${D.domains.map((d) => `<option value="${esc(d.id)}"${d.id === c.domainId ? ' selected' : ''}>${esc(d.name)}</option>`).join('')}`;
+  const cols = t.columns.map((c, i) => {
+    const fk = fks.has(c.id);
+    const dom = D.domains.find((d) => d.id === c.domainId);
+    return `<div class="col-card${c.pk ? ' is-pk' : ''}" data-colcard="${esc(c.id)}">
+  <div class="cc-row">
+    <span class="cc-no">${i + 1}</span>
+    <input data-k="c.logical" data-col="${esc(c.id)}" value="${esc(c.logical)}" placeholder="logical name" aria-label="Logical name">
+    <input data-k="c.physical" data-col="${esc(c.id)}" value="${esc(c.physical)}" placeholder="physical_name" aria-label="Physical name" class="mono">
+  </div>
+  <div class="cc-row">
+    <select data-k="c.domainId" data-col="${esc(c.id)}" aria-label="Domain" title="Domain">${domOpts(c)}</select>
+    <input data-k="c.type" data-col="${esc(c.id)}" value="${esc(dom ? dom.type : c.type)}" list="typeList" aria-label="Data type" class="mono"${dom || fk ? ' disabled' : ''} title="${fk ? 'Comes from the parent key' : dom ? 'Set by the domain' : 'Data type'}">
+  </div>
+  <div class="cc-row flags">
+    <label class="flag pk" title="Primary key"><input type="checkbox" data-k="c.pk" data-col="${esc(c.id)}"${c.pk ? ' checked' : ''}>PK</label>
+    <span class="flag fk${fk ? ' on' : ''}" title="Foreign key (set by relations)">FK</span>
+    <label class="flag" title="Not null"><input type="checkbox" data-k="c.nn" data-col="${esc(c.id)}"${c.nn ? ' checked' : ''}${c.pk ? ' disabled' : ''}>NN</label>
+    <label class="flag" title="Unique"><input type="checkbox" data-k="c.uq" data-col="${esc(c.id)}"${c.uq ? ' checked' : ''}>UQ</label>
+    <label class="flag" title="Auto increment"><input type="checkbox" data-k="c.ai" data-col="${esc(c.id)}"${c.ai ? ' checked' : ''}${fk ? ' disabled' : ''}>AI</label>
+    <span class="grow"></span>
+    <button class="mini" data-act="colup" data-col="${esc(c.id)}" title="Move up"><span class="material-icons">arrow_upward</span></button>
+    <button class="mini" data-act="coldown" data-col="${esc(c.id)}" title="Move down"><span class="material-icons">arrow_downward</span></button>
+    <button class="mini danger" data-act="coldel" data-col="${esc(c.id)}" title="Delete column"><span class="material-icons">delete_outline</span></button>
+  </div>
+  <div class="cc-row">
+    <input data-k="c.def" data-col="${esc(c.id)}" value="${esc(c.def)}" placeholder="default" aria-label="Default value" class="mono">
+    <input data-k="c.comment" data-col="${esc(c.id)}" value="${esc(c.comment)}" placeholder="comment" aria-label="Comment">
+  </div>
+</div>`;
+  }).join('');
+  const rels = D.relations.filter((r) => r.from === t.id || r.to === t.id).map((r) => {
+    const other = tableById(r.from === t.id ? r.to : r.from);
+    return `<li><button class="link" data-act="selrel" data-rel="${esc(r.id)}">${r.from === t.id ? '→' : '←'} ${esc(other?.physical)} <small>${esc(CARDS[r.card].label)}${r.identifying ? ', identifying' : ''}</small></button></li>`;
+  }).join('');
+  return `<div class="pf">
+  <label>Logical name<input data-k="t.logical" value="${esc(t.logical)}"></label>
+  <label>Physical name<input data-k="t.physical" value="${esc(t.physical)}" class="mono"></label>
+  <label>Comment<input data-k="t.comment" value="${esc(t.comment)}"></label>
+  <div class="lbl">Colour</div>${colorSwatches(t.color, 'table')}
+  <div class="cols-head"><span>Columns (${t.columns.length})</span><button class="btn sm" data-act="coladd"><span class="material-icons">add</span>Column</button></div>
+  ${cols || '<p class="muted">No columns yet.</p>'}
+  <datalist id="typeList">${TYPE_LIST.map((x) => `<option value="${x}">`).join('')}</datalist>
+  ${rels ? `<div class="lbl">Relations</div><ul class="plain">${rels}</ul>` : ''}
+  <div class="row-btns"><button class="btn" data-act="dupTable"><span class="material-icons">content_copy</span>Duplicate</button><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>Delete table</button></div>
+</div>`;
+}
+
+function panelRel(r) {
+  const p = tableById(r.from), c = tableById(r.to);
+  const pairs = r.cols.map((x) => {
+    const pc = p.columns.find((k) => k.id === x.parent), cc = c.columns.find((k) => k.id === x.child);
+    return `<li><span class="mono">${esc(c.physical)}.${esc(cc?.physical)}</span> → <span class="mono">${esc(p.physical)}.${esc(pc?.physical)}</span></li>`;
+  }).join('');
+  return `<div class="pf">
+  <p class="rel-sum"><b>${esc(p.logical || p.physical)}</b> (parent) → <b>${esc(c.logical || c.physical)}</b> (child)</p>
+  <div class="lbl">Cardinality</div>
+  <div class="card-grid">${CARD_ORDER.map((k) => `<button class="card-opt${k === r.card ? ' on' : ''}" data-act="card" data-card="${k}" title="${CARDS[k].label}">${cardIcon(k)}<span>${CARDS[k].label}</span></button>`).join('')}</div>
+  <div class="lbl">Type</div>
+  <div class="seg">
+    <button class="${r.identifying ? 'on' : ''}" data-act="ident" data-v="1"${r.from === r.to ? ' disabled' : ''}>Identifying</button>
+    <button class="${!r.identifying ? 'on' : ''}" data-act="ident" data-v="0">Non-identifying</button>
+  </div>
+  <p class="muted">Identifying: the foreign key is part of the child's primary key (solid line). Non-identifying: it is a normal column (dashed line).</p>
+  <div class="lbl">Foreign key columns</div><ul class="plain">${pairs || '<li class="muted">The parent has no primary key.</li>'}</ul>
+  <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>Delete relation</button></div>
+</div>`;
+}
+
+function panelMemo(m) {
+  return `<div class="pf">
+  <label>Text<textarea data-k="m.text" rows="7">${esc(m.text)}</textarea></label>
+  <div class="lbl">Colour</div>${colorSwatches(m.color, 'memo')}
+  <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>Delete memo</button></div>
+</div>`;
+}
+
+function swatchRow(set, current, kind) {
+  return `<div class="swatches">${Object.entries(set).map(([k, v]) => `<button class="sw${k === current ? ' on' : ''}${v === 'transparent' ? ' none' : ''}" data-color="${k}" data-kind="${kind}" title="${k}" style="background:${v}"></button>`).join('')}</div>`;
+}
+
+function panelShape(x) {
+  const kinds = Object.entries(KINDS).filter(([k]) => KINDS[k].group === KINDS[x.kind]?.group && !(isClassLike({ kind: k }) !== isClassLike(x)) && (isLifeline({ kind: k }) === isLifeline(x)));
+  const cls = isClassLike(x);
+  return `<div class="pf">
+  <label>${cls ? '이름' : x.kind === 'frame' ? '프레임 이름 (loop, alt, opt …)' : x.kind === 'swimlane' ? '제목' : x.kind === 'package' ? '패키지 이름' : '글자'}${cls || isContainer(x) || isLifeline(x) ? `<input data-k="s.text" value="${esc(x.text)}">` : `<textarea data-k="s.text" rows="3">${esc(x.text)}</textarea>`}</label>
+  ${cls ? `<label>속성 (한 줄에 하나)<textarea data-k="s.attrs" rows="5" class="mono">${esc(x.attrs || '')}</textarea></label>
+  <label>메서드 (한 줄에 하나)<textarea data-k="s.methods" rows="4" class="mono">${esc(x.methods || '')}</textarea></label>` : ''}
+  ${x.kind === 'swimlane' ? `<label>레인 (한 줄에 하나, 위에서부터)<textarea data-k="s.lanes" rows="4">${esc(laneList(x).join('\n'))}</textarea></label>
+  <div class="row-btns"><button class="btn" data-act="laneadd"><span class="material-icons">add</span>레인 추가</button></div>` : ''}
+  ${canRotate(x) ? `<div class="row2 rot-row"><label>회전 (°)<input type="number" data-k="s.rot" value="${x.rot || 0}" step="15"></label><span class="rot-btns"><button class="btn icon" data-act="srot" data-deg="-90" title="왼쪽으로 90°"><span class="material-icons">rotate_left</span></button><button class="btn icon" data-act="srot" data-deg="90" title="오른쪽으로 90°"><span class="material-icons">rotate_right</span></button><button class="btn icon" data-act="srot" data-deg="0" title="회전 없애기"><span class="material-icons">restart_alt</span></button></span></div>` : ''}
+  ${x.kind === 'icon' ? `<div class="lbl">아이콘</div><div class="icon-grid">${ICONS.map((i) => `<button class="${i === x.icon ? 'on' : ''}" data-act="sicon" data-icon="${i}" title="${i}"><span class="material-icons">${i}</span></button>`).join('')}</div>` : ''}
+  ${kinds.length > 1 ? `<label>모양<select data-k="s.kind">${kinds.map(([k, v]) => `<option value="${k}"${k === x.kind ? ' selected' : ''}>${v.label}</option>`).join('')}</select></label>` : ''}
+  ${['text', 'icon', 'actor', 'actorline'].includes(x.kind) ? '' : `<div class="lbl">채우기</div>${swatchRow(FILLS, x.fill, 'fill')}`}
+  ${['text', 'actor', 'actorline'].includes(x.kind) ? '' : `<div class="lbl">${x.kind === 'icon' ? '아이콘 색' : '테두리'}</div>${swatchRow(STROKES, x.stroke || 'default', 'stroke')}`}
+  <div class="row2"><label>너비<input type="number" data-k="s.w" value="${x.w}" min="8" step="10"></label><label>높이<input type="number" data-k="s.h" value="${x.h}" min="8" step="10"></label></div>
+  <div class="row-btns"><button class="btn" data-act="sfront"><span class="material-icons">flip_to_front</span>맨 앞으로</button><button class="btn" data-act="sback"><span class="material-icons">flip_to_back</span>맨 뒤로</button></div>
+  <p class="muted">더블클릭하면 글자를 바로 고칠 수 있습니다. 도형 가장자리의 점을 끌어 다른 도형에 놓으면 연결선이 생기고, 빈 곳에 놓으면 연결된 새 도형이 생깁니다.</p>
+  <div class="row-btns"><button class="btn" data-act="dupsel"><span class="material-icons">content_copy</span>복제 (Ctrl+D)</button><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>삭제</button></div>
+</div>`;
+}
+
+function panelLink(l) {
+  const a = shapeById(l.from), b = shapeById(l.to);
+  const sel2 = (k, cur) => `<select data-k="l.${k}">${Object.entries(MARKERS).map(([m, t]) => `<option value="${m}"${m === cur ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
+  return `<div class="pf">
+  <p class="rel-sum"><b>${esc(a?.text || '?')}</b> → <b>${esc(b?.text || '?')}</b></p>
+  <label>글자<input data-k="l.label" value="${esc(l.label || '')}" placeholder="예: 예 / 아니오"></label>
+  <div class="lbl">종류 (미리 정한 모양)</div>
+  <div class="preset-grid">${Object.entries(LINK_PRESETS).map(([k, p]) => `<button class="card-opt" data-act="lpreset" data-preset="${k}" title="${p.label}">${linkIcon(k)}<span>${p.label}</span></button>`).join('')}</div>
+  <div class="row2"><label>시작 끝${sel2('start', l.start)}</label><label>도착 끝${sel2('end', l.end)}</label></div>
+  <div class="row2"><label>경로<select data-k="l.route"><option value="straight"${l.route !== 'elbow' ? ' selected' : ''}>직선</option><option value="elbow"${l.route === 'elbow' ? ' selected' : ''}>꺾은선</option></select></label>
+  <label class="chk inline"><input type="checkbox" data-k="l.dash"${l.dash ? ' checked' : ''}> 점선</label></div>
+  <div class="lbl">색</div>${swatchRow(LINK_COLORS, l.color || 'default', 'lcolor')}
+  <div class="row-btns"><button class="btn" data-act="lflip"><span class="material-icons">swap_horiz</span>방향 바꾸기</button><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>삭제</button></div>
+</div>`;
+}
+
+function panelMsg(m) {
+  const a = shapeById(m.from), b = shapeById(m.to);
+  return `<div class="pf">
+  <p class="rel-sum"><b>${esc(a?.text || '?')}</b> → <b>${esc(b?.text || '?')}</b></p>
+  <label>메시지<input data-k="g.label" value="${esc(m.label || '')}"></label>
+  <label>종류<select data-k="g.kind">${Object.entries(MSG_KINDS).map(([k, t]) => `<option value="${k}"${k === m.kind ? ' selected' : ''}${k === 'self' && m.from !== m.to ? ' disabled' : ''}>${t}</option>`).join('')}</select></label>
+  <label class="chk"><input type="checkbox" data-k="d.seqNumbers"${D.seqNumbers === false ? '' : ' checked'}> 메시지 번호 붙이기</label>
+  <div class="lbl">색</div>${swatchRow(LINK_COLORS, m.color || 'default', 'gcolor')}
+  <p class="muted">메시지를 위아래로 끌어 순서를 바꿀 수 있습니다. 더블클릭하면 글자를 고칩니다.</p>
+  <div class="row-btns">${m.from !== m.to ? '<button class="btn" data-act="gflip"><span class="material-icons">swap_horiz</span>방향 바꾸기</button>' : ''}<button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>삭제</button></div>
+</div>`;
+}
+
+function panelDiagram() {
+  const list = D.tables.map((t) => `<li><button class="link" data-act="goto" data-id="${esc(t.id)}"><span class="dot" style="background:${(THEMES[t.color] || THEMES.default).head}"></span>${esc(t.logical || t.physical)} <small class="mono">${esc(t.physical)}</small></button></li>`).join('');
+  return `<div class="pf">
+  <label>Diagram name<input data-k="d.name" value="${esc(D.name)}"></label>
+  <label>Description<input data-k="d.description" value="${esc(D.description || '')}"></label>
+  <p class="muted">${D.tables.length} tables · ${D.relations.length} relations · ${D.memos.length} memos · ${D.domains.length} domains</p>
+  <div class="cols-head"><span>Tables</span><button class="btn sm" data-act="newtable"><span class="material-icons">add</span>Table</button></div>
+  <ul class="plain tlist">${list || '<li class="muted">No tables yet. Pick the table tool on the left and click the canvas.</li>'}</ul>
+  <div class="lbl">How to</div>
+  <ul class="help">
+    <li>Double-click the canvas or use the table tool to add a table.</li>
+    <li>Pick a relation tool on the left, click the parent table, then the child table.</li>
+    <li>The two buttons in the dark group choose identifying or non-identifying relations.</li>
+    <li>½ / L / P switch between both names, logical and physical view.</li>
+    <li>Drag the empty canvas to move around, scroll or pinch to zoom.</li>
+    <li>Ctrl+Z undo, Ctrl+Y redo, Delete removes the selection.</li>
+  </ul>
+</div>`;
+}
+
+function panelMemos() {
+  return `<div class="pf"><div class="cols-head"><span>Memos (${D.memos.length})</span><button class="btn sm" data-act="newmemo"><span class="material-icons">add</span>Memo</button></div>
+  <ul class="plain tlist">${D.memos.map((m) => `<li><button class="link" data-act="gotomemo" data-id="${esc(m.id)}"><span class="dot" style="background:${MEMO_COLORS[m.color]}"></span>${esc((m.text || '').split('\n')[0].slice(0, 40) || '(empty)')}</button></li>`).join('') || '<li class="muted">No memos yet.</li>'}</ul></div>`;
+}
+
+function panelSnapshots() {
+  const snaps = snapStore.list();
+  const where = snapStore.shared ? `팀 <b>${esc(team.teamName)}</b>에 저장되어 팀원 모두가 보고 복원할 수 있습니다.` : '이 브라우저에 저장됩니다. 팀 공유 중인 다이어그램에서는 팀원과 함께 씁니다.';
+  return `<div class="pf"><p class="muted">스냅샷은 다이어그램 전체를 그 순간 그대로 보관합니다. ${where}</p>
+  <div class="row-btns"><input id="snapName" placeholder="스냅샷 이름" value="스냅샷 ${snaps.length + 1}"><button class="btn" data-act="snapsave"><span class="material-icons">photo_camera</span>저장</button></div>
+  <ul class="plain">${snaps.map((x) => `<li class="snap"><span><b>${esc(x.name)}</b><br><small>${esc(x.by || '')}${x.by ? ' · ' : ''}${new Date(x.at).toLocaleString()}</small></span><span><button class="btn sm" data-act="snaprestore" data-id="${esc(x.id)}">복원</button> <button class="mini danger" data-act="snapdel" data-id="${esc(x.id)}" title="삭제"><span class="material-icons">delete_outline</span></button></span></li>`).join('') || '<li class="muted">아직 스냅샷이 없습니다.</li>'}</ul></div>`;
+}
+
+function panelHistory() {
+  const log = logStore.list();
+  const where = logStore.shared ? '팀원 모두의 변경이 이 다이어그램과 함께 저장됩니다.' : '이 브라우저에 저장되어 새로고침해도 남습니다.';
+  return `<div class="pf"><div class="row-btns"><button class="btn" data-act="undo"${undoStack.length ? '' : ' disabled'}><span class="material-icons">undo</span>실행 취소</button><button class="btn" data-act="redo"${redoStack.length ? '' : ' disabled'}><span class="material-icons">redo</span>다시 실행</button></div>
+  <p class="muted">최근 변경 ${log.length}건 (최대 200건). ${where} <b>되돌리기</b>는 그 변경만 거꾸로 적용하고, 이후 다른 사람이 바꾼 내용은 그대로 둡니다.</p>
+  <ul class="plain hlog">${log.map((e) => `<li><span class="who" style="--pc:${colorOfNick(e.by)}">${esc((e.by || '?').slice(0, 1))}</span><span class="hl-body"><b>${esc(e.label)}</b><small>${esc((e.sum || []).join(', '))}${e.n > 3 ? ` 외 ${e.n - 3}개` : ''}</small><small class="muted">${esc(e.by || '')} · <time title="${new Date(e.at).toLocaleString()}">${timeAgo(e.at)}</time></small></span>${e.ch ? `<button class="mini" data-act="logrevert" data-id="${esc(e.id)}" title="이 변경 되돌리기"><span class="material-icons">undo</span></button>` : ''}</li>`).join('') || '<li class="muted">아직 변경이 없습니다.</li>'}</ul></div>`;
+}
+
+// ---- comments
+let cmtShowResolved = false, cmtFilter = null, cmtReply = null;
+const tkey = (t) => (t ? `${t.type}:${t.id}` : '');
+function targetOfSel() { return sel.type && sel.ids.length === 1 ? { type: sel.type, id: sel.ids[0] } : null; }
+function targetName(t) {
+  if (!t) return '다이어그램 전체';
+  const o = t.type === 'rel' ? D.relations.find((r) => r.id === t.id) : objById(t.type, t.id);
+  if (!o) return '(지워진 항목)';
+  if (t.type === 'table') return `테이블 ${o.logical || o.physical}`;
+  if (t.type === 'memo') return `메모 ${String(o.text || '').split('\n')[0].slice(0, 20)}`;
+  if (t.type === 'shape') return `도형 ${String(o.text || KINDS[o.kind]?.label || '').split('\n')[0].slice(0, 20)}`;
+  if (t.type === 'link') return `연결선 ${o.label || ''}`.trim();
+  if (t.type === 'msg') return `메시지 ${o.label || ''}`.trim();
+  if (t.type === 'rel') { const a = tableById(o.from), b = tableById(o.to); return `관계 ${a?.physical || '?'} → ${b?.physical || '?'}`; }
+  return t.type;
+}
+function panelComments() {
+  const all = cmtStore.list();
+  const roots = all.filter((c) => !c.re).sort((a, b) => b.at - a.at);
+  const replies = (id) => all.filter((c) => c.re === id).sort((a, b) => a.at - b.at);
+  const shown = roots.filter((c) => (cmtShowResolved || !c.resolved) && (!cmtFilter || tkey(c.target) === cmtFilter));
+  const t = targetOfSel();
+  const open = roots.filter((c) => !c.resolved).length;
+  const one = (c, isReply) => `<div class="cm${isReply ? ' reply' : ''}"><div class="cm-h"><span class="who" style="--pc:${colorOfNick(c.by)}">${esc((c.by || '?').slice(0, 1))}</span><b>${esc(c.by || '')}</b><time title="${new Date(c.at).toLocaleString()}">${timeAgo(c.at)}</time>${c.by === me() ? `<button class="mini" data-act="cmtdel" data-id="${esc(c.id)}" title="삭제"><span class="material-icons">delete_outline</span></button>` : ''}</div><div class="cm-t">${esc(c.text).replace(/@([^\s@,.!?()[\]{}"'`&;]{1,24})/g, '<b class="mention">@$1</b>')}</div></div>`;
+  return `<div class="pf">
+  <div class="cm-new"><div class="lbl">${t ? `선택한 <b>${esc(targetName(t))}</b>에 댓글` : '다이어그램 전체에 댓글 <small class="muted">(요소를 선택하면 그 요소에 답니다)</small>'}</div>
+  <textarea id="cmtText" rows="3" placeholder="댓글 입력 (Ctrl+Enter로 등록) · @닉네임 으로 알림"></textarea>
+  <div class="row-btns"><button class="btn primary" data-act="cmtadd"><span class="material-icons">send</span>등록</button></div></div>
+  <div class="cm-bar"><span>${cmtFilter ? `<b>${esc(targetName(parseT(cmtFilter)))}</b>의 댓글 <button class="link" data-act="cmtall">모두 보기</button>` : `열린 댓글 ${open}개`}</span><label class="chk"><input type="checkbox" data-act="cmtresolvedtoggle"${cmtShowResolved ? ' checked' : ''}> 해결됨도 보기</label></div>
+  <ul class="plain cm-list">${shown.map((c) => `<li class="cm-th${c.resolved ? ' resolved' : ''}">
+    ${c.target ? `<button class="link cm-tgt" data-act="cmtgoto" data-id="${esc(c.id)}"><span class="material-icons">place</span>${esc(targetName(c.target))}</button>` : '<span class="cm-tgt muted">다이어그램 전체</span>'}
+    ${one(c, false)}${replies(c.id).map((r) => one(r, true)).join('')}
+    ${cmtReply === c.id ? `<div class="cm-rep"><input id="cmtRep" placeholder="답글 (Enter로 등록)"><button class="btn sm" data-act="cmtrepsend" data-id="${esc(c.id)}">등록</button></div>` : ''}
+    <div class="cm-acts"><button class="link" data-act="cmtreply" data-id="${esc(c.id)}">답글</button><button class="link" data-act="cmtresolve" data-id="${esc(c.id)}">${c.resolved ? '다시 열기' : '해결'}</button></div>
+  </li>`).join('') || `<li class="muted">${cmtFilter ? '이 요소에는 댓글이 없습니다.' : '아직 댓글이 없습니다.'}</li>`}</ul>
+  <p class="muted">${cmtStore.shared ? `팀 ${esc(team.teamName)}의 팀원 모두에게 바로 보입니다.` : '이 브라우저에만 저장됩니다. 팀에 공유한 다이어그램에서는 팀원과 함께 봅니다.'}</p></div>`;
+}
+const parseT = (k) => { const i = k.indexOf(':'); return { type: k.slice(0, i), id: k.slice(i + 1) }; };
+function colorOfNick(n) { const C = ['#ff7a70', '#ffb35c', '#f5d10c', '#5fd08c', '#4fc3d9', '#6aa7ff', '#b39cff', '#ff8fd1']; return C[[...String(n || '')].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % C.length]; }
+function addComment(text, target, re) {
+  text = String(text || '').trim();
+  if (!text) { toast('댓글 내용을 입력하세요.'); return; }
+  cmtStore.add({ text: text.slice(0, 2000), by: me(), target: target || null, re: re || null, resolved: false });
+  notifyFor(text, target, re);
+}
+
+// ------------------------------------------------------------------ notifications (@mentions and replies)
+const notifStore = createStore({ col: (n) => team.teamCol?.(n) || null }, 'notifs', { localKey: () => 'erd:notifs:none', limit: 300, onChange: () => renderNotifs(), onError: () => {} });
+let notifReady = false;
+function startNotifs() {
+  if (team.teamCol?.('notifs')) { notifStore.reset(); notifReady = true; } else { notifReady = false; renderNotifs(); }
+}
+const mineNotifs = () => (notifReady ? notifStore.list().filter((n) => String(n.to || '').toLowerCase() === me().toLowerCase()) : []);
+function notifyFor(text, target, re) {
+  if (!cmtStore.shared || !team.teamCol?.('notifs')) return;
+  const to = new Set();
+  for (const m of String(text).matchAll(/@([^\s@,.!?()[\]{}"'`]{1,24})/g)) to.add(m[1]);
+  if (re) { const root = cmtStore.get(re); if (root?.by) to.add(root.by); for (const r of cmtStore.list().filter((c) => c.re === re)) if (r.by) to.add(r.by); }
+  const self = me().toLowerCase();
+  for (const nick of to) {
+    if (nick.toLowerCase() === self) continue;
+    notifStore.add({ to: nick, from: me(), kind: re ? 'reply' : 'mention', text: String(text).slice(0, 200), dia: team.shared.id, diaName: D.name || '', target: target || null, read: false });
+  }
+}
+function renderNotifs() {
+  const n = mineNotifs().filter((x) => !x.read).length;
+  const c = $('notifCount'); if (c) c.textContent = n ? String(n) : '';
+  const b = document.querySelector('.bell-btn .material-icons'); if (b) b.textContent = n ? 'notifications_active' : 'notifications_none';
+  if ($('notifMenu')?.classList.contains('open')) fillNotifMenu();
+}
+function notifMenu() {
+  let m = $('notifMenu');
+  if (!m) { m = document.createElement('div'); m.id = 'notifMenu'; m.className = 'notif-menu'; document.body.appendChild(m); wireNotifMenu(m); }
+  if (m.classList.toggle('open')) fillNotifMenu();
+}
+function fillNotifMenu() {
+  const m = $('notifMenu');
+  const list = mineNotifs();
+  const body = !team.teamCol?.('notifs')
+    ? '<p class="muted">팀(수업)에 참여하면 댓글에서 @닉네임으로 언급되거나 내 댓글에 답글이 달릴 때 여기에 알림이 옵니다.</p>'
+    : list.length ? `<ul class="plain">${list.slice(0, 60).map((x) => `<li class="${x.read ? '' : 'unread'}"><button class="link" data-nf="${esc(x.id)}"><span class="who" style="--pc:${colorOfNick(x.from)}">${esc((x.from || '?').slice(0, 1))}</span><span><b>${esc(x.from)}</b>님이 ${x.kind === 'reply' ? '답글을 달았습니다' : '나를 언급했습니다'} · <small>${esc(x.diaName || '')}</small><br><span class="nf-t">${esc(x.text)}</span><br><small class="muted">${timeAgo(x.at)}</small></span></button></li>`).join('')}</ul>`
+      : '<p class="muted">새 알림이 없습니다. 댓글에 <b>@닉네임</b>을 쓰면 그 사람에게 알림이 갑니다.</p>';
+  m.innerHTML = `<div class="nf-h"><b>알림</b>${list.some((x) => !x.read) ? '<button class="link" data-nf-all>모두 읽음</button>' : ''}</div>${body}`;
+}
+function wireNotifMenu(m) {
+  m.addEventListener('click', (e) => {
+    if (e.target.closest('[data-nf-all]')) { for (const x of mineNotifs()) if (!x.read) notifStore.update(x.id, { read: true }); return; }
+    const b = e.target.closest('[data-nf]');
+    if (!b) return;
+    const x = notifStore.get(b.dataset.nf);
+    if (!x) return;
+    if (!x.read) notifStore.update(x.id, { read: true });
+    m.classList.remove('open');
+    const show = () => {
+      panelView = 'comments'; cmtFilter = x.target ? tkey(x.target) : null;
+      document.body.classList.add('panel-open'); renderPanel();
+      const p = x.target && badgePoint(x.target); if (p) centerOn(p[0], p[1]);
+    };
+    if (team.shared?.id === x.dia) show();
+    else { team.openDiagram(x.dia); setTimeout(show, 1800); }
+  });
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#notifMenu, .bell-btn')) m.classList.remove('open'); });
+}
+setInterval(() => { if (!notifReady && team.teamCol?.('notifs')) startNotifs(); }, 2000);
+
+// ------------------------------------------------------------------ copy a team diagram into this browser
+function copyFromTeam(items) {
+  const before = snap();
+  const keepId = D.id;
+  D = ensureShape({ ...blankDiagram(keepId), shapes: [], links: [], msgs: [] });
+  for (const [k, v] of items) { try { setItem(D, k, JSON.parse(v)); } catch { /* skip a broken item */ } }
+  D.name = `${D.name || '다이어그램'} (사본)`;
+  ensureShape(D); normalize();
+  commit(before, 'Copy from team');
+  sel = { type: null, ids: [] };
+  renderAll(); fit();
+}
+
+// ------------------------------------------------------------------ AI
+const AI_KEY = 'erd:ai';
+const aiPrefs = () => { try { return JSON.parse(localStorage.getItem(AI_KEY) || '{}'); } catch { return {}; } };
+const aiSession = {};
+function aiDialog() {
+  const pr = aiPrefs();
+  const prov = pr.provider || 'gemini';
+  const body = modal('AI로 그리기·고치기', `
+  <div class="ai">
+    <label class="field">무엇을 할까요?<textarea id="aiReq" rows="4" placeholder="예) 회원, 주문, 상품, 주문상품 테이블로 쇼핑몰 ERD를 만들어줘&#10;예) 주문 테이블에 배송 상태 컬럼을 추가하고 배송 테이블을 연결해줘&#10;예) 로그인 과정을 플로차트로 그려줘"></textarea></label>
+    <div class="tabs"><button data-aitab="api" class="${pr.mode === 'manual' ? '' : 'on'}">내 API 키로 바로 실행</button><button data-aitab="manual" class="${pr.mode === 'manual' ? 'on' : ''}">요청문 복사 → 내 AI 채팅에 붙여넣기</button></div>
+    <div data-aipane="api"${pr.mode === 'manual' ? ' hidden' : ''}>
+      <div class="row2"><label>AI 서비스<select id="aiProv">${Object.entries(AI.PROVIDERS).map(([k, v]) => `<option value="${k}"${k === prov ? ' selected' : ''}>${v.label}</option>`).join('')}</select></label>
+      <label>모델<span class="ai-model"><select id="aiModel"><option value="${esc(pr[prov]?.model || '')}">${esc(pr[prov]?.model || '키를 넣고 불러오기')}</option></select><button class="btn sm" id="aiLoad" title="이 키로 쓸 수 있는 모델 불러오기"><span class="material-icons">refresh</span></button></span></label></div>
+      <label class="field">API 키<input id="aiKey" type="password" autocomplete="off" spellcheck="false" placeholder="API 키 붙여넣기"></label>
+      <p class="muted" id="aiHelp"></p>
+      <label class="chk"><input type="checkbox" id="aiRemember"${pr.remember ? ' checked' : ''}> 이 브라우저에 키 기억하기 <small class="muted">(학원 공용 PC에서는 끄세요. 끄면 탭을 닫을 때 지워집니다)</small></label>
+      <p class="muted">키는 이 브라우저에서 AI 회사로 직접 보내지고, 수업 서버나 다른 사람에게는 가지 않습니다. 요금은 키 주인에게 청구됩니다.</p>
+      <div class="row-btns"><button class="btn primary" id="aiRun"><span class="material-icons">auto_awesome</span>실행</button></div>
+    </div>
+    <div data-aipane="manual"${pr.mode === 'manual' ? '' : ' hidden'}>
+      <p class="muted">ChatGPT, Gemini, Claude 등 구독 중인 AI 채팅창에 아래 요청문을 붙여 넣고, AI가 준 JSON 답을 아래 칸에 붙여 넣으세요. 요금이 따로 들지 않습니다.</p>
+      <div class="row-btns"><button class="btn primary" id="aiCopy"><span class="material-icons">content_copy</span>요청문 복사</button></div>
+      <label class="field">AI의 답 붙여넣기<textarea id="aiPaste" rows="5" class="code" placeholder='{"summary": "...", "upsert": {...}}'></textarea></label>
+      <div class="row-btns"><button class="btn primary" id="aiApply"><span class="material-icons">check</span>다이어그램에 적용</button></div>
+    </div>
+    <div id="aiOut" class="ai-out" hidden></div>
+  </div>`, { wide: true });
+  const $b = (q) => body.querySelector(q);
+  const prefs = aiPrefs();
+  const keyOf = (p) => aiSession[p] || prefs[p]?.key || '';
+  const help = () => { const p = $b('#aiProv').value; $b('#aiHelp').innerHTML = `${esc(AI.PROVIDERS[p].keyHelp)} · <a href="${AI.PROVIDERS[p].keyUrl}" target="_blank" rel="noopener">키 발급 페이지</a>`; $b('#aiKey').value = keyOf(p); };
+  help();
+  const savePrefs = () => {
+    const p = $b('#aiProv').value, key = $b('#aiKey').value.trim(), remember = $b('#aiRemember').checked;
+    aiSession[p] = key;
+    const x = aiPrefs();
+    x.provider = p; x.remember = remember;
+    x[p] = { ...(x[p] || {}), model: $b('#aiModel').value };
+    if (remember) x[p].key = key; else for (const k of Object.keys(AI.PROVIDERS)) if (x[k]) delete x[k].key;
+    try { localStorage.setItem(AI_KEY, JSON.stringify(x)); } catch { /* private mode */ }
+  };
+  const out = (html, kind = '') => { const o = $b('#aiOut'); o.hidden = false; o.className = `ai-out ${kind}`; o.innerHTML = html; };
+  body.querySelectorAll('[data-aitab]').forEach((t) => t.addEventListener('click', () => {
+    body.querySelectorAll('[data-aitab]').forEach((x) => x.classList.toggle('on', x === t));
+    body.querySelectorAll('[data-aipane]').forEach((x) => { x.hidden = x.dataset.aipane !== t.dataset.aitab; });
+    const x = aiPrefs(); x.mode = t.dataset.aitab; try { localStorage.setItem(AI_KEY, JSON.stringify(x)); } catch { /* private */ }
+  }));
+  $b('#aiProv').addEventListener('change', () => {
+    const p = $b('#aiProv').value; const m = aiPrefs()[p]?.model || '';
+    $b('#aiModel').innerHTML = `<option value="${esc(m)}">${esc(m || '키를 넣고 불러오기')}</option>`;
+    help();
+  });
+  const loadModels = async () => {
+    const p = $b('#aiProv').value, key = $b('#aiKey').value.trim();
+    if (!key) { out('API 키를 먼저 넣으세요.', 'err'); return false; }
+    out('쓸 수 있는 모델을 확인하는 중…');
+    try {
+      const models = await AI.listModels(p, key);
+      if (!models.length) throw new Error('이 키로 쓸 수 있는 모델이 없습니다.');
+      const cur = $b('#aiModel').value;
+      const pick = models.includes(cur) ? cur : AI.pickModel(p, models);
+      $b('#aiModel').innerHTML = models.map((m) => `<option value="${esc(m)}"${m === pick ? ' selected' : ''}>${esc(m)}</option>`).join('');
+      savePrefs();
+      out(`모델 ${models.length}개를 찾았습니다. <b>${esc(pick)}</b>을(를) 골랐습니다.`, 'ok');
+      return true;
+    } catch (e) { out(esc(e.message || '모델 목록을 불러오지 못했습니다.'), 'err'); return false; }
+  };
+  $b('#aiLoad').addEventListener('click', loadModels);
+  $b('#aiRun').addEventListener('click', async () => {
+    const req = $b('#aiReq').value.trim();
+    if (!req) { out('무엇을 할지 적어 주세요.', 'err'); return; }
+    const p = $b('#aiProv').value, key = $b('#aiKey').value.trim();
+    if (!key) { out('API 키를 넣으세요. 키가 없으면 "요청문 복사" 탭을 쓰세요.', 'err'); return; }
+    if (!$b('#aiModel').value && !(await loadModels())) return;
+    savePrefs();
+    const btn = $b('#aiRun'); btn.disabled = true;
+    out('<span class="spin"></span> AI가 작업하는 중… (보통 10~40초)');
+    try {
+      const text = await AI.ask(p, key, $b('#aiModel').value, AI.systemPrompt(), AI.userPrompt(D, req));
+      const res = applyAi(AI.parseAnswer(text), req);
+      out(`<b>완료</b> · ${esc(res.summary)}<br><small>${esc(res.counts)} · Ctrl+Z로 되돌릴 수 있습니다.</small>`, 'ok');
+    } catch (e) { out(esc(e.message || 'AI 요청이 실패했습니다.'), 'err'); } finally { btn.disabled = false; }
+  });
+  $b('#aiCopy').addEventListener('click', async () => {
+    const req = $b('#aiReq').value.trim();
+    if (!req) { out('무엇을 할지 먼저 적어 주세요.', 'err'); return; }
+    const txt = `${AI.systemPrompt()}\n\n${AI.userPrompt(D, req)}`;
+    try { await navigator.clipboard.writeText(txt); out('요청문을 복사했습니다. 쓰시는 AI 채팅창에 붙여 넣으세요.', 'ok'); }
+    catch { $b('#aiPaste').value = txt; $b('#aiPaste').select(); out('자동 복사가 막혀 아래 칸에 넣었습니다. Ctrl+C로 복사한 뒤 칸을 비우고 답을 붙여 넣으세요.'); }
+  });
+  $b('#aiApply').addEventListener('click', () => {
+    try {
+      const res = applyAi(AI.parseAnswer($b('#aiPaste').value), $b('#aiReq').value.trim());
+      out(`<b>적용했습니다</b> · ${esc(res.summary)}<br><small>${esc(res.counts)} · Ctrl+Z로 되돌릴 수 있습니다.</small>`, 'ok');
+    } catch (e) { out(esc(e.message || '답을 읽지 못했습니다. AI가 준 JSON 전체를 붙여 넣으세요.'), 'err'); }
+  });
+}
+
+// apply a change set from the AI as one undoable step
+function applyAi(j, req) {
+  const before = snap();
+  const U = j.upsert || {}, R = j.remove || {};
+  const arr = (x) => (Array.isArray(x) ? x.filter((o) => o && typeof o === 'object') : []);
+  const ids = (x) => new Set((Array.isArray(x) ? x : []).map(String));
+  const n = { add: 0, upd: 0, del: 0 };
+  // free space to the right of everything, for new things without a position
+  const xs = Object.values(rects).map((r) => r.x + r.w);
+  let px = (xs.length ? Math.max(...xs) : 0) + 100, py = 40, col = 0;
+  const place = (o, w = 300, h = 220) => {
+    if (Number.isFinite(+o.x) && Number.isFinite(+o.y)) { o.x = Math.round(+o.x); o.y = Math.round(+o.y); return; }
+    o.x = px + (col % 3) * (w + 80); o.y = py + Math.floor(col / 3) * (h + 80); col++;
+  };
+  const upsert = (list, incoming, make) => {
+    for (const raw of arr(incoming)) {
+      const id = String(raw.id || uid('ai'));
+      const i = list.findIndex((o) => String(o.id) === id);
+      const next = make({ ...(i >= 0 ? list[i] : {}), ...raw, id }, i < 0);
+      if (!next) continue;
+      if (i >= 0) { list[i] = next; n.upd++; } else { list.push(next); n.add++; }
+    }
+  };
+  const drop = (list, set) => { const k = list.length; const out = list.filter((o) => !set.has(String(o.id))); n.del += k - out.length; return out; };
+  D.tables = drop(D.tables, ids(R.tables)); D.relations = drop(D.relations, ids(R.relations)); D.shapes = drop(D.shapes, ids(R.shapes));
+  D.links = drop(D.links, ids(R.links)); D.msgs = drop(D.msgs, ids(R.msgs)); D.memos = drop(D.memos, ids(R.memos));
+  upsert(D.tables, U.tables, (t, isNew) => {
+    t.physical = String(t.physical || t.logical || 'table').slice(0, 64);
+    t.logical = String(t.logical || t.physical); t.comment = String(t.comment || ''); t.color ||= 'default';
+    t.columns = arr(t.columns).map((c) => ({ domainId: '', logical: '', type: 'VARCHAR(100)', def: '', comment: '', ...c, id: String(c.id || uid('c')), physical: String(c.physical || c.logical || 'col'), logical: String(c.logical || c.physical || ''), pk: !!c.pk, nn: !!(c.nn || c.pk), uq: !!c.uq, ai: !!c.ai }));
+    if (isNew) place(t, 300, 60 + t.columns.length * 26);
+    return t;
+  });
+  upsert(D.relations, U.relations, (r) => {
+    const p = D.tables.find((t) => t.id === r.from), c = D.tables.find((t) => t.id === r.to);
+    if (!p || !c) return null;
+    r.card = CARDS[r.card] ? r.card : 'z-n'; r.identifying = !!r.identifying;
+    r.cols = arr(r.cols).filter((x) => p.columns.some((k) => k.id === x.parent) && c.columns.some((k) => k.id === x.child)).map((x) => ({ parent: x.parent, child: x.child }));
+    if (!r.cols.length) {
+      // the model named no columns: link the parent's key to a same-named child column, adding it if needed
+      for (const pk of p.columns.filter((k) => k.pk)) {
+        const name = pk.physical === 'id' ? `${p.physical}_id` : pk.physical;
+        let ch = c.columns.find((k) => k.physical === name);
+        if (!ch) { ch = { id: uid('c'), domainId: '', logical: `${p.logical} ${pk.logical || pk.physical}`.trim(), physical: name, type: pk.type, pk: r.identifying, nn: true, uq: false, ai: false, def: '', comment: '' }; c.columns.push(ch); }
+        r.cols.push({ parent: pk.id, child: ch.id });
+      }
+    }
+    return r.cols.length ? r : null;
+  });
+  upsert(D.shapes, U.shapes, (s, isNew) => {
+    const kind = KINDS[s.kind] ? s.kind : 'rect';
+    const base = isNew ? newShape(kind, 0, 0, s.id) : {};
+    const o = { ...base, ...s, kind };
+    o.w = Math.max(8, Math.round(+o.w || KINDS[kind].w)); o.h = Math.max(8, Math.round(+o.h || KINDS[kind].h));
+    if (isNew) place(o, o.w, o.h);
+    return o;
+  });
+  upsert(D.links, U.links, (l, isNew) => {
+    if (!shapeById(l.from) || !shapeById(l.to)) return null;
+    const preset = LINK_PRESETS[l.preset] ? l.preset : (isNew ? defaultLinkPreset() : null);
+    const o = { ...(isNew ? { fromPort: '', toPort: '', ...linkDefaults(preset) } : {}), ...l };
+    if (preset && l.preset) Object.assign(o, { ...linkDefaults(preset), label: l.label ?? o.label ?? '' });
+    delete o.preset;
+    o.label = String(o.label || '');
+    return o;
+  });
+  upsert(D.msgs, U.msgs, (m) => {
+    if (!shapeById(m.from) || !shapeById(m.to)) return null;
+    return { color: 'default', ...m, kind: MSG_KINDS[m.kind] ? m.kind : 'sync', y: Math.max(40, Math.round(+m.y || 80)), label: String(m.label || '') };
+  });
+  upsert(D.memos, U.memos, (m, isNew) => { const o = { w: 220, h: 120, color: 'yellow', ...m, text: String(m.text || '') }; if (isNew) place(o, o.w, o.h); return o; });
+  ensureShape(D); normalize();
+  const summary = String(j.summary || req || 'AI 변경').slice(0, 300);
+  if (!n.add && !n.upd && !n.del) throw new Error(`AI가 바꿀 내용을 주지 않았습니다. ${summary}`);
+  commit(before, `AI: ${summary.slice(0, 40)}`);
+  sel = { type: null, ids: [] };
+  renderAll();
+  if (n.add) fit();
+  return { summary, counts: `추가 ${n.add} · 변경 ${n.upd} · 삭제 ${n.del}` };
+}
+
+function badgePoint(t) {
+  if (t.type === 'table' || t.type === 'shape') { const r = rects[t.id]; return r ? [r.x + r.w - 6, r.y - 8] : null; }
+  if (t.type === 'memo') { const m = D.memos.find((x) => x.id === t.id); return m ? [m.x + m.w - 6, m.y - 8] : null; }
+  if (t.type === 'link') { const l = D.links.find((x) => x.id === t.id); return l ? linkLabelPoint(l, rects, shapesMap()) : null; }
+  if (t.type === 'msg') { const m = D.msgs.find((x) => x.id === t.id); return m ? msgLabelPoint(m, rects, shapesMap()) : null; }
+  if (t.type === 'rel') { const r = D.relations.find((x) => x.id === t.id); const a = r && rects[r.from], b = r && rects[r.to]; return a && b ? [(a.x + a.w / 2 + b.x + b.w / 2) / 2, (a.y + a.h / 2 + b.y + b.h / 2) / 2] : null; }
+  return null;
+}
+function renderBadges() {
+  const box = $('cbadges');
+  if (!box) return;
+  const by = new Map();
+  for (const c of cmtStore.list()) if (!c.re && !c.resolved && c.target) { const k = tkey(c.target); by.set(k, (by.get(k) || 0) + 1); }
+  let html = '';
+  for (const [k, n] of by) {
+    const p = badgePoint(parseT(k));
+    if (p) html += `<button class="cbadge" data-ck="${esc(k)}" style="left:${p[0]}px;top:${p[1]}px" title="댓글 ${n}개"><span class="material-icons">chat</span>${n}</button>`;
+  }
+  box.innerHTML = html;
+  const open = cmtStore.list().filter((c) => !c.re && !c.resolved).length;
+  const cc = $('cmtCount'); if (cc) cc.textContent = open ? String(open) : '';
+}
+
+function pruneSelection() {
+  sel.ids = sel.ids.filter((id) => objById(sel.type, id));
+  if (!sel.ids.length) sel.type = null;
+}
+
+function renderPanel() {
+  pruneSelection();
+  let title = 'Diagram', html;
+  if (panelView !== 'auto') {
+    title = { tables: 'Tables', memos: 'Memos', snapshots: '스냅샷', history: '변경 이력', comments: '댓글' }[panelView];
+    html = { tables: panelDiagram, memos: panelMemos, snapshots: panelSnapshots, history: panelHistory, comments: panelComments }[panelView]();
+  } else if (sel.type === 'table' && sel.ids.length === 1) {
+    title = 'Table'; html = panelTable(tableById(sel.ids[0]));
+  } else if (sel.type === 'rel' && sel.ids.length === 1) {
+    title = 'Relation'; html = panelRel(D.relations.find((r) => r.id === sel.ids[0]));
+  } else if (sel.type === 'memo' && sel.ids.length === 1) {
+    title = 'Memo'; html = panelMemo(D.memos.find((m) => m.id === sel.ids[0]));
+  } else if (sel.type === 'shape' && sel.ids.length === 1) {
+    const x = shapeById(sel.ids[0]); title = KINDS[x.kind]?.label || '도형'; html = panelShape(x);
+  } else if (sel.type === 'link' && sel.ids.length === 1) {
+    title = '연결선'; html = panelLink(D.links.find((l) => l.id === sel.ids[0]));
+  } else if (sel.type === 'msg' && sel.ids.length === 1) {
+    title = '메시지'; html = panelMsg(D.msgs.find((m) => m.id === sel.ids[0]));
+  } else if (sel.type && sel.ids.length > 1) {
+    title = `${sel.ids.length} selected`;
+    html = `<div class="pf"><p>${sel.ids.length} ${sel.type === 'table' ? 'tables' : sel.type === 'shape' ? 'shapes' : 'memos'} selected. Drag one to move them together.</p>
+    ${sel.type === 'table' ? `<div class="lbl">Colour</div>${colorSwatches('', 'table')}` : ''}
+    ${sel.type === 'shape' ? `<div class="lbl">채우기</div>${swatchRow(FILLS, '', 'fill')}<div class="lbl">테두리</div>${swatchRow(STROKES, '', 'stroke')}
+    <div class="lbl">정렬</div><div class="row-btns"><button class="btn sm" data-act="align" data-a="left">왼쪽</button><button class="btn sm" data-act="align" data-a="cx">가운데</button><button class="btn sm" data-act="align" data-a="top">위</button><button class="btn sm" data-act="align" data-a="cy">중간</button><button class="btn sm" data-act="align" data-a="hdist">가로 간격</button><button class="btn sm" data-act="align" data-a="vdist">세로 간격</button></div>` : ''}
+    <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>Delete</button></div></div>`;
+  } else {
+    // quiet by default, like the original's empty side column
+    title = 'Properties';
+    html = `<p class="panel-empty">테이블·도형·연결선·메모를 선택하면 여기서 고칠 수 있습니다. 오른쪽 막대의 버튼으로 테이블 목록, 메모, 스냅숏, 변경 기록을 볼 수 있습니다.</p>`;
+  }
+  $('panelTitle').textContent = title;
+  $('panelBody').innerHTML = html;
+  document.querySelectorAll('[data-panel]').forEach((b) => b.classList.toggle('on', b.dataset.panel === panelView));
+}
+
+function applyField(el) {
+  const k = el.dataset.k;
+  const val = el.type === 'checkbox' ? el.checked : el.value;
+  const t = sel.type === 'table' ? tableById(sel.ids[0]) : null;
+  if (k === 'd.name') D.name = val;
+  else if (k === 'd.description') D.description = val;
+  else if (k.startsWith('t.') && t) t[k.slice(2)] = val;
+  else if (k.startsWith('m.')) { const m = D.memos.find((x) => x.id === sel.ids[0]); if (m) m[k.slice(2)] = val; }
+  else if (k === 'd.seqNumbers') D.seqNumbers = !!val;
+  else if (k.startsWith('s.')) {
+    const x = shapeById(sel.ids[0]); if (!x) return;
+    const f = k.slice(2);
+    if (f === 'w' || f === 'h') { const n = Math.round(+val); if (n >= 8) x[f] = n; }
+    else if (f === 'rot') { const n = ((Math.round(+val) % 360) + 360) % 360; if (n) x.rot = n; else delete x.rot; }
+    else if (f === 'lanes') { const ls = String(val).split('\n').map((y) => y.trim()).filter(Boolean); x.lanes = ls.length ? ls : ['레인']; }
+    else if (f === 'text' && isClassLike(x)) x.text = String(val).replace(/\n+/g, ' ');
+    else x[f] = val;
+  } else if (k.startsWith('l.')) { const l = D.links.find((y) => y.id === sel.ids[0]); if (l) l[k.slice(2)] = val; }
+  else if (k.startsWith('g.')) { const m = D.msgs.find((y) => y.id === sel.ids[0]); if (m) m[k.slice(2)] = val; }
+  else if (k.startsWith('c.') && t) {
+    const c = t.columns.find((x) => x.id === el.dataset.col);
+    if (!c) return;
+    const f = k.slice(2);
+    c[f] = val;
+    if (f === 'pk' && val) c.nn = true;
+    if (f === 'domainId' && val) { const d = D.domains.find((x) => x.id === val); if (d) { c.type = d.type; if (!c.def && d.def) c.def = d.def; } }
+  }
+}
+
+function wirePanel() {
+  const body = $('panelBody');
+  body.addEventListener('focusin', (e) => { if (e.target.dataset.k) { editBefore = snap(); editLabel = 'Edit ' + e.target.dataset.k.replace(/^.\./, ''); } });
+  body.addEventListener('input', (e) => {
+    const el = e.target;
+    if (!el.dataset.k || el.type === 'checkbox' || el.tagName === 'SELECT') return;
+    if (editBefore == null) editBefore = snap();
+    applyField(el);
+    renderCanvas();
+  });
+  body.addEventListener('change', (e) => {
+    const el = e.target;
+    if (!el.dataset.k) return;
+    const before = editBefore ?? snap();
+    applyField(el);
+    normalize();
+    commit(before, el.type === 'checkbox' ? `Toggle ${el.dataset.k.slice(2).toUpperCase()}` : editLabel || 'Edit');
+    editBefore = snap();
+    renderCanvas();
+    if (el.type === 'checkbox' || el.tagName === 'SELECT') renderPanel();
+  });
+  body.addEventListener('focusout', () => { editBefore = null; });
+  body.addEventListener('keydown', (e) => {
+    if (e.target.id === 'cmtText' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); body.querySelector('[data-act=cmtadd]')?.click(); return; }
+    if (e.target.id === 'cmtRep' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); body.querySelector('[data-act=cmtrepsend]')?.click(); return; }
+    if (e.target.id === 'snapName' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); body.querySelector('[data-act=snapsave]')?.click(); return; }
+    if (e.key === 'Enter' && e.target.tagName === 'INPUT') {
+      e.target.blur();
+      if (e.target.dataset.k?.startsWith('c.') && e.target.dataset.k !== 'c.comment') return;
+    }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.closest('[data-colcard]')) { addColumn(); }
+  });
+  body.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act], [data-color]');
+    if (!b) return;
+    if (b.dataset.color) {
+      const kind = b.dataset.kind;
+      mutate('Change colour', () => {
+        const ids = new Set(sel.ids);
+        if (kind === 'memo') D.memos.filter((m) => ids.has(m.id)).forEach((m) => { m.color = b.dataset.color; });
+        else if (kind === 'fill') D.shapes.filter((x) => ids.has(x.id)).forEach((x) => { x.fill = b.dataset.color; });
+        else if (kind === 'stroke') D.shapes.filter((x) => ids.has(x.id)).forEach((x) => { x.stroke = b.dataset.color; });
+        else if (kind === 'lcolor') D.links.filter((x) => ids.has(x.id)).forEach((x) => { x.color = b.dataset.color; });
+        else if (kind === 'gcolor') D.msgs.filter((x) => ids.has(x.id)).forEach((x) => { x.color = b.dataset.color; });
+        else D.tables.filter((t) => ids.has(t.id)).forEach((t) => { t.color = b.dataset.color; });
+      });
+      return;
+    }
+    const act = b.dataset.act;
+    const t = sel.type === 'table' ? tableById(sel.ids[0]) : null;
+    const r = sel.type === 'rel' ? D.relations.find((x) => x.id === sel.ids[0]) : null;
+    const colIdx = t ? t.columns.findIndex((c) => c.id === b.dataset.col) : -1;
+    switch (act) {
+      case 'coladd': addColumn(); break;
+      case 'colup': if (colIdx > 0) mutate('Move column', () => { const [c] = t.columns.splice(colIdx, 1); t.columns.splice(colIdx - 1, 0, c); }); break;
+      case 'coldown': if (colIdx >= 0 && colIdx < t.columns.length - 1) mutate('Move column', () => { const [c] = t.columns.splice(colIdx, 1); t.columns.splice(colIdx + 1, 0, c); }); break;
+      case 'coldel': mutate('Delete column', () => {
+        const cid = b.dataset.col;
+        t.columns = t.columns.filter((c) => c.id !== cid);
+        for (const rel of [...D.relations]) {
+          if (rel.to === t.id && rel.cols.some((p) => p.child === cid)) { D.relations = D.relations.filter((x) => x !== rel); }
+        }
+      }); break;
+      case 'delsel': deleteSelection(); break;
+      case 'dupsel': duplicateSelection(); break;
+      case 'sicon': mutate('Change icon', () => { const x = shapeById(sel.ids[0]); if (x) x.icon = b.dataset.icon; }); break;
+      case 'srot': mutate('Rotate shape', () => { const x = shapeById(sel.ids[0]); if (!x) return; const d = +b.dataset.deg; const n = d ? (((x.rot || 0) + d) % 360 + 360) % 360 : 0; if (n) x.rot = n; else delete x.rot; }); renderPanel(); break;
+      case 'laneadd': mutate('Add lane', () => { const x = shapeById(sel.ids[0]); if (!x) return; const ls = laneList(x); x.lanes = [...ls, `레인 ${ls.length + 1}`]; x.h += Math.round((x.h - 30) / ls.length); }); renderPanel(); break;
+      case 'sfront': case 'sback': mutate('Reorder', () => {
+        const x = shapeById(sel.ids[0]); if (!x) return;
+        D.shapes = D.shapes.filter((y) => y !== x);
+        if (act === 'sfront') D.shapes.push(x); else D.shapes.unshift(x);
+      }); break;
+      case 'lpreset': mutate('Change connector', () => { const l = D.links.find((y) => y.id === sel.ids[0]); if (l) Object.assign(l, linkDefaults(b.dataset.preset), { label: l.label, color: l.color }); }); break;
+      case 'lflip': mutate('Flip connector', () => { const l = D.links.find((y) => y.id === sel.ids[0]); if (l) { [l.from, l.to] = [l.to, l.from]; [l.fromPort, l.toPort] = [l.toPort || '', l.fromPort || '']; } }); break;
+      case 'gflip': mutate('Flip message', () => {
+        const m = D.msgs.find((y) => y.id === sel.ids[0]);
+        if (m) { const a = shapeById(m.from), c = shapeById(m.to); const abs = a.y + m.y; [m.from, m.to] = [m.to, m.from]; m.y = Math.round(abs - c.y); }
+      }); break;
+      case 'align': alignShapes(b.dataset.a); break;
+      case 'dupTable': duplicateTable(t); break;
+      case 'selrel': select('rel', [b.dataset.rel]); break;
+      case 'card': mutate('Change cardinality', () => { r.card = b.dataset.card; }); break;
+      case 'ident': mutate('Change relation type', () => {
+        const on = b.dataset.v === '1';
+        if (r.identifying && !on) { const child = tableById(r.to); for (const p of r.cols) { const c = child.columns.find((x) => x.id === p.child); if (c) c.pk = false; } }
+        r.identifying = on;
+      }); break;
+      case 'goto': gotoTable(b.dataset.id); break;
+      case 'gotomemo': { const m = D.memos.find((x) => x.id === b.dataset.id); if (m) { centerOn(m.x + m.w / 2, m.y + m.h / 2); select('memo', [m.id]); } break; }
+      case 'newtable': { const va = visibleArea(); addTable((va.left + 40 - viewport.x) / viewport.zoom, (va.top + 40 - viewport.y) / viewport.zoom); break; }
+      case 'newmemo': { const va = visibleArea(); addMemo((va.left + 60 - viewport.x) / viewport.zoom, (va.top + 60 - viewport.y) / viewport.zoom); break; }
+      case 'snapsave': {
+        const data = snap();
+        if (snapStore.shared && data.length > 240000) { toast('다이어그램이 커서 팀 스냅샷(최대 약 240KB)에 담을 수 없습니다. 내보내기 → 백업을 이용하세요.', 5000); break; }
+        snapStore.add({ name: ($('snapName').value || '').trim() || `스냅샷 ${snapStore.list().length + 1}`, by: me(), data })
+          .then((id) => { if (id) toast(snapStore.shared ? '팀 스냅샷을 저장했습니다.' : '스냅샷을 이 브라우저에 저장했습니다.'); });
+        break;
+      }
+      case 'snaprestore': {
+        const x = snapStore.get(b.dataset.id);
+        if (!x) break;
+        if (!confirm(`"${x.name}" 상태로 되돌릴까요? 실행 취소(Ctrl+Z)로 다시 돌아올 수 있습니다.`)) break;
+        const before = snap();
+        const d = ensureShape(JSON.parse(x.data));
+        if (team.shared) { patch(D, JSON.parse(before), d); ensureShape(D); } else D = d;
+        normalize();
+        commit(before, `스냅샷 복원: ${x.name}`);
+        sel = { type: null, ids: [] };
+        renderAll();
+        break;
+      }
+      case 'snapdel': { const x = snapStore.get(b.dataset.id); if (x && confirm(`스냅샷 "${x.name}"을(를) 지울까요?`)) snapStore.remove(x.id); break; }
+      case 'logrevert': revertLog(b.dataset.id); break;
+      case 'cmtadd': addComment($('cmtText').value, targetOfSel()); $('cmtText').value = ''; break;
+      case 'cmtreply': cmtReply = cmtReply === b.dataset.id ? null : b.dataset.id; renderPanel(); $('cmtRep')?.focus(); break;
+      case 'cmtrepsend': addComment($('cmtRep').value, cmtStore.get(b.dataset.id)?.target, b.dataset.id); cmtReply = null; renderPanel(); break;
+      case 'cmtresolve': { const c = cmtStore.get(b.dataset.id); if (c) cmtStore.update(c.id, { resolved: !c.resolved, resolvedBy: me() }); break; }
+      case 'cmtdel': { const c = cmtStore.get(b.dataset.id); if (c && confirm('이 댓글을 지울까요?')) { for (const r of cmtStore.list().filter((y) => y.re === c.id)) cmtStore.remove(r.id); cmtStore.remove(c.id); } break; }
+      case 'cmtall': cmtFilter = null; renderPanel(); break;
+      case 'cmtresolvedtoggle': cmtShowResolved = !cmtShowResolved; renderPanel(); break;
+      case 'cmtgoto': {
+        const c = cmtStore.get(b.dataset.id);
+        const p = c && c.target && badgePoint(c.target);
+        if (!p) { toast('이 요소는 지워졌습니다.'); break; }
+        centerOn(p[0], p[1]);
+        if (c.target.type !== 'rel' || D.relations.some((r) => r.id === c.target.id)) select(c.target.type, [c.target.id]);
+        break;
+      }
+      case 'undo': undo(); break;
+      case 'redo': redo(); break;
+      case 'histback': { for (let i = 0; i < +b.dataset.n; i++) undo(); break; }
+      default: break;
+    }
+  });
+}
+
+function alignShapes(how) {
+  const xs = sel.ids.map(shapeById).filter(Boolean);
+  if (xs.length < 2) return;
+  mutate('Align', () => {
+    const H = (x) => rects[x.id]?.h || x.h;
+    if (how === 'left') { const v = Math.min(...xs.map((x) => x.x)); xs.forEach((x) => { x.x = v; }); }
+    if (how === 'top') { const v = Math.min(...xs.map((x) => x.y)); xs.forEach((x) => { x.y = v; }); }
+    if (how === 'cx') { const v = xs.reduce((a, x) => a + x.x + x.w / 2, 0) / xs.length; xs.forEach((x) => { x.x = Math.round(v - x.w / 2); }); }
+    if (how === 'cy') { const v = xs.reduce((a, x) => a + x.y + H(x) / 2, 0) / xs.length; xs.forEach((x) => { x.y = Math.round(v - H(x) / 2); }); }
+    if (how === 'hdist') {
+      const o = [...xs].sort((a, b) => a.x - b.x);
+      const total = o[o.length - 1].x + o[o.length - 1].w - o[0].x, used = o.reduce((a, x) => a + x.w, 0);
+      const gap = (total - used) / (o.length - 1); let at = o[0].x;
+      o.forEach((x) => { x.x = Math.round(at); at += x.w + gap; });
+    }
+    if (how === 'vdist') {
+      const o = [...xs].sort((a, b) => a.y - b.y);
+      const total = o[o.length - 1].y + H(o[o.length - 1]) - o[0].y, used = o.reduce((a, x) => a + H(x), 0);
+      const gap = (total - used) / (o.length - 1); let at = o[0].y;
+      o.forEach((x) => { x.y = Math.round(at); at += H(x) + gap; });
+    }
+  });
+}
+
+function addColumn() {
+  const t = tableById(sel.ids[0]);
+  if (!t) return;
+  const id = uid('c');
+  let n = t.columns.length + 1;
+  while (t.columns.some((c) => c.physical === `column_${n}`)) n++;
+  mutate('Add column', () => {
+    t.columns.push({ id, logical: `컬럼${n}`, physical: `column_${n}`, type: 'VARCHAR(255)', domainId: '', pk: false, nn: false, uq: false, ai: false, def: '', comment: '' });
+  });
+  focusPanelField(`[data-k="c.logical"][data-col="${id}"]`);
+}
+
+function duplicateTable(t) {
+  const id = uid('t');
+  mutate('Duplicate table', () => {
+    const copy = JSON.parse(JSON.stringify(t));
+    copy.id = id; copy.x += 40; copy.y += 40;
+    copy.physical = `${t.physical}_copy`;
+    copy.logical = `${t.logical} 복사`;
+    copy.columns.forEach((c) => { c.id = uid('c'); });
+    D.tables.push(copy);
+    sel = { type: 'table', ids: [id] };
+  });
+}
+
+// ------------------------------------------------------------------ clipboard
+let CLIP = null, pasteCount = 0;
+const CLIP_TAG = 'erd-studio-clip';
+function copySelection(cut = false) {
+  if (!sel.type || !sel.ids.length || ['rel', 'link', 'msg'].includes(sel.type)) { if (sel.type) toast('Select tables, shapes or memos to copy.'); return false; }
+  const ids = new Set(sel.ids);
+  const clip = { [CLIP_TAG]: 1, at: Date.now(), tables: [], relations: [], memos: [], domains: [], shapes: [], links: [], msgs: [] };
+  if (sel.type === 'table') {
+    clip.tables = D.tables.filter((t) => ids.has(t.id)).map((t) => JSON.parse(JSON.stringify(t)));
+    clip.relations = D.relations.filter((r) => ids.has(r.from) && ids.has(r.to)).map((r) => JSON.parse(JSON.stringify(r)));
+    const dids = new Set(clip.tables.flatMap((t) => t.columns.map((c) => c.domainId)).filter(Boolean));
+    clip.domains = D.domains.filter((d) => dids.has(d.id));
+  } else if (sel.type === 'shape') {
+    Object.assign(clip, JSON.parse(JSON.stringify(shapeClip(ids))));
+  } else {
+    clip.memos = D.memos.filter((m) => ids.has(m.id)).map((m) => JSON.parse(JSON.stringify(m)));
+  }
+  CLIP = clip; pasteCount = 0;
+  try { navigator.clipboard?.writeText(JSON.stringify(clip)).catch(() => {}); } catch { /* clipboard blocked */ }
+  const n = clip.tables.length + clip.memos.length + clip.shapes.length;
+  if (cut) { deleteSelection(true); toast(`Cut ${n} item${n > 1 ? 's' : ''}.`); }
+  else toast(`Copied ${n} item${n > 1 ? 's' : ''}. Press Ctrl+V to paste.`);
+  return true;
+}
+function shapeClip(ids) {
+  return {
+    shapes: D.shapes.filter((x) => ids.has(x.id)),
+    links: D.links.filter((l) => ids.has(l.from) && ids.has(l.to)),
+    msgs: D.msgs.filter((m) => ids.has(m.from) && ids.has(m.to)),
+  };
+}
+function uniquePhysical(name) {
+  const has = (x) => D.tables.some((t) => t.physical.toLowerCase() === x.toLowerCase());
+  if (!has(name)) return name;
+  let i = 1, n = `${name}_copy`;
+  while (has(n)) n = `${name}_copy${++i}`;
+  return n;
+}
+function pasteClip(clip) {
+  if (!clip) return false;
+  pasteCount++;
+  const off = 30 * pasteCount;
+  const map = {};
+  const newT = [], newM = [], newS = [];
+  mutate('Paste', () => {
+    for (const d of clip.domains || []) if (!D.domains.some((x) => x.id === d.id)) D.domains.push(JSON.parse(JSON.stringify(d)));
+    for (const t0 of clip.tables || []) {
+      const t = JSON.parse(JSON.stringify(t0));
+      map[t.id] = t.id = uid('t');
+      t.x += off; t.y += off;
+      const ph = uniquePhysical(t.physical);
+      if (ph !== t.physical) { t.physical = ph; t.logical = `${t.logical} 복사`; }
+      t.columns.forEach((c) => { map[c.id] = c.id = uid('c'); });
+      D.tables.push(t); newT.push(t.id);
+    }
+    for (const r0 of clip.relations || []) {
+      if (!map[r0.from] || !map[r0.to]) continue;
+      const r = JSON.parse(JSON.stringify(r0));
+      r.id = uid('r'); r.from = map[r.from]; r.to = map[r.to];
+      r.cols = (r.cols || []).map((p) => ({ parent: map[p.parent] || p.parent, child: map[p.child] || p.child }));
+      D.relations.push(r);
+    }
+    for (const m0 of clip.memos || []) {
+      const m = JSON.parse(JSON.stringify(m0));
+      m.id = uid('m'); m.x += off; m.y += off;
+      D.memos.push(m); newM.push(m.id);
+    }
+    for (const s0 of clip.shapes || []) {
+      const x = JSON.parse(JSON.stringify(s0));
+      map[x.id] = x.id = uid('s'); x.x += off; x.y += off;
+      D.shapes.push(x); newS.push(x.id);
+    }
+    for (const l0 of clip.links || []) if (map[l0.from] && map[l0.to]) D.links.push({ ...JSON.parse(JSON.stringify(l0)), id: uid('l'), from: map[l0.from], to: map[l0.to] });
+    for (const m0 of clip.msgs || []) if (map[m0.from] && map[m0.to]) D.msgs.push({ ...JSON.parse(JSON.stringify(m0)), id: uid('g'), from: map[m0.from], to: map[m0.to] });
+    sel = newT.length ? { type: 'table', ids: newT } : newS.length ? { type: 'shape', ids: newS } : newM.length ? { type: 'memo', ids: newM } : { type: null, ids: [] };
+  });
+  const n = newT.length + newM.length + newS.length;
+  toast(`Pasted ${n} item${n > 1 ? 's' : ''}.`);
+  return true;
+}
+function pasteText(text) {
+  text = (text || '').trim();
+  if (!text) return false;
+  if (text.startsWith('{')) {
+    try {
+      const j = JSON.parse(text);
+      if (j[CLIP_TAG]) {
+        if (!CLIP || (j.at || 0) > (CLIP.at || 0)) { CLIP = j; pasteCount = 0; }
+        return pasteClip(CLIP);
+      }
+    } catch { /* not ours */ }
+    return false;
+  }
+  if (/create\s+table/i.test(text)) {
+    const res = importSql(text);
+    if (!res.tables.length) return false;
+    const before = snap();
+    applyImport(res, 'merge');
+    commit(before, 'Paste SQL');
+    renderAll();
+    toast(`Added ${res.tables.length} tables from the pasted SQL.`);
+    return true;
+  }
+  return false;
+}
+function duplicateSelection() {
+  if (!sel.type || ['rel', 'link', 'msg'].includes(sel.type) || !sel.ids.length) return;
+  const keep = CLIP, kc = pasteCount;
+  const ok = copySelectionQuiet();
+  if (ok) { pasteCount = 0; pasteClip(ok); }
+  CLIP = keep; pasteCount = kc;
+}
+function copySelectionQuiet() {
+  const ids = new Set(sel.ids);
+  if (sel.type === 'table') return { tables: D.tables.filter((t) => ids.has(t.id)), relations: D.relations.filter((r) => ids.has(r.from) && ids.has(r.to)), memos: [], domains: [] };
+  if (sel.type === 'shape') return { tables: [], relations: [], memos: [], domains: [], ...shapeClip(ids) };
+  return { tables: [], relations: [], memos: D.memos.filter((m) => ids.has(m.id)), domains: [] };
+}
+
+function gotoTable(id) {
+  const r = rects[id];
+  if (!r) return;
+  centerOn(r.x + r.w / 2, r.y + r.h / 2);
+  select('table', [id]);
+  openPanelMobile();
+}
+
+// ------------------------------------------------------------------ dialogs
+function modal(title, bodyHtml, { wide = false } = {}) {
+  const root = $('modalRoot');
+  root.innerHTML = `<div class="modal-back"><div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+  <header><h2>${esc(title)}</h2><button class="mini" data-close aria-label="Close"><span class="material-icons">close</span></button></header>
+  <div class="modal-body">${bodyHtml}</div></div></div>`;
+  const back = root.querySelector('.modal-back');
+  back.addEventListener('click', (e) => { if (e.target === back || e.target.closest('[data-close]')) closeModal(); });
+  return root.querySelector('.modal-body');
+}
+function closeModal() { $('modalRoot').innerHTML = ''; renderAll(); }
+
+function domainDialog() {
+  const draw = () => {
+    const usage = (id) => D.tables.reduce((n, t) => n + t.columns.filter((c) => c.domainId === id).length, 0);
+    return `<p class="muted">A domain is a reusable data type. Columns that use a domain always follow its type, so changing it here changes them all.</p>
+    <div class="dom-table"><div class="dom-row head"><span>Name</span><span>Data type</span><span>Default</span><span>Comment</span><span>Used</span><span></span></div>
+    ${D.domains.map((d) => `<div class="dom-row" data-dom="${esc(d.id)}">
+      <input data-f="name" value="${esc(d.name)}" aria-label="Domain name"><input data-f="type" value="${esc(d.type)}" list="typeList2" class="mono" aria-label="Data type">
+      <input data-f="def" value="${esc(d.def)}" class="mono" aria-label="Default"><input data-f="comment" value="${esc(d.comment)}" aria-label="Comment">
+      <span class="used">${usage(d.id)}</span><button class="mini danger" data-del="${esc(d.id)}" title="Delete domain"><span class="material-icons">delete_outline</span></button></div>`).join('') || '<p class="muted">No domains yet.</p>'}
+    </div>
+    <datalist id="typeList2">${TYPE_LIST.map((x) => `<option value="${x}">`).join('')}</datalist>
+    <div class="row-btns"><button class="btn" data-add><span class="material-icons">add</span>Add domain</button><button class="btn primary" data-close>Done</button></div>`;
+  };
+  const body = modal('Domains', draw(), { wide: true });
+  let before = null;
+  body.addEventListener('focusin', () => { before = snap(); });
+  body.addEventListener('change', (e) => {
+    const row = e.target.closest('[data-dom]');
+    if (!row) return;
+    const d = D.domains.find((x) => x.id === row.dataset.dom);
+    d[e.target.dataset.f] = e.target.value;
+    if (e.target.dataset.f === 'type') D.tables.forEach((t) => t.columns.forEach((c) => { if (c.domainId === d.id) c.type = d.type; }));
+    normalize();
+    commit(before ?? snap(), 'Edit domain');
+    before = snap();
+    renderCanvas();
+  });
+  body.addEventListener('click', (e) => {
+    if (e.target.closest('[data-add]')) {
+      const b = snap();
+      D.domains.push({ id: uid('d'), name: `DOMAIN_${D.domains.length + 1}`, type: 'VARCHAR(100)', def: '', comment: '' });
+      commit(b, 'Add domain');
+      body.innerHTML = draw();
+      body.querySelector('.dom-row:last-of-type input')?.focus();
+    }
+    const del = e.target.closest('[data-del]');
+    if (del) {
+      const b = snap();
+      const id = del.dataset.del;
+      D.tables.forEach((t) => t.columns.forEach((c) => { if (c.domainId === id) c.domainId = ''; }));
+      D.domains = D.domains.filter((x) => x.id !== id);
+      commit(b, 'Delete domain');
+      body.innerHTML = draw();
+      renderCanvas();
+    }
+  });
+}
+
+let DL = null;
+function download(name, data) {
+  if (!DL) { toast('이 화면에서는 다운로드를 쓸 수 없습니다. 복사를 이용하세요.'); return Promise.resolve(false); }
+  return DL.save({ filename: name, data }).then(() => true).catch((e) => { toast(e?.code === 'declined' ? '다운로드가 취소되었습니다.' : '다운로드하지 못했습니다.'); return false; });
+}
+const fileBase = () => (D.name || 'diagram').replace(/[^\w가-힣-]+/g, '_');
+
+function diagramBox() {
+  const xs = [];
+  for (const r of Object.values(rects)) xs.push([r.x, r.y, r.x + r.w, r.y + r.h]);
+  $('nodes').querySelectorAll('.erd-memo').forEach((el) => { const x = parseFloat(el.style.left), y = parseFloat(el.style.top); xs.push([x, y, x + el.offsetWidth, y + el.offsetHeight]); });
+  if (!xs.length) return { x: 0, y: 0, w: 400, h: 300 };
+  const pad = 40;
+  const x0 = Math.min(...xs.map((v) => v[0])) - pad, y0 = Math.min(...xs.map((v) => v[1])) - pad;
+  const x1 = Math.max(...xs.map((v) => v[2])) + pad, y1 = Math.max(...xs.map((v) => v[3])) + pad;
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+async function exportPng(scale = 2) {
+  const keep = sel;
+  sel = { type: null, ids: [] };
+  renderCanvas();
+  try {
+    const blob = await diagramPng($('world'), diagramBox(), { bg: CANVAS_BG, scale });
+    return blob;
+  } finally { sel = keep; renderCanvas(); }
+}
+
+const DIALECTS = [['mysql', 'MySQL / MariaDB'], ['postgresql', 'PostgreSQL'], ['oracle', 'Oracle'], ['mssql', 'SQL Server (MSSQL)'], ['sqlite', 'SQLite']];
+function exportDialog(tab = 'sql') {
+  const hasTables = D.tables.length > 0;
+  const body = modal('내보내기', `
+  <div class="tabs"><button data-tab="sql">SQL DDL</button><button data-tab="ts">TypeScript</button><button data-tab="img">이미지 (PNG)</button><button data-tab="xls">엑셀 (.xlsx)</button><button data-tab="json">백업 (JSON)</button></div>
+  <div data-pane="sql">
+    <div class="opts">
+      <label>데이터베이스 <select id="exDialect">${DIALECTS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
+      <label class="chk"><input type="checkbox" id="exDrop"> DROP TABLE 먼저</label>
+      <label class="chk"><input type="checkbox" id="exComments" checked> 주석</label>
+      <label class="chk"><input type="checkbox" id="exLogical" checked> 주석이 비면 논리명 사용</label>
+    </div>
+    <textarea id="exOut" class="code" spellcheck="false" readonly></textarea>
+    <div class="row-btns"><button class="btn" id="exCopy"><span class="material-icons">content_copy</span>복사</button>${DL ? '<button class="btn primary" id="exSave"><span class="material-icons">download</span>.sql 다운로드 (zip)</button>' : ''}</div>
+  </div>
+  <div data-pane="ts" hidden>
+    <p class="muted">테이블마다 TypeScript interface를 만듭니다. NOT NULL이 아닌 컬럼은 선택 속성(<code>?</code>)과 <code>| null</code>이 됩니다.</p>
+    <textarea id="exTs" class="code" spellcheck="false" readonly></textarea>
+    <div class="row-btns"><button class="btn primary" id="exTsCopy"><span class="material-icons">content_copy</span>복사</button>${DL ? '<button class="btn" id="exTsDl"><span class="material-icons">download</span>.ts 다운로드 (zip)</button>' : ''}</div>
+  </div>
+  <div data-pane="img" hidden>
+    <p class="muted">다이어그램 전체를 PNG 이미지로 저장합니다. 선택 표시와 핸들은 빠집니다.</p>
+    <div class="opts"><label>배율 <select id="exScale"><option value="1">1x</option><option value="2" selected>2x (선명)</option><option value="3">3x</option></select></label></div>
+    <div class="png-prev" id="exPrev"><span class="muted">미리보기를 만드는 중…</span></div>
+    <div class="row-btns">${DL ? '<button class="btn primary" id="exPng"><span class="material-icons">image</span>PNG 다운로드</button>' : '<span class="muted">이 화면에서는 다운로드를 쓸 수 없습니다.</span>'}</div>
+  </div>
+  <div data-pane="xls" hidden>
+    <p class="muted">테이블 목록, 테이블 정의서(컬럼·타입·PK/FK·NOT NULL·기본값·설명), 관계를 시트 세 개로 나눈 엑셀 파일입니다.${hasTables ? '' : ' 지금 다이어그램에는 테이블이 없습니다.'}</p>
+    <div class="row-btns">${DL ? '<button class="btn primary" id="exXls"><span class="material-icons">table_view</span>.xlsx 다운로드</button>' : '<span class="muted">이 화면에서는 다운로드를 쓸 수 없습니다.</span>'}</div>
+  </div>
+  <div data-pane="json" hidden>
+    <p class="muted">다이어그램 전체(테이블, 관계, 메모, 도메인, 도형, 위치)를 JSON으로 보관합니다. 가져오기에 붙여 넣으면 그대로 복원됩니다.</p>
+    <textarea id="exJsonOut" class="code" spellcheck="false" readonly></textarea>
+    <div class="row-btns"><button class="btn primary" id="exJson"><span class="material-icons">content_copy</span>백업 복사</button>${DL ? '<button class="btn" id="exJsonDl"><span class="material-icons">download</span>.json 다운로드</button>' : ''}</div>
+  </div>`, { wide: true });
+  const sel1 = body.querySelector('#exDialect');
+  sel1.value = D.settings.dialect || 'mysql';
+  const gen = () => {
+    body.querySelector('#exOut').value = exportSql(D, sel1.value, {
+      drop: body.querySelector('#exDrop').checked,
+      comments: body.querySelector('#exComments').checked,
+      logicalAsComment: body.querySelector('#exLogical').checked,
+    });
+  };
+  gen();
+  body.querySelector('#exTs').value = typescript(D);
+  body.addEventListener('change', (e) => {
+    if (e.target === sel1) { D.settings.dialect = sel1.value; save(); }
+    if (e.target.id === 'exScale') return;
+    gen();
+  });
+  let prevDone = false;
+  const showTab = (t) => {
+    body.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('on', x.dataset.tab === t));
+    body.querySelectorAll('[data-pane]').forEach((p) => { p.hidden = p.dataset.pane !== t; });
+    if (t === 'img' && !prevDone) {
+      prevDone = true;
+      exportPng(1).then((b) => { const u = URL.createObjectURL(b); body.querySelector('#exPrev').innerHTML = `<img src="${u}" alt="다이어그램 미리보기">`; })
+        .catch((err) => { console.warn('png preview', err); body.querySelector('#exPrev').innerHTML = '<span class="muted">미리보기를 만들지 못했습니다.</span>'; });
+    }
+  };
+  body.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
+  showTab(tab);
+  const copy = async (ta, msg) => {
+    try { await navigator.clipboard.writeText(ta.value); toast(msg); } catch { ta.select(); document.execCommand('copy'); toast(msg); }
+  };
+  body.querySelector('#exCopy').addEventListener('click', () => copy(body.querySelector('#exOut'), 'SQL을 복사했습니다.'));
+  body.querySelector('#exTsCopy').addEventListener('click', () => copy(body.querySelector('#exTs'), 'TypeScript를 복사했습니다.'));
+  // .sql and .ts are not downloadable file types here, so they travel inside a .zip
+  body.querySelector('#exSave')?.addEventListener('click', () => download(`${fileBase()}_${sel1.value}.zip`, zip([{ name: `${fileBase()}_${sel1.value}.sql`, data: body.querySelector('#exOut').value }])));
+  body.querySelector('#exTsDl')?.addEventListener('click', () => download(`${fileBase()}_types.zip`, zip([{ name: `${fileBase()}.ts`, data: body.querySelector('#exTs').value }])));
+  body.querySelector('#exXls')?.addEventListener('click', () => download(`${fileBase()}_테이블정의서.xlsx`, tableWorkbook(D)));
+  body.querySelector('#exPng')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const blob = await exportPng(Number(body.querySelector('#exScale').value));
+      await download(`${fileBase()}.png`, blob);
+    } catch { toast('이미지를 만들지 못했습니다.'); } finally { btn.disabled = false; }
+  });
+  const jt = body.querySelector('#exJsonOut');
+  jt.value = JSON.stringify({ format: 'erd-diagram', version: 1, diagram: D }, null, 2);
+  body.querySelector('#exJsonDl')?.addEventListener('click', () => download(`${fileBase()}.json`, jt.value));
+  body.querySelector('#exJson').addEventListener('click', () => copy(jt, '백업을 복사했습니다.'));
+}
+
+function importDialog() {
+  const body = modal('Import', `
+  <p class="muted">Paste CREATE TABLE statements (MySQL, PostgreSQL or Oracle) or open a .sql / .json backup file. Foreign keys become relations, and column comments become logical names.</p>
+  <textarea id="imIn" class="code" spellcheck="false" placeholder="CREATE TABLE member (\n  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  name VARCHAR(50) NOT NULL COMMENT '이름'\n);"></textarea>
+  <div class="opts">
+    <label class="btn file"><span class="material-icons">folder_open</span>Open file<input type="file" id="imFile" accept=".sql,.txt,.json,.ddl" hidden></label>
+    <label class="chk"><input type="radio" name="immode" value="merge" checked> Add to this diagram</label>
+    <label class="chk"><input type="radio" name="immode" value="replace"> Replace this diagram</label>
+  </div>
+  <div class="row-btns"><button class="btn" data-close>Cancel</button><button class="btn primary" id="imGo"><span class="material-icons">move_to_inbox</span>Import</button></div>`, { wide: true });
+  body.querySelector('#imFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (f) body.querySelector('#imIn').value = await f.text();
+  });
+  body.querySelector('#imGo').addEventListener('click', () => {
+    const text = body.querySelector('#imIn').value.trim();
+    if (!text) { toast('Paste some SQL first.'); return; }
+    const mode = body.querySelector('input[name=immode]:checked').value;
+    if (text.startsWith('{')) {
+      try {
+        const j = JSON.parse(text);
+        const d = j.diagram || j;
+        if (!Array.isArray(d.tables)) throw new Error('no tables');
+        const before = snap();
+        if (mode === 'replace') { D = ensureShape({ ...d, id: DIAGRAM_ID }); delete D.viewport; }
+        else mergeDiagram(d);
+        normalize(); commit(before, 'Import JSON');
+        closeModal(); fit(); toast(`Imported ${d.tables.length} tables.`);
+      } catch { toast('That file is not a diagram backup.'); }
+      return;
+    }
+    const res = importSql(text);
+    if (!res.tables.length) { toast('No CREATE TABLE statements were found.'); return; }
+    const before = snap();
+    applyImport(res, mode);
+    commit(before, 'Import SQL');
+    closeModal();
+    fit();
+    toast(`Imported ${res.tables.length} tables and ${res.fks.length} relations.`);
+  });
+}
+
+function mergeDiagram(d) {
+  const idMap = {};
+  const offY = Object.values(rects).reduce((m, r) => Math.max(m, r.y + r.h), 0) + 80;
+  for (const t of d.tables) {
+    const nt = JSON.parse(JSON.stringify(t));
+    idMap[t.id] = nt.id = uid('t');
+    nt.y += offY;
+    nt.columns.forEach((c) => { idMap[c.id] = c.id = uid('c'); });
+    D.tables.push(nt);
+  }
+  for (const dm of d.domains || []) if (!D.domains.some((x) => x.id === dm.id)) D.domains.push(dm);
+  for (const r of d.relations || []) {
+    D.relations.push({ ...r, id: uid('r'), from: idMap[r.from], to: idMap[r.to], cols: r.cols.map((p) => ({ parent: idMap[p.parent], child: idMap[p.child] })) });
+  }
+  for (const m of d.memos || []) D.memos.push({ ...m, id: uid('m'), y: m.y + offY });
+}
+
+function applyImport(res, mode) {
+  if (mode === 'replace') { D.tables = []; D.relations = []; D.memos = []; }
+  let startY = mode === 'replace' ? 40 : Object.values(rects).reduce((m, r) => Math.max(m, r.y + r.h), 0) + 80;
+  const created = {};
+  const perRow = Math.max(3, Math.ceil(Math.sqrt(res.tables.length)));
+  res.tables.forEach((it, i) => {
+    let name = it.physical;
+    const existing = D.tables.find((t) => t.physical.toLowerCase() === name.toLowerCase());
+    if (existing && mode === 'merge') {
+      D.tables = D.tables.filter((t) => t !== existing);
+      D.relations = D.relations.filter((r) => r.from !== existing.id && r.to !== existing.id);
+    }
+    const t = {
+      id: uid('t'), logical: it.logical || name, physical: name, comment: it.comment || '', color: 'default',
+      x: 40 + (i % perRow) * 340, y: startY + Math.floor(i / perRow) * 260,
+      columns: it.columns.map((c) => ({ id: uid('c'), domainId: '', ...c })),
+    };
+    if (existing && mode === 'merge') { t.x = existing.x; t.y = existing.y; t.color = existing.color; }
+    D.tables.push(t);
+    created[name.toLowerCase()] = t;
+  });
+  const findT = (n) => created[n.toLowerCase()] || D.tables.find((t) => t.physical.toLowerCase() === n.toLowerCase());
+  for (const fk of res.fks) {
+    const parent = findT(fk.parent);
+    const child = findT(fk.child);
+    if (!parent || !child) continue;
+    const pcols = fk.pcols ? fk.pcols.map((n) => parent.columns.find((c) => c.physical.toLowerCase() === n.toLowerCase())) : parent.columns.filter((c) => c.pk);
+    const ccols = fk.cols.map((n) => child.columns.find((c) => c.physical.toLowerCase() === n.toLowerCase()));
+    if (pcols.some((x) => !x) || ccols.some((x) => !x) || !pcols.length) continue;
+    pcols.forEach((pc) => { if (!pc.pk) pc.pk = true; });
+    const identifying = parent !== child && ccols.every((c) => c.pk);
+    const card = ccols.length === 1 && (ccols[0].uq || (ccols[0].pk && child.columns.filter((c) => c.pk).length === 1)) ? 'z-1' : 'z-n';
+    D.relations.push({ id: uid('r'), from: parent.id, to: child.id, card, identifying, cols: pcols.map((pc, i) => ({ parent: pc.id, child: ccols[i].id })) });
+  }
+  normalize();
+}
+
+function settingsDialog() {
+  const body = modal('Settings', `
+  <label class="chk"><input type="checkbox" id="stSnap"${D.settings.snap ? ' checked' : ''}> Snap tables to a 10 px grid while moving</label>
+  <label class="chk"><input type="checkbox" id="stGrid"${D.settings.grid ? ' checked' : ''}> Show the grid on the canvas</label>
+  <label class="field">Default database for export <select id="stDialect">${DIALECTS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
+  <hr>
+  <p class="muted">This diagram is stored only in this browser under the id <span class="mono">${esc(DIAGRAM_ID)}</span>.</p>
+  <div class="row-btns">
+    ${getSample(DIAGRAM_ID) ? '<button class="btn" id="stReset"><span class="material-icons">restart_alt</span>Reset to the example</button>' : ''}
+    <button class="btn primary" data-close>Done</button>
+  </div>`);
+  body.querySelector('#stDialect').value = D.settings.dialect || 'mysql';
+  body.addEventListener('change', () => {
+    D.settings.snap = body.querySelector('#stSnap').checked;
+    D.settings.grid = body.querySelector('#stGrid').checked;
+    D.settings.dialect = body.querySelector('#stDialect').value;
+    save(); updateToolButtons();
+  });
+  body.querySelector('#stReset')?.addEventListener('click', () => {
+    const before = snap();
+    D = ensureShape(getSample(DIAGRAM_ID));
+    commit(before, 'Reset to example');
+    closeModal(); fit();
+  });
+  body.querySelector('#stDelete')?.addEventListener('click', () => {
+    if (!confirm('Delete this diagram and its snapshots from this browser? This cannot be undone.')) return;
+    localStorage.removeItem(KEY); localStorage.removeItem(SNAP_KEY); localStorage.removeItem(LOG_KEY); localStorage.removeItem(CMT_KEY);
+    const list = JSON.parse(localStorage.getItem('erd:list') || '[]').filter((x) => x.id !== DIAGRAM_ID);
+    localStorage.setItem('erd:list', JSON.stringify(list));
+    location.href = '/library';
+  });
+}
+
+function searchDialog() {
+  const body = modal('Find a table', `<input id="findIn" placeholder="Name of a table or column" autocomplete="off"><ul class="plain tlist" id="findOut"></ul>`);
+  const input = body.querySelector('#findIn');
+  const out = body.querySelector('#findOut');
+  const run = () => {
+    const q = input.value.trim().toLowerCase();
+    const hits = D.tables.filter((t) => !q || [t.logical, t.physical, ...t.columns.flatMap((c) => [c.logical, c.physical])].some((s) => String(s).toLowerCase().includes(q)));
+    out.innerHTML = hits.map((t) => `<li><button class="link" data-goto="${esc(t.id)}">${esc(t.logical || t.physical)} <small class="mono">${esc(t.physical)}</small></button></li>`).join('') || '<li class="muted">Nothing found.</li>';
+  };
+  input.addEventListener('input', run);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') out.querySelector('[data-goto]')?.click(); });
+  out.addEventListener('click', (e) => { const b = e.target.closest('[data-goto]'); if (b) { closeModal(); gotoTable(b.dataset.goto); } });
+  run();
+  setTimeout(() => input.focus(), 0);
+}
+
+function renameTitle() {
+  const a = $('title');
+  const input = document.createElement('input');
+  input.className = 'title-input';
+  input.value = D.name;
+  a.replaceWith(input);
+  input.focus(); input.select();
+  const done = (ok) => {
+    if (ok && input.value.trim() && input.value !== D.name) mutate('Rename diagram', () => { D.name = input.value.trim(); });
+    input.replaceWith(a);
+    a.textContent = D.name;
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = D.name; input.blur(); } });
+  input.addEventListener('blur', () => done(true), { once: true });
+}
+
+function arrange() {
+  mutate('Arrange tables', () => {
+    // parents first (fewest incoming relations), in a grid of columns
+    const incoming = (t) => D.relations.filter((r) => r.to === t.id && r.from !== t.id).length;
+    const order = [...D.tables].sort((a, b) => incoming(a) - incoming(b));
+    const perRow = Math.max(2, Math.ceil(Math.sqrt(order.length)));
+    let y = 40;
+    for (let i = 0; i < order.length; i += perRow) {
+      const row = order.slice(i, i + perRow);
+      let x = 40, h = 0;
+      for (const t of row) {
+        const r = rects[t.id] || { w: 260, h: 140 };
+        t.x = x; t.y = y;
+        x += r.w + 90;
+        h = Math.max(h, r.h);
+      }
+      y += h + 90;
+    }
+  });
+  fit();
+}
+
+function cycleColor() {
+  if (sel.type !== 'table' || !sel.ids.length) { toast('Select one or more tables first.'); return; }
+  const keys = Object.keys(THEMES);
+  mutate('Change colour', () => {
+    for (const id of sel.ids) { const t = tableById(id); t.color = keys[(keys.indexOf(t.color) + 1) % keys.length]; }
+  });
+}
+
+function visibilityDialog() {
+  const body = modal('공개 범위와 공유', `
+  <div class="vis">
+    <div class="vis-row"><span class="material-icons">lock</span><div><b>이 페이지(편집기)를 누가 열 수 있는지</b><p class="muted">Claude의 <b>공유</b> 메뉴에서 정합니다: 나만 보기(비공개), 조직 안에서 보기, 링크가 있는 누구나(공개). 함께 수정하려면 상대에게 <b>편집(Contributor)</b> 이상 권한을 주세요. 보기 권한만 있으면 팀 다이어그램을 읽기 전용으로 봅니다.</p></div></div>
+    <div class="vis-row"><span class="material-icons">computer</span><div><b>지금 다이어그램: ${team.shared ? `팀 <i>${esc(team.teamName)}</i>에 공유됨` : '내 브라우저에만 저장됨 (비공개)'}</b><p class="muted">${team.shared ? '같은 팀 이름을 쓰는 사람은 모두 이 다이어그램을 열고 실시간으로 함께 편집합니다. 스냅샷, 변경 이력, 댓글도 팀원과 함께 씁니다.' : '다른 사람은 볼 수 없습니다. 팀에 공유하면 같은 팀 이름을 입력한 사람이 함께 편집할 수 있습니다.'}</p></div></div>
+    <div class="vis-row"><span class="material-icons">code</span><div><b>다른 곳에 넣기 (임베드)</b><p class="muted">내보내기의 <b>PNG 이미지</b>를 문서나 위키에 넣거나, 이 페이지 링크를 공유하세요.</p></div></div>
+  </div>
+  <div class="row-btns"><button class="btn" data-vis="png"><span class="material-icons">image</span>PNG로 내보내기</button><button class="btn primary" data-vis="team"><span class="material-icons">groups</span>${team.shared ? '팀 공유 설정' : '팀에 공유하기'}</button></div>`);
+  body.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-vis]');
+    if (!b) return;
+    closeModal();
+    if (b.dataset.vis === 'png') exportDialog('img'); else team.dialog();
+  });
+}
+
+async function share() {
+  const url = location.origin + location.pathname + location.search;
+  try { await navigator.clipboard.writeText(url); toast('Link copied. Note: the diagram itself lives in this browser; use Export → backup file to move it.', 4200); }
+  catch { toast(url, 5000); }
+}
+
+function newDiagramDialog() {
+  const body = modal('새 다이어그램', `<p class="muted">무엇을 그릴지 고르세요. 어떤 종류든 왼쪽 맨 위 버튼으로 도구 모음을 바꿔 한 캔버스에 섞어 그릴 수 있습니다.</p>
+  <div class="tpl-grid">${TEMPLATES.map((t) => `<button class="tpl" data-tpl="${t.key}"><span class="material-icons">${t.icon}</span><b>${t.label}</b><small>${t.desc}</small></button>`).join('')}</div>
+  <p class="muted">${team.shared ? '지금 열린 팀 다이어그램은 그대로 두고, 내 브라우저에서 새로 시작합니다.' : '지금 다이어그램은 Ctrl+Z로 되돌릴 수 있습니다.'}</p>`, { wide: true });
+  body.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tpl]');
+    if (!b) return;
+    const t = TEMPLATES.find((x) => x.key === b.dataset.tpl);
+    closeModal();
+    if (team.shared) team.leave();
+    const before = snap();
+    D = ensureShape(t.make()); D.id = DIAGRAM_ID;
+    normalize();
+    commit(before, 'New diagram');
+    sel = { type: null, ids: [] };
+    setPalette(D.kind, { remember: false });
+    renderAll(); fit();
+    toast(`${t.label}을(를) 시작했습니다. Ctrl+Z로 이전 다이어그램을 되돌릴 수 있습니다.`, 3500);
+  });
+}
+
+function runCmd(cmd) {
+  $('edMenu').classList.remove('open');
+  switch (cmd) {
+    case 'new': newDiagramDialog(); break;
+    case 'copy': {
+      const id = newDiagramId();
+      localStorage.setItem(`erd:d:${id}`, JSON.stringify({ ...JSON.parse(snap()), id, name: `Copy of ${D.name}`, viewport }));
+      location.href = `/d/?id=${id}`;
+      break;
+    }
+    case 'lock': visibilityDialog(); break;
+    case 'ai': aiDialog(); break;
+    case 'notifs': notifMenu(); break;
+    case 'settings': settingsDialog(); break;
+    case 'team': teamDialog(); break;
+    case 'palette': paletteMenu(); break;
+    case 'moreShapes': moreShapesMenu(document.querySelector('.more-btn')); break;
+    case 'search': searchDialog(); break;
+    case 'menu': $('edMenu').classList.toggle('open'); break;
+    case 'panel': document.body.classList.toggle('panel-open'); break;
+    case 'closepanel': document.body.classList.remove('panel-open'); break;
+    case 'fit': fit(); break;
+    case 'arrange': arrange(); break;
+    case 'color': cycleColor(); break;
+    case 'minimap': showMinimap = !showMinimap; updateToolButtons(); renderMinimap(); break;
+    case 'zoomin': zoomCenter(1.2); break;
+    case 'zoomout': zoomCenter(1 / 1.2); break;
+    case 'zoom100': zoomCenter(1 / viewport.zoom); break;
+    case 'fullscreen': if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); break;
+    case 'domain': domainDialog(); break;
+    case 'import': importDialog(); break;
+    case 'export': exportDialog(); break;
+    case 'share': share(); break;
+    default: break;
+  }
+}
+
+// ------------------------------------------------------------------ wiring
+function renderAll() {
+  if (D.kind !== palette && PALETTES[D.kind] && $('leftbar')) { palette = D.kind; renderLeft(); }
+  renderCanvas(); renderPanel(); applyTransform(); updateUndoButtons();
+}
+
+function wire() {
+  const canvas = $('canvas');
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerup', onPointerUp);
+  canvas.addEventListener('pointercancel', onPointerUp);
+  canvas.addEventListener('dblclick', onDblClick);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+  canvas.addEventListener('pointerleave', () => team.cursor?.(null));
+
+  document.addEventListener('click', (e) => {
+    const pb = e.target.closest('[data-pal]');
+    if (pb) { setPalette(pb.dataset.pal); return; }
+    if (!e.target.closest('#palMenu, .pal-btn, .more-btn')) $('palMenu').classList.remove('open');
+    const b = e.target.closest('[data-tool],[data-cmd],[data-view],[data-ident],[data-panel]');
+    if (!b || b.closest('#panelBody') || b.closest('.modal')) return;
+    if (b.dataset.tool) setTool(tool === b.dataset.tool && b.dataset.tool !== 'select' ? 'select' : b.dataset.tool);
+    else if (b.dataset.cmd) runCmd(b.dataset.cmd);
+    else if (b.dataset.view) mutate('Change view', () => { D.view = b.dataset.view; }, { panel: false });
+    else if (b.dataset.ident) {
+      identMode = b.dataset.ident === '1';
+      if (sel.type === 'rel') {
+        const r = D.relations.find((x) => x.id === sel.ids[0]);
+        if (r && r.from !== r.to && r.identifying !== identMode) {
+          mutate('Change relation type', () => {
+            if (!identMode) { const child = tableById(r.to); for (const p of r.cols) { const c = child.columns.find((x) => x.id === p.child); if (c) c.pk = false; } }
+            r.identifying = identMode;
+          });
+        }
+      }
+      if (tool.startsWith('rel:')) setTool(tool); else updateToolButtons();
+      toast(identMode ? 'New relations will be identifying (solid line).' : 'New relations will be non-identifying (dashed line).');
+    } else if (b.dataset.panel) {
+      panelView = panelView === b.dataset.panel ? 'auto' : b.dataset.panel;
+      if (panelView === 'comments') cmtFilter = null;
+      document.body.classList.add('panel-open');
+      renderPanel();
+    }
+  });
+  $('cbadges').addEventListener('pointerdown', (e) => {
+    const b = e.target.closest('.cbadge');
+    if (!b) return;
+    e.stopPropagation();
+    cmtFilter = b.dataset.ck;
+    panelView = 'comments';
+    document.body.classList.add('panel-open');
+    renderPanel();
+  });
+  $('btnUndo').addEventListener('click', undo);
+  $('btnRedo').addEventListener('click', redo);
+  $('btnRename').addEventListener('click', renameTitle);
+  $('title').addEventListener('click', (e) => { e.preventDefault(); renameTitle(); });
+  $('btnGrid').addEventListener('click', () => { D.settings.grid = !D.settings.grid; save(); updateToolButtons(); });
+  wirePanel();
+
+  document.addEventListener('keydown', (e) => {
+    const typing = e.target.closest('input, textarea, select, [contenteditable]');
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+    if (mod && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); redo(); return; }
+    if (e.key === 'Escape') {
+      if ($('modalRoot').innerHTML) { closeModal(); return; }
+      if (typing) { e.target.blur(); return; }
+      setTool('select'); if (sel.type) select(null, []);
+      return;
+    }
+    if (typing) return;
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelection(); return; }
+    if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); if (D.tables.length && (palette === 'erd' || !D.shapes.length)) select('table', D.tables.map((t) => t.id)); else select('shape', D.shapes.map((x) => x.id)); return; }
+    if (mod && e.key.toLowerCase() === 'c') { if (copySelection()) e.preventDefault(); return; }
+    if (mod && e.key.toLowerCase() === 'x') { if (copySelection(true)) e.preventDefault(); return; }
+    if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSelection(); return; }
+    if (mod) return;
+    if (e.key === ' ') { spaceDown = true; $('canvas').classList.add('space'); e.preventDefault(); return; }
+    const k = e.key.toLowerCase();
+    if (k === 'v') setTool('select');
+    else if (k === 'r') setTool('range');
+    else if (k === 'h') setTool('hand');
+    else if (k === 't') setTool('table');
+    else if (k === 'm') setTool('memo');
+    else if (k === '+' || k === '=') zoomCenter(1.2);
+    else if (k === '-') zoomCenter(1 / 1.2);
+  });
+  // Ctrl+V: the paste event carries the system clipboard (our copy, or CREATE TABLE SQL from elsewhere)
+  document.addEventListener('paste', (e) => {
+    if (e.target.closest?.('input, textarea, select, [contenteditable]') || $('modalRoot').innerHTML) return;
+    const text = e.clipboardData?.getData('text/plain') || '';
+    if (pasteText(text) || pasteClip(CLIP)) e.preventDefault();
+  });
+  document.addEventListener('keyup', (e) => { if (e.key === ' ') { spaceDown = false; $('canvas').classList.remove('space'); } });
+  window.addEventListener('resize', () => renderMinimap());
+  window.addEventListener('beforeunload', () => { clearTimeout(saveTimer); saveNow(); });
+}
+
+// ------------------------------------------------------------------ boot
+buildShell();
+load();
+team.start().then(() => {});
+(window.claude?.use ? window.claude.use('downloads') : Promise.resolve(null)).then((d) => { DL = d; }).catch(() => {});
+normalize();
+palette = PALETTES[D.kind] ? D.kind : 'erd';
+renderLeft();
+wire();
+renderAll();
+resetStores();
+document.fonts?.ready.then(() => { renderCanvas(); });
+wireCommon();
+setHint('');
+void REL_COLORS;
+if (params.get('panel') === 'import') importDialog();
+else if (params.get('panel') === 'export') exportDialog();

@@ -298,6 +298,13 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 .erd-shape.k-frame .fr-tab, .erd-shape.k-group .fr-tab, .erd-shape .fr-edge, .erd-shape.k-frame .sh-resize, .erd-shape.k-group .sh-resize { pointer-events: auto; }
 .fr-tab { position: absolute; left: 0; top: 0; height: 18px; padding: 3px 12px 0 8px; font-size: 12.5px; font-weight: 700; color: #f1f1f1; white-space: nowrap; }
 .fr-tab.grp { top: 6px; left: 8px; font-weight: 700; color: #cfd6e2; }
+.erd-shape.k-frame .fr-op, .erd-shape.k-frame .fr-guard { pointer-events: auto; }
+.fr-op { position: absolute; left: 0; right: 0; height: 10px; cursor: ns-resize; }
+.fr-op:hover { background: #8b7cf633; }
+.fr-guard { position: absolute; left: 8px; max-width: calc(100% - 16px); font-size: 12px; font-weight: 700; color: #dfe5ee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: text; }
+.fr-guard.first { top: 30px; }
+.fr-op-row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+.fr-op-row input { flex: 1; }
 .fr-edge { position: absolute; }
 .fr-edge.t { left: 0; right: 0; top: -4px; height: 8px; }
 .fr-edge.b { left: 0; right: 0; bottom: -4px; height: 8px; }

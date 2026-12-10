@@ -162,7 +162,9 @@ function outline(s, w, h) {
     case 'group': return `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" rx="8" fill="${s.fill === 'none' ? 'rgba(255,255,255,0.03)' : fill}" stroke="${s.stroke === 'default' || !s.stroke ? '#8a93a3' : stroke}" stroke-width="1.6" stroke-dasharray="6 4"/>`;
     case 'frame': {
       const tw = Math.min(w - 2, Math.max(60, String(s.text || '').length * 8 + 26));
-      return `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" fill="${s.fill === 'none' ? 'rgba(255,255,255,0.02)' : fill}" stroke="${s.stroke === 'default' || !s.stroke ? '#a6adbb' : stroke}" stroke-width="1.6"/><path d="M1,1 H${tw} V16 L${tw - 9},25 H1 Z" fill="#3a3f4a" stroke="${s.stroke === 'default' || !s.stroke ? '#a6adbb' : stroke}" stroke-width="1.4"/>`;
+      const fs = s.stroke === 'default' || !s.stroke ? '#a6adbb' : stroke;
+      const seps = frameOps({ ...s, h }).map((o) => `<path class="fr-sep" d="M1,${o.y} H${w - 1}" fill="none" stroke="${fs}" stroke-width="1.4" stroke-dasharray="7 5"/>`).join('');
+      return `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" fill="${s.fill === 'none' ? 'rgba(255,255,255,0.02)' : fill}" stroke="${fs}" stroke-width="1.6"/><path d="M1,1 H${tw} V16 L${tw - 9},25 H1 Z" fill="#3a3f4a" stroke="${fs}" stroke-width="1.4"/>${seps}`;
     }
     case 'circle': { const r = Math.min(w, h) / 2 - 1; return `<circle cx="${w / 2}" cy="${h / 2}" r="${r}" ${a}/>`; }
     case 'diamond': return `<polygon points="${w / 2},1 ${w - 1},${h / 2} ${w / 2},${h - 1} 1,${h / 2}" ${a}/>`;
@@ -219,6 +221,13 @@ function outline(s, w, h) {
 }
 
 export const SL_TOP = 30, SL_HEAD = 36;
+// combined-fragment operands (alt / par …): dashed separators at y (px from the frame's top), each
+// with its guard; the first operand's guard is s.guard. Kept in the order stored (sorted by y on edit).
+export const FR_OP_MIN = 30;
+export const frameOps = (s) => (Array.isArray(s.ops) ? s.ops : []).map((o) => ({
+  y: Math.max(FR_OP_MIN, Math.min((s.h || 0) - 12, Math.round(Number(o && o.y) || 0))),
+  text: String((o && o.text) ?? ''),
+}));
 export const laneList = (s) => (Array.isArray(s.lanes) && s.lanes.length ? s.lanes : ['']);
 function poly(n, w, h, start) {
   const pts = [];
@@ -265,7 +274,7 @@ export function shapeHtml(s, { selected = false } = {}) {
   let inner = '';
   if (s.kind === 'actor') inner = `<svg class="sh-svg" width="${w}" height="${h}">${stick(w / 2, 2, '#e9e9e9')}</svg><div class="sh-text bottom" data-sf="text">${esc(s.text)}</div>`;
   else if (s.kind === 'icon') inner = `<div class="sh-icon"><span class="material-icons" style="font-size:${Math.max(24, Math.min(w, h) * 0.55)}px;color:${s.stroke && s.stroke !== 'default' ? STROKES[s.stroke] : '#9fc3ff'}">${esc(s.icon || 'dns')}</span></div><div class="sh-text bottom" data-sf="text">${esc(s.text)}</div>`;
-  else if (s.kind === 'frame') inner = `<svg class="sh-svg" width="${w}" height="${h}">${outline(s, w, h)}</svg><div class="fr-tab" data-sf="text">${esc(s.text)}</div><div class="fr-edge t"></div><div class="fr-edge r"></div><div class="fr-edge b"></div><div class="fr-edge l"></div>`;
+  else if (s.kind === 'frame') inner = `<svg class="sh-svg" width="${w}" height="${h}">${outline(s, w, h)}</svg><div class="fr-tab" data-sf="text">${esc(s.text)}</div>${s.guard ? `<div class="fr-guard first" data-sf="guard">${esc(s.guard)}</div>` : ''}${frameOps({ ...s, h }).map((o, i) => `<div class="fr-op" data-frop="${esc(s.id)}:${i}" style="top:${o.y - 5}px" title="끌어서 구분선 옮기기"></div><div class="fr-guard" data-sf="op:${i}" style="top:${o.y + 3}px">${esc(o.text) || '&nbsp;'}</div>`).join('')}<div class="fr-edge t"></div><div class="fr-edge r"></div><div class="fr-edge b"></div><div class="fr-edge l"></div>`;
   else if (s.kind === 'swimlane') {
     const lanes = laneList(s), lh = (h - SL_TOP) / lanes.length;
     inner = `<svg class="sh-svg" width="${w}" height="${h}">${outline(s, w, h)}</svg><div class="sl-title" data-sf="text" style="height:${SL_TOP}px">${esc(s.text)}</div>${lanes.map((l, i) => `<div class="sl-lane" data-sf="lane:${i}" style="top:${SL_TOP + i * lh}px;height:${lh}px;width:${SL_HEAD}px"><span>${esc(l)}</span></div>`).join('')}<div class="fr-edge t"></div><div class="fr-edge r"></div><div class="fr-edge b"></div><div class="fr-edge l"></div>`;

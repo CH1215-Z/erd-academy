@@ -29,12 +29,12 @@ function flow() {
 function seq() {
   const d = base('로그인 시퀀스', 'seq');
   d.shapes = [
-    S('p1', 'actorline', 40, 20, 90, 460, '사용자', { fill: 'none' }),
-    S('p2', 'lifeline', 200, 20, 130, 460, '웹 화면'),
-    S('p3', 'lifeline', 400, 20, 130, 460, '인증 서버', { fill: 'blue' }),
-    S('p4', 'lifeline', 600, 20, 130, 460, 'DB', { fill: 'purple' }),
-    S('a1', 'activation', 458, 168, 14, 150, ''),
-    S('fr', 'frame', 180, 330, 570, 110, 'alt  [비밀번호 틀림]', { fill: 'none' }),
+    S('p1', 'actorline', 40, 20, 90, 520, '사용자', { fill: 'none' }),
+    S('p2', 'lifeline', 200, 20, 130, 520, '웹 화면'),
+    S('p3', 'lifeline', 400, 20, 130, 520, '인증 서버', { fill: 'blue' }),
+    S('p4', 'lifeline', 600, 20, 130, 520, 'DB', { fill: 'purple' }),
+    S('a1', 'activation', 458, 168, 14, 215, ''),
+    S('fr', 'frame', 180, 310, 570, 180, 'alt', { fill: 'none', guard: '[비밀번호 맞음]', ops: [{ y: 90, text: '[else]' }] }),
   ];
   d.msgs = [
     M('m1', 'p1', 'p2', 110, '아이디/비밀번호 입력'),
@@ -42,8 +42,8 @@ function seq() {
     M('m3', 'p3', 'p4', 190, '사용자 조회'),
     M('m4', 'p4', 'p3', 230, '사용자 정보', 'reply'),
     M('m5', 'p3', 'p3', 255, '비밀번호 확인', 'self'),
-    M('m6', 'p3', 'p2', 300, '토큰 발급', 'reply'),
-    M('m7', 'p2', 'p1', 380, '오류 표시', 'reply'),
+    M('m6', 'p3', 'p2', 350, '토큰 발급', 'reply'),
+    M('m7', 'p2', 'p1', 430, '오류 표시', 'reply'),
   ];
   return d;
 }

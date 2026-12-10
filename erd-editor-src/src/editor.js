@@ -12,7 +12,7 @@ import { createGallery } from './gallery.js';
 import {
   KINDS, PALETTES, LINK_PRESETS, MARKERS, MSG_KINDS, FILLS, STROKES, LINK_COLORS, ICONS, isLifeline, isClassLike,
   newShape, shapeHtml, linkSvg, msgSvg, kindIcon, linkIcon, msgIcon, linkLabelPoint, msgLabelPoint, LL_HEAD,
-  isContainer, canRotate, MORE_KINDS, laneList,
+  isContainer, canRotate, MORE_KINDS, laneList, frameOps, FR_OP_MIN,
 } from './shapes.js';
 import { TEMPLATES } from './templates.js';
 import { itemsOf, setItem, patch, orderLike, parseKey, ARRAYS, merge3 } from './model.js';
@@ -65,7 +65,7 @@ const team = createTeam({
   items: () => itemsOf(D),
   shareChanged: () => resetStores(),
   copyFromTeam: (items) => copyFromTeam(items),
-  busy: () => !!(drag && ['move', 'resize', 'sresize', 'srot', 'msgmove'].includes(drag.kind)),
+  busy: () => !!(drag && ['move', 'resize', 'sresize', 'srot', 'msgmove', 'frop'].includes(drag.kind)),
   applyItems: (list) => applyRemoteItems(list),
   loadedTeam: (order) => {
     // put items in the order they were created on the team copy, then fit the view
@@ -1232,6 +1232,18 @@ function onPointerDown(e) {
   const port = e.target.closest('.sh-port');
   const sres = e.target.closest('[data-sresize]');
   const srot = e.target.closest('[data-srot]');
+  const frop = e.target.closest('[data-frop]');
+  if (frop && tool === 'select') {
+    const [fid, fi] = frop.dataset.frop.split(':');
+    const o = shapeById(fid);
+    if (o && Array.isArray(o.ops) && o.ops[+fi]) {
+      select('shape', [o.id]);
+      o.ops = frameOps(o);
+      drag = { kind: 'frop', o, i: +fi, sy: w.y, y0: o.ops[+fi].y, before: snap(), moved: false };
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+  }
   if (srot && tool === 'select') {
     const o = shapeById(srot.dataset.srot);
     if (o) {
@@ -1374,6 +1386,12 @@ function onPointerMove(e) {
     renderTableTools();
     renderMinimap();
     team.live?.(drag.items.map((it) => [it.o.id, it.o.x, it.o.y]));
+  } else if (drag.kind === 'frop') {
+    const o = drag.o, op = o.ops[drag.i];
+    if (op) {
+      const y = Math.max(FR_OP_MIN, Math.min(o.h - 12, snapV(drag.y0 + w.y - drag.sy)));
+      if (y !== op.y) { op.y = y; drag.moved = true; renderCanvas(); }
+    }
   } else if (drag.kind === 'sresize') {
     const o = drag.o;
     const minW = o.kind === 'activation' ? 8 : 30, minH = isLifeline(o) ? 120 : o.kind === 'activation' ? 20 : 24;
@@ -1431,6 +1449,7 @@ function onPointerUp(e) {
   if (d.kind === 'grip') gripUp(e, d);
   if (d.kind === 'resize') { commit(d.before, 'Resize memo'); renderCanvas(); }
   if (d.kind === 'sresize') { if (d.moved) commit(d.before, 'Resize shape'); renderCanvas(); }
+  if (d.kind === 'frop') { if (d.moved) { d.o.ops.sort((a, b) => a.y - b.y); commit(d.before, 'Move separator'); } renderCanvas(); renderPanel(); }
   if (d.kind === 'srot') { setHint(''); if (d.moved) commit(d.before, 'Rotate shape'); renderCanvas(); }
   if (d.kind === 'msgmove' && d.moved) { commit(d.before, 'Move message'); drawRels(); }
   if (d.kind === 'link') {
@@ -1606,7 +1625,9 @@ function inlineShape(id, f) {
   const part = (f !== 'text' && el.querySelector(`[data-sf="${f}"]`)) || el.querySelector('[data-sf="text"]') || el;
   const field = part.dataset.sf || 'text';
   const lane = field.startsWith('lane:') ? +field.slice(5) : -1;
-  const cur = String(lane >= 0 ? laneList(sh)[lane] ?? '' : sh[field] ?? '');
+  const op = field.startsWith('op:') ? +field.slice(3) : -1;
+  const oneLine = field === 'text' || field === 'guard' || lane >= 0 || op >= 0;
+  const cur = String(lane >= 0 ? laneList(sh)[lane] ?? '' : op >= 0 ? frameOps(sh)[op]?.text ?? '' : sh[field] ?? '');
   const ta = document.createElement('textarea');
   ta.className = 'inline-edit shape-edit';
   ta.value = cur;
@@ -1621,13 +1642,15 @@ function inlineShape(id, f) {
   inline = { el: ta, commit: () => { if (ta.value !== cur) mutate('Edit text', () => {
     const x = shapeById(id); if (!x) return;
     if (lane >= 0) { x.lanes = [...laneList(x)]; x.lanes[lane] = ta.value.replace(/\n+/g, ' ').trim(); return; }
+    if (op >= 0) { x.ops = frameOps(x); if (x.ops[op]) x.ops[op].text = ta.value.replace(/\n+/g, ' ').trim(); return; }
+    if (field === 'guard') { x.guard = ta.value.replace(/\n+/g, ' ').trim(); return; }
     x[field] = field === 'text' && isClassLike(x) ? ta.value.replace(/\n+/g, ' ').trim() : ta.value;
   }); } };
   ta.addEventListener('keydown', (e) => {
     e.stopPropagation();
     if (e.key === 'Escape') { e.preventDefault(); closeInline(false); }
     // Enter finishes a one-line label; Shift+Enter (or a class's attribute list) adds a line
-    else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || (!e.shiftKey && (field === 'text' || lane >= 0)))) { e.preventDefault(); closeInline(true); }
+    else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || (!e.shiftKey && oneLine))) { e.preventDefault(); closeInline(true); }
   });
   ta.addEventListener('blur', () => { if (inline && inline.el === ta) closeInline(true); });
 }
@@ -1783,6 +1806,11 @@ function panelShape(x) {
   <label>메서드 (한 줄에 하나)<textarea data-k="s.methods" rows="4" class="mono">${esc(x.methods || '')}</textarea></label>` : ''}
   ${x.kind === 'swimlane' ? `<label>레인 (한 줄에 하나, 위에서부터)<textarea data-k="s.lanes" rows="4">${esc(laneList(x).join('\n'))}</textarea></label>
   <div class="row-btns"><button class="btn" data-act="laneadd"><span class="material-icons">add</span>레인 추가</button></div>` : ''}
+  ${x.kind === 'frame' ? `<label>첫 구획 조건<input data-k="s.guard" value="${esc(x.guard || '')}" placeholder="예: [비밀번호 맞음]"></label>
+  <div class="lbl">구분선 (alt · par 구획)</div>
+  ${frameOps(x).map((o, i) => `<div class="fr-op-row"><span class="muted">${i + 2}</span><input data-k="s.op" data-op="${i}" value="${esc(o.text)}" placeholder="[else]" aria-label="${i + 2}번째 구획 조건"><button class="mini" data-act="fropdel" data-i="${i}" title="구분선 지우기"><span class="material-icons">close</span></button></div>`).join('')}
+  <div class="row-btns"><button class="btn" data-act="fropadd"><span class="material-icons">horizontal_rule</span>구분선 추가</button></div>
+  <p class="muted">구분선은 캔버스에서 위아래로 끌어 옮기고, 조건 글자는 더블클릭해서 고칠 수 있습니다.</p>` : ''}
   ${canRotate(x) ? `<div class="row2 rot-row"><label>회전 (°)<input type="number" data-k="s.rot" value="${x.rot || 0}" step="15"></label><span class="rot-btns"><button class="btn icon" data-act="srot" data-deg="-90" title="왼쪽으로 90°"><span class="material-icons">rotate_left</span></button><button class="btn icon" data-act="srot" data-deg="90" title="오른쪽으로 90°"><span class="material-icons">rotate_right</span></button><button class="btn icon" data-act="srot" data-deg="0" title="회전 없애기"><span class="material-icons">restart_alt</span></button></span></div>` : ''}
   ${x.kind === 'icon' ? `<div class="lbl">아이콘</div><div class="icon-grid">${ICONS.map((i) => `<button class="${i === x.icon ? 'on' : ''}" data-act="sicon" data-icon="${i}" title="${i}"><span class="material-icons">${i}</span></button>`).join('')}</div>` : ''}
   ${kinds.length > 1 ? `<label>모양<select data-k="s.kind">${kinds.map(([k, v]) => `<option value="${k}"${k === x.kind ? ' selected' : ''}>${v.label}</option>`).join('')}</select></label>` : ''}
@@ -2259,6 +2287,7 @@ function applyField(el) {
     const f = k.slice(2);
     if (f === 'w' || f === 'h') { const n = Math.round(+val); if (n >= 8) x[f] = n; }
     else if (f === 'rot') { const n = ((Math.round(+val) % 360) + 360) % 360; if (n) x.rot = n; else delete x.rot; }
+    else if (f === 'op') { const i = +el.dataset.op; x.ops = frameOps(x); if (x.ops[i]) x.ops[i].text = String(val); }
     else if (f === 'lanes') { const ls = String(val).split('\n').map((y) => y.trim()).filter(Boolean); x.lanes = ls.length ? ls : ['레인']; }
     else if (f === 'text' && isClassLike(x)) x.text = String(val).replace(/\n+/g, ' ');
     else x[f] = val;
@@ -2342,6 +2371,15 @@ function wirePanel() {
       case 'dupsel': duplicateSelection(); break;
       case 'sicon': mutate('Change icon', () => { const x = shapeById(sel.ids[0]); if (x) x.icon = b.dataset.icon; }); break;
       case 'srot': mutate('Rotate shape', () => { const x = shapeById(sel.ids[0]); if (!x) return; const d = +b.dataset.deg; const n = d ? (((x.rot || 0) + d) % 360 + 360) % 360 : 0; if (n) x.rot = n; else delete x.rot; }); renderPanel(); break;
+      case 'fropadd': mutate('Add separator', () => {
+        const x = shapeById(sel.ids[0]); if (!x) return;
+        const ops = frameOps(x);
+        const top = ops.length ? ops[ops.length - 1].y : FR_OP_MIN;
+        let y = snapV(top + (x.h - top) / 2);
+        if (x.h - top < 70) { x.h = snapV(top + 120); y = snapV(top + 60); }
+        x.ops = [...ops, { y, text: '[else]' }];
+      }); renderPanel(); break;
+      case 'fropdel': mutate('Delete separator', () => { const x = shapeById(sel.ids[0]); if (!x) return; x.ops = frameOps(x).filter((_, i) => i !== +b.dataset.i); if (!x.ops.length) delete x.ops; }); renderPanel(); break;
       case 'laneadd': mutate('Add lane', () => { const x = shapeById(sel.ids[0]); if (!x) return; const ls = laneList(x); x.lanes = [...ls, `레인 ${ls.length + 1}`]; x.h += Math.round((x.h - 30) / ls.length); }); renderPanel(); break;
       case 'sfront': case 'sback': mutate('Reorder', () => {
         const x = shapeById(sel.ids[0]); if (!x) return;

@@ -315,6 +315,22 @@ export function getSample(id) {
   return d;
 }
 
+// reusable types every new ERD starts with (they can be edited or deleted in the domain dialog)
+export const DEFAULT_DOMAINS = [
+  { id: 'dd_id', name: 'ID', type: 'BIGINT', def: '', comment: '식별자 (기본키)' },
+  { id: 'dd_yn', name: 'YN', type: 'CHAR(1)', def: "'N'", comment: '여부 (Y/N)' },
+  { id: 'dd_code', name: 'CODE', type: 'VARCHAR(20)', def: '', comment: '코드 값' },
+  { id: 'dd_name', name: 'NAME', type: 'VARCHAR(50)', def: '', comment: '이름' },
+  { id: 'dd_title', name: 'TITLE', type: 'VARCHAR(100)', def: '', comment: '제목·짧은 설명' },
+  { id: 'dd_email', name: 'EMAIL', type: 'VARCHAR(255)', def: '', comment: '이메일 주소' },
+  { id: 'dd_text', name: 'CONTENT', type: 'TEXT', def: '', comment: '긴 글' },
+  { id: 'dd_money', name: 'MONEY', type: 'DECIMAL(10,2)', def: '0', comment: '금액' },
+  { id: 'dd_count', name: 'COUNT', type: 'INT', def: '0', comment: '개수·수량' },
+  { id: 'dd_date', name: 'DATE', type: 'DATE', def: '', comment: '날짜' },
+  { id: 'dd_created', name: 'CREATED_AT', type: 'DATETIME', def: 'CURRENT_TIMESTAMP', comment: '등록 일시' },
+];
+export const defaultDomains = () => DEFAULT_DOMAINS.map((d) => ({ ...d }));
+
 export function blankDiagram(id) {
-  return { id, name: '제목 없음', description: '', view: 'both', tables: [], relations: [], memos: [], domains: [] };
+  return { id, name: '제목 없음', description: '', view: 'both', tables: [], relations: [], memos: [], domains: defaultDomains() };
 }

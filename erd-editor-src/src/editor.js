@@ -1,7 +1,7 @@
 import './site.css';
 import './editor.css';
 import { LOGO_SVG, BOOKS_SVG, BRAND, toast, mountNotice, wireCommon, newDiagramId } from './site.js';
-import { getSample, blankDiagram } from './samples.js';
+import { getSample, blankDiagram, defaultDomains } from './samples.js';
 import {
   THEMES, MEMO_COLORS, CARDS, CARD_ORDER, REL_COLORS, esc, cardIcon, tableHtml, memoHtml, measure, drawRelations, fkColumnIds, colType, showOf, SHOW_DEFAULT,
 } from './render.js';
@@ -66,7 +66,7 @@ const team = createTeam({
   items: () => itemsOf(D),
   shareChanged: () => resetStores(),
   copyFromTeam: (items) => copyFromTeam(items),
-  busy: () => !!(drag && ['move', 'resize', 'sresize', 'srot', 'msgmove', 'frop'].includes(drag.kind)),
+  busy: () => !!(drag && ['move', 'resize', 'sresize', 'srot', 'msgmove', 'frop', 'tlink'].includes(drag.kind)),
   applyItems: (list) => applyRemoteItems(list),
   loadedTeam: (order) => {
     // put items in the order they were created on the team copy, then fit the view
@@ -879,9 +879,12 @@ function addTable(x, y) {
     });
     sel = { type: 'table', ids: [id] };
   });
-  openPanelMobile();
   setTool('select');
-  focusPanelField('[data-k="t.logical"]');
+  // type the name on the table itself; Tab moves on to the physical name and the columns
+  requestAnimationFrame(() => {
+    const cell = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(id)}"] [data-f^="t."]`);
+    if (cell) inlineEdit(id, cell); else { openPanelMobile(); focusPanelField('[data-k="t.logical"]'); }
+  });
 }
 
 function addMemo(x, y) {
@@ -976,7 +979,8 @@ function renderTableTools() {
   let html = `<div class="tt-bar tt-l" style="left:${r.x}px;top:${r.y - 26}px">
 <button class="tt-b tt-pk" data-tt="addpk" title="기본키 컬럼 추가">${TT_ICON('add')}</button><button class="tt-b tt-col" data-tt="addcol" title="컬럼 추가">${TT_ICON('add')}</button></div>
 <div class="tt-bar tt-r" style="left:${r.x + r.w}px;top:${r.y - 26}px">
-<button class="tt-b" data-tt="dup" title="테이블 복제">${TT_ICON('content_copy')}</button><button class="tt-b" data-tt="color" title="색상">${TT_ICON('palette')}</button><button class="tt-b" data-tt="info" title="속성">${TT_ICON('info')}</button><button class="tt-b" data-tt="del" title="테이블 삭제">${TT_ICON('delete')}</button></div>`;
+<button class="tt-b" data-tt="dup" title="테이블 복제">${TT_ICON('content_copy')}</button><button class="tt-b" data-tt="color" title="색상">${TT_ICON('palette')}</button><button class="tt-b" data-tt="info" title="속성">${TT_ICON('info')}</button><button class="tt-b" data-tt="del" title="테이블 삭제">${TT_ICON('delete')}</button></div>
+<div class="tlink" data-tlink="${esc(t.id)}" style="left:${r.x + r.w - 9}px;top:${r.y + Math.min(r.h / 2, 60) - 9}px" title="끌어서 다른 테이블에 놓으면 관계 만들기 (이 테이블이 부모)">${TT_ICON('link')}</div>`;
   if (selCol && r.rows[selCol.c] != null) {
     const y = r.y + r.rows[selCol.c];
     const i = t.columns.findIndex((c) => c.id === selCol.c);
@@ -984,7 +988,7 @@ function renderTableTools() {
     trEl?.classList.add('rowsel');
     if (trEl && selCol.f) trEl.querySelector(`[data-f="${selCol.f}"]`)?.classList.add('cellsel');
     html += `<div class="row-grip" data-grip="${esc(selCol.c)}" style="left:${r.x - 22}px;top:${y - 10}px" title="끌어서 순서 바꾸기 · 다른 테이블로 끌면 관계 만들기">${TT_ICON('drag_indicator')}</div>
-<div class="tt-bar tt-row" style="left:${r.x + r.w + 6}px;top:${y - 10}px">
+<div class="tt-bar tt-row" style="left:${r.x + r.w + 14}px;top:${y - 10}px">
 <button class="tt-b" data-rt="info" title="컬럼 속성">${TT_ICON('info')}</button><button class="tt-b" data-rt="del" title="컬럼 삭제">${TT_ICON('delete')}</button>${i > 0 ? `<button class="tt-b" data-rt="up" title="위로">${TT_ICON('arrow_upward')}</button>` : ''}${i < t.columns.length - 1 ? `<button class="tt-b" data-rt="down" title="아래로">${TT_ICON('arrow_downward')}</button>` : ''}</div>`;
   }
   box.innerHTML = html;
@@ -1183,6 +1187,63 @@ function gripUp(e, d) {
   toast(`${d.t.logical || d.t.physical} → ${tableById(target)?.logical || ''}: ${ident ? '식별' : '비식별'} 관계를 만들었어요.`);
 }
 
+// dragging a selected table's link handle onto another table, then picking the relation kind
+function tlinkMove(e, w) {
+  const d = drag;
+  const src = rects[d.t.id];
+  const tEl = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.erd-table');
+  const target = tEl ? tEl.dataset.id : null;
+  if (target !== d.target) {
+    $('nodes').querySelectorAll('.erd-table.rel-tgt').forEach((x) => x.classList.remove('rel-tgt'));
+    if (target) tEl.classList.add('rel-tgt');
+    d.target = target;
+  }
+  $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(d.t.id)}"]`)?.classList.add('rel-src');
+  tempLink = { x1: src.x + src.w, y1: src.y + Math.min(src.h / 2, 60), x2: w.x, y2: w.y };
+  drawRels();
+}
+function tlinkUp(e, d) {
+  tempLink = null;
+  $('nodes').querySelectorAll('.rel-src,.rel-tgt').forEach((x) => x.classList.remove('rel-src', 'rel-tgt'));
+  drawRels();
+  const target = d.target;
+  if (!target) return;
+  if (!d.t.columns.some((c) => c.pk)) { toast('부모 테이블에 기본키(PK)가 먼저 있어야 해요.'); return; }
+  relPop({ x: e.clientX, y: e.clientY, parent: d.t.id, child: target });
+}
+function relPop(o) {
+  document.querySelector('.rel-pop')?.remove();
+  if (!o) return;
+  const self = o.parent === o.child;
+  const pop = document.createElement('div');
+  pop.className = 'rel-pop';
+  pop.setAttribute('role', 'menu');
+  const p = tableById(o.parent), c = tableById(o.child);
+  pop.innerHTML = `<div class="rp-h">${esc(p.logical || p.physical)} → ${esc(c.logical || c.physical)}</div>
+<button role="menuitem" data-ident="1"${self ? ' disabled title="자기 자신과는 식별 관계를 만들 수 없어요"' : ''}><b>식별 관계</b><small>외래키가 자식의 기본키가 됨 · 실선</small></button>
+<button role="menuitem" data-ident="0"><b>비식별 관계</b><small>외래키가 일반 컬럼으로 들어감 · 점선</small></button>`;
+  Object.assign(pop.style, { left: Math.min(o.x + 6, innerWidth - 250) + 'px', top: Math.min(o.y + 6, innerHeight - 150) + 'px' });
+  document.body.appendChild(pop);
+  const close = () => { pop.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
+  document.addEventListener('keydown', onKey, true);
+  pop.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+  pop.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-ident]');
+    if (!b || b.disabled) return;
+    close();
+    const ident = b.dataset.ident === '1' && !self;
+    const id = uid('r');
+    mutate(ident ? 'Add identifying relation' : 'Add relation', () => {
+      D.relations.push({ id, from: o.parent, to: o.child, card: 'z-n', identifying: ident, cols: [] });
+      sel = { type: 'rel', ids: [id] };
+    });
+    toast(`${p.logical || p.physical} → ${c.logical || c.physical}: ${ident ? '식별' : '비식별'} 관계를 만들었어요.`);
+  });
+  pop.querySelector('button:not([disabled])')?.focus();
+  setTimeout(() => document.addEventListener('pointerdown', close, { once: true }));
+}
+
 let lastDownTarget = null;
 function onPointerDown(e) {
   if (inline) closeInline(true);
@@ -1199,6 +1260,8 @@ function onPointerDown(e) {
   if (ttb) { e.preventDefault(); if (ttb.dataset.tt) tableTool(ttb.dataset.tt, ttb); else rowTool(ttb.dataset.rt); return; }
   const grip = e.target.closest('[data-grip]');
   if (grip && soleTable()) { drag = { kind: 'grip', t: soleTable(), cid: grip.dataset.grip, to: null }; canvas.setPointerCapture(e.pointerId); return; }
+  const tlink = e.target.closest('[data-tlink]');
+  if (tlink && soleTable()) { relPop(null); drag = { kind: 'tlink', t: soleTable(), target: null }; canvas.setPointerCapture(e.pointerId); return; }
   const w = toWorld(e);
   const tEl = e.target.closest('.erd-table');
   const mEl = e.target.closest('.erd-memo');
@@ -1415,6 +1478,8 @@ function onPointerMove(e) {
     }
   } else if (drag.kind === 'grip') {
     gripMove(e, w);
+  } else if (drag.kind === 'tlink') {
+    tlinkMove(e, w);
   } else if (drag.kind === 'link') {
     tempLink = { x1: drag.x0, y1: drag.y0, x2: w.x, y2: w.y };
     drawRels();
@@ -1448,6 +1513,7 @@ function onPointerUp(e) {
   if (d.kind === 'move' && d.moved) { commit(d.before, 'Move'); renderMinimap(); }
   if (d.kind === 'move' && !d.moved && d.clickCell && d.clickCell.isConnected) inlineEdit(d.tid, d.clickCell);
   if (d.kind === 'grip') gripUp(e, d);
+  if (d.kind === 'tlink') tlinkUp(e, d);
   if (d.kind === 'resize') { commit(d.before, 'Resize memo'); renderCanvas(); }
   if (d.kind === 'sresize') { if (d.moved) commit(d.before, 'Resize shape'); renderCanvas(); }
   if (d.kind === 'frop') { if (d.moved) { d.o.ops.sort((a, b) => a.y - b.y); commit(d.before, 'Move separator'); } renderCanvas(); renderPanel(); }
@@ -1708,7 +1774,7 @@ function focusPanelField(selector) {
   requestAnimationFrame(() => { const el = $('panelBody').querySelector(selector); if (el) { el.focus(); el.select?.(); } });
 }
 
-const TYPE_LIST = ['BIGINT', 'INT', 'SMALLINT', 'TINYINT', 'DECIMAL(10,2)', 'DOUBLE', 'FLOAT', 'BOOLEAN', 'CHAR(1)', 'VARCHAR(20)', 'VARCHAR(50)', 'VARCHAR(100)', 'VARCHAR(255)', 'TEXT', 'DATE', 'TIME', 'DATETIME', 'TIMESTAMP', 'BLOB', 'JSON'];
+const TYPE_LIST = ['BIGINT', 'BIGINT(20)', 'INT', 'INT(11)', 'SMALLINT', 'TINYINT', 'TINYINT(1)', 'DECIMAL(10,2)', 'DOUBLE', 'FLOAT', 'BOOLEAN', 'CHAR(1)', 'VARCHAR(20)', 'VARCHAR(50)', 'VARCHAR(100)', 'VARCHAR(255)', 'TEXT', 'DATE', 'TIME', 'DATETIME', 'TIMESTAMP', 'BLOB', 'JSON'];
 
 function colorSwatches(current, kind) {
   const set = kind === 'memo' ? MEMO_COLORS : Object.fromEntries(Object.entries(THEMES).map(([k, v]) => [k, v.head]));
@@ -2649,6 +2715,11 @@ function modal(title, bodyHtml, { wide = false, sheet = false } = {}) {
 }
 function closeModal() { $('modalRoot').innerHTML = ''; renderAll(); }
 
+// default domains this diagram does not have yet (matched by name)
+function missingDefaults() {
+  const have = new Set(D.domains.map((d) => String(d.name).toUpperCase()));
+  return defaultDomains().filter((d) => !have.has(d.name));
+}
 function domainDialog() {
   let body0 = null;
   const draw = () => {
@@ -2662,7 +2733,7 @@ function domainDialog() {
       <span class="used">${usage(d.id)}</span><button class="mini danger" data-del="${esc(d.id)}" title="도메인 삭제"><span class="material-icons">delete_outline</span></button></div>`).join('') || '<p class="muted">아직 도메인이 없습니다.</p>'}
     </div>
     <datalist id="typeList2">${TYPE_LIST.map((x) => `<option value="${x}">`).join('')}</datalist>
-    <div class="row-btns"><button class="btn" data-add><span class="material-icons">add</span>도메인 추가</button><button class="btn primary" data-close>닫기</button></div>`;
+    <div class="row-btns"><button class="btn" data-add><span class="material-icons">add</span>도메인 추가</button>${missingDefaults().length ? `<button class="btn" data-defaults title="${esc(missingDefaults().map((x) => `${x.name} ${x.type}`).join(', '))}"><span class="material-icons">playlist_add</span>기본 도메인 넣기 (${missingDefaults().length}개)</button>` : ''}<button class="btn primary" data-close>닫기</button></div>`;
   };
   const body = modal('도메인', draw(), { wide: true, sheet: true });
   body0 = body;
@@ -2686,6 +2757,16 @@ function domainDialog() {
     renderCanvas();
   });
   body.addEventListener('click', (e) => {
+    if (e.target.closest('[data-defaults]')) {
+      const b = snap();
+      const ids = new Set(D.domains.map((d) => d.id));
+      const add = missingDefaults().map((d) => (ids.has(d.id) ? { ...d, id: uid('d') } : d));
+      D.domains.push(...add);
+      commit(b, 'Add default domains');
+      body.innerHTML = draw();
+      toast(`기본 도메인 ${add.length}개를 넣었어요. 필요 없는 것은 지워도 됩니다.`);
+      return;
+    }
     if (e.target.closest('[data-add]')) {
       const b = snap();
       D.domains.push({ id: uid('d'), name: `DOMAIN_${D.domains.length + 1}`, type: 'VARCHAR(100)', def: '', comment: '' });

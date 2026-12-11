@@ -603,3 +603,8 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 .rel-pop button:hover, .rel-pop button:focus-visible { border-color: #8b7cf6; background: #3b3170; outline: none; }
 .rel-pop button[disabled] { opacity: .45; cursor: not-allowed; }
 .rel-pop button small { color: #aaa; font-size: 11.5px; }
+.rel-pop button.pref { border-color: #8b7cf6; }
+/* new diagram: title, tags and database first */
+.nd-form { display: grid; grid-template-columns: 2fr 2fr 1.3fr; gap: 10px; }
+.nd-form .field { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+@media (max-width: 640px) { .nd-form { grid-template-columns: 1fr; } }

@@ -42,7 +42,7 @@ export function mongoType(type) {
 function defaultOf(def, bson) {
   const v = String(def ?? '').trim();
   if (!v || /^null$/i.test(v)) return undefined;
-  if (/^(CURRENT_TIMESTAMP|NOW\(\)|SYSDATE|GETDATE\(\)|CURRENT_DATE)/i.test(v)) return { now: true };
+  if (/^(CURRENT_TIMESTAMP|NOW\(\)|SYSDATE|SYSTIMESTAMP|GETDATE\(\)|CURRENT_DATE)/i.test(v)) return { now: true };
   if (bson === 'bool') return /^(1|true|'1'|b'1')$/i.test(v);
   if (['int', 'long', 'double', 'decimal'].includes(bson) && /^-?\d+(\.\d+)?$/.test(v)) return Number(v);
   const q = v.match(/^'(.*)'$/s);

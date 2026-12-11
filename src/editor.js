@@ -5,7 +5,7 @@ import { getSample, blankDiagram, defaultDomains } from './samples.js';
 import {
   THEMES, MEMO_COLORS, CARDS, CARD_ORDER, REL_COLORS, esc, cardIcon, tableHtml, memoHtml, measure, drawRelations, fkColumnIds, colType, showOf, SHOW_DEFAULT,
 } from './render.js';
-import { exportSql, importSql } from './sql.js';
+import { exportSql, importSql, mapType } from './sql.js';
 import { zip, tableWorkbook, typescript, diagramPng } from './exporters.js';
 import { mongoShell, mongoose, mongoExamples } from './mongo.js';
 import { createTeam } from './team.js';
@@ -830,7 +830,7 @@ function setTool(t) {
   else if (t.startsWith('link:')) setHint(`${LINK_PRESETS[t.slice(5)].label}: 시작 도형을 클릭하세요.`);
   else if (t === 'msg:self') setHint('자기 호출: 참여자의 세로선을 원하는 높이에서 클릭하세요.');
   else if (t.startsWith('msg:')) setHint(`${MSG_KINDS[t.slice(4)]}: 보내는 참여자의 세로선을 원하는 높이에서 클릭하세요.`);
-  else if (t.startsWith('rel:')) setHint(`${CARDS[t.slice(4)].label} (${identMode ? 'identifying' : 'non-identifying'}): click the parent table.`);
+  else if (t.startsWith('rel:')) setHint(`${CARDS[t.slice(4)].label}: 부모 테이블을 클릭하세요. 자식 테이블을 클릭하면 식별/비식별을 고릅니다.`);
   else if (t === 'table') setHint('캔버스를 클릭해 새 테이블을 놓으세요.');
   else if (t === 'memo') setHint('캔버스를 클릭해 메모를 놓으세요.');
   else setHint('');
@@ -875,7 +875,7 @@ function addTable(x, y) {
   mutate('Add table', () => {
     D.tables.push({
       id, logical: `새 테이블${n}`, physical: `table_${n}`, comment: '', color: 'default', x: snapV(x), y: snapV(y),
-      columns: [{ id: uid('c'), logical: '아이디', physical: 'id', type: 'BIGINT', domainId: '', pk: true, nn: true, uq: false, ai: true, def: '', comment: '' }],
+      columns: [{ id: uid('c'), logical: '아이디', physical: 'id', type: keyTypeDefault(), domainId: '', pk: true, nn: true, uq: false, ai: true, def: '', comment: '' }],
     });
     sel = { type: 'table', ids: [id] };
   });
@@ -947,19 +947,6 @@ function createMsg(from, to, y, kind) {
     D.msgs.push({ id, from, to: kind === 'self' ? from : to, kind, y: Math.round(y - a.y), label: kind === 'reply' ? '응답' : '메시지()', color: 'default' });
     sel = { type: 'msg', ids: [id] };
   });
-}
-
-function createRelation(parentId, childId) {
-  const parent = tableById(parentId);
-  if (!parent.columns.some((c) => c.pk)) { toast('부모 테이블에 기본키(PK)가 먼저 있어야 해요.'); return false; }
-  if (parentId === childId && identMode) toast('자기 자신을 참조하는 관계는 식별 관계가 될 수 없어 비식별 관계로 만들었어요.');
-  const card = tool.slice(4);
-  const id = uid('r');
-  mutate('Add relation', () => {
-    D.relations.push({ id, from: parentId, to: childId, card, identifying: identMode && parentId !== childId, cols: [] });
-    sel = { type: 'rel', ids: [id] };
-  });
-  return true;
 }
 
 // ------------------------------------------------------------------ table tools (buttons around a selected table and row)
@@ -1051,7 +1038,7 @@ function addColumnInline(t, pk) {
   let n = t.columns.length + 1;
   while (t.columns.some((c) => c.physical === `column_${n}`)) n++;
   mutate(pk ? 'Add key column' : 'Add column', () => {
-    const c = { id, logical: pk ? '번호' : `컬럼${n}`, physical: pk ? (t.columns.some((x) => x.physical === 'id') ? `${t.physical}_no` : 'id') : `column_${n}`, type: pk ? 'BIGINT' : 'VARCHAR(255)', domainId: '', pk, nn: pk, uq: false, ai: false, def: '', comment: '' };
+    const c = { id, logical: pk ? '번호' : `컬럼${n}`, physical: pk ? (t.columns.some((x) => x.physical === 'id') ? `${t.physical}_no` : 'id') : `column_${n}`, type: pk ? keyTypeDefault() : colTypeDefault(), domainId: '', pk, nn: pk, uq: false, ai: false, def: '', comment: '' };
     if (pk) { let at = -1; t.columns.forEach((x, i) => { if (x.pk) at = i; }); t.columns.splice(at + 1, 0, c); } else t.columns.push(c);
   });
   selCol = { t: t.id, c: id, f: 'logical' };
@@ -1233,14 +1220,18 @@ function relPop(o) {
     if (!b || b.disabled) return;
     close();
     const ident = b.dataset.ident === '1' && !self;
+    if (!self) { identMode = ident; updateToolButtons(); } // the next relation offers the same choice first
     const id = uid('r');
     mutate(ident ? 'Add identifying relation' : 'Add relation', () => {
-      D.relations.push({ id, from: o.parent, to: o.child, card: 'z-n', identifying: ident, cols: [] });
+      D.relations.push({ id, from: o.parent, to: o.child, card: CARDS[o.card] ? o.card : 'z-n', identifying: ident, cols: [] });
       sel = { type: 'rel', ids: [id] };
     });
     toast(`${p.logical || p.physical} → ${c.logical || c.physical}: ${ident ? '식별' : '비식별'} 관계를 만들었어요.`);
   });
-  pop.querySelector('button:not([disabled])')?.focus();
+  const pref = pop.querySelector(`[data-ident="${o.prefer ? 1 : 0}"]:not([disabled])`) || pop.querySelector('button:not([disabled])');
+  pref?.classList.add('pref');
+  pref?.focus();
+  setTimeout(() => { if (pop.isConnected) pref?.focus(); }); // the click that opened it moves focus back to the canvas
   setTimeout(() => document.addEventListener('pointerdown', close, { once: true }));
 }
 
@@ -1284,9 +1275,11 @@ function onPointerDown(e) {
       renderCanvas();
     } else {
       const p = pendingParent;
+      const card = tool.slice(4);
       pendingParent = null;
-      createRelation(p, id);
       setTool('select');
+      // ask identifying or not right where the child was clicked; the toolbar toggle picks the highlighted one
+      relPop({ x: e.clientX, y: e.clientY, parent: p, child: id, card, prefer: identMode });
     }
     return;
   }
@@ -1594,7 +1587,40 @@ function closeInline(keep) {
   if (!inline) return;
   const x = inline; inline = null;
   x.el.remove();
-  if (keep) x.commit();
+  x.list?.remove();
+  const changed = keep ? x.commit() : false;
+  // a row made by Enter and left as it was goes away again
+  if (x.fresh && !changed) retractFresh(x.fresh);
+}
+function retractFresh(f) {
+  const top = undoStack[undoStack.length - 1];
+  if (!top || top.label !== f.label || top.a !== snap()) return;
+  const t = tableById(f.t);
+  if (!t || !t.columns.some((c) => c.id === f.c)) return;
+  undoStack.pop();
+  jump(top.a, top.b);
+  logChange(top.a, top.b, `취소: ${f.label}`);
+  if (selCol && selCol.c === f.c) selCol = null;
+  afterHistoryJump();
+}
+// Enter on a column cell: a new row below it (after the key columns), its first cell ready for typing
+function insertColumnAfter(tid, afterId) {
+  const t = tableById(tid);
+  if (!t) return;
+  const id = uid('c');
+  let n = t.columns.length + 1;
+  while (t.columns.some((c) => c.physical === `column_${n}`)) n++;
+  mutate('Add column', () => {
+    let at = t.columns.findIndex((c) => c.id === afterId);
+    t.columns.forEach((c, i) => { if (c.pk) at = Math.max(at, i); });
+    t.columns.splice(at + 1, 0, { id, logical: `컬럼${n}`, physical: `column_${n}`, type: colTypeDefault(), domainId: '', pk: false, nn: false, uq: false, ai: false, def: '', comment: '' });
+  });
+  selCol = { t: tid, c: id, f: 'logical' };
+  renderTableTools();
+  const cell = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(tid)}"] tr[data-col="${CSS.escape(id)}"] [data-f]:not([data-f="nn"])`);
+  if (!cell) return;
+  inlineEdit(tid, cell);
+  if (inline) inline.fresh = { t: tid, c: id, label: 'Add column' };
 }
 function cellKey(cell) { return `${cell.closest('tr[data-col]')?.dataset.col || ''}|${cell.dataset.f}`; }
 function editableCells(tid) {
@@ -1631,21 +1657,49 @@ function inlineEdit(tid, cell, typed) {
     commit: () => {
       let v = inp.value.trim();
       if (f === 'type') v = v.toUpperCase();
-      if (v === cur || ((f === 'physical' || f === 't.physical' || f === 'type') && !v)) return;
+      if (v === cur || ((f === 'physical' || f === 't.physical' || f === 'type') && !v)) return false;
       mutate(`Edit ${f.replace('t.', 'table ')}`, () => {
         const tt = tableById(tid);
         if (!tt) return;
         if (f.startsWith('t.')) tt[f.slice(2)] = v;
         else { const cc = tt.columns.find((x) => x.id === colId); if (cc) cc[f] = v; }
       });
+      return true;
     },
   };
+  if (f === 'type' || f === 'def') {
+    // the same suggestions as the panel, for the database the diagram is set to
+    const dl = document.createElement('datalist');
+    dl.id = 'inlineList';
+    dl.innerHTML = (f === 'type' ? typeList() : defList()).map((x) => `<option value="${esc(x)}">`).join('');
+    document.body.appendChild(dl);
+    inp.setAttribute('list', dl.id);
+    inline.list = dl;
+  }
   inp.addEventListener('keydown', (e) => {
     e.stopPropagation();
-    if (e.key === 'Enter') { e.preventDefault(); closeInline(true); }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      // Enter on a column: keep it and start a new row below; Shift+Enter (or Enter on an untouched new row) just finishes
+      const fresh = inline?.fresh;
+      let done = false;
+      const go = () => {
+        if (done || inline?.el !== inp) return;
+        done = true;
+        if (!colId || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || readOnlyNow()) { closeInline(true); return; }
+        const changed = inline.commit(); inline.commit = () => false;
+        if (fresh && !changed) { closeInline(false); return; }
+        inline.fresh = null;
+        closeInline(false);
+        insertColumnAfter(tid, colId);
+      };
+      // with Korean input the Enter that ends a syllable comes before the syllable is in the box
+      if (e.isComposing) { inp.addEventListener('compositionend', () => setTimeout(go), { once: true }); setTimeout(go, 400); } else go();
+    }
     else if (e.key === 'Escape') { e.preventDefault(); closeInline(false); }
     else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && colId) {
       e.preventDefault();
+      inline.fresh = null;
       closeInline(true);
       if (moveCell(e.key === 'ArrowUp' ? -1 : 1, 0)) { const n = selCellEl(); if (n && n.dataset.f !== 'nn') inlineEdit(tid, n); }
     }
@@ -1654,9 +1708,17 @@ function inlineEdit(tid, cell, typed) {
       const keys = editableCells(tid).map(cellKey);
       const i = keys.indexOf(key);
       const nextKey = keys[(i + (e.shiftKey ? -1 : 1) + keys.length) % keys.length];
-      closeInline(true);
+      // an untouched new row stays "new" while Tab moves along it
+      let fresh = inline.fresh;
+      inline.fresh = null;
+      if (inline.commit()) fresh = null;
+      inline.commit = () => false;
+      closeInline(false);
       const next = editableCells(tid).find((x) => cellKey(x) === nextKey);
-      if (next) inlineEdit(tid, next);
+      if (next) {
+        inlineEdit(tid, next);
+        if (fresh && inline && next.closest('tr[data-col]')?.dataset.col === fresh.c) inline.fresh = fresh;
+      }
     }
   });
   inp.addEventListener('blur', () => { if (inline && inline.el === inp) closeInline(true); });
@@ -1776,6 +1838,21 @@ function focusPanelField(selector) {
 
 const TYPE_LIST = ['BIGINT', 'BIGINT(20)', 'INT', 'INT(11)', 'SMALLINT', 'TINYINT', 'TINYINT(1)', 'DECIMAL(10,2)', 'DOUBLE', 'FLOAT', 'BOOLEAN', 'CHAR(1)', 'VARCHAR(20)', 'VARCHAR(50)', 'VARCHAR(100)', 'VARCHAR(255)', 'TEXT', 'DATE', 'TIME', 'DATETIME', 'TIMESTAMP', 'BLOB', 'JSON'];
 
+// Oracle classes write NUMBER / VARCHAR2 / CLOB and SYSDATE, so the suggestions follow the diagram's database
+const TYPE_LIST_ORACLE = ['NUMBER', 'NUMBER(1)', 'NUMBER(5)', 'NUMBER(10)', 'NUMBER(19)', 'NUMBER(10,2)', 'CHAR(1)', 'VARCHAR2(20)', 'VARCHAR2(50)', 'VARCHAR2(100)', 'VARCHAR2(200)', 'VARCHAR2(255)', 'VARCHAR2(1000)', 'VARCHAR2(2000)', 'VARCHAR2(4000)', 'NVARCHAR2(100)', 'CLOB', 'NCLOB', 'BLOB', 'DATE', 'TIMESTAMP', 'FLOAT', 'BINARY_DOUBLE'];
+function isOracle() { return D.settings?.dialect === 'oracle'; }
+function typeList() { return isOracle() ? TYPE_LIST_ORACLE : TYPE_LIST; }
+function defList() { return isOracle() ? ['SYSDATE', 'SYSTIMESTAMP', '0', '1', "'Y'", "'N'", 'NULL'] : ['CURRENT_TIMESTAMP', '0', '1', "'Y'", "'N'", 'NULL']; }
+function colTypeDefault() { return isOracle() ? 'VARCHAR2(255)' : 'VARCHAR(255)'; }
+function keyTypeDefault() { return isOracle() ? 'NUMBER(19)' : 'BIGINT'; }
+// a MySQL-style type or default written the Oracle way (templates, built-in domains)
+function oracleType(t) { return mapType(t, 'oracle'); }
+function oracleDef(v) { return /^(CURRENT_TIMESTAMP|NOW\(\))$/i.test(String(v || '').trim()) ? 'SYSDATE' : v; }
+function toOracle(d) {
+  for (const x of d.domains || []) { x.type = oracleType(x.type); x.def = oracleDef(x.def); }
+  for (const t of d.tables || []) for (const c of t.columns || []) { c.type = oracleType(c.type); c.def = oracleDef(c.def); }
+}
+
 function colorSwatches(current, kind) {
   const set = kind === 'memo' ? MEMO_COLORS : Object.fromEntries(Object.entries(THEMES).map(([k, v]) => [k, v.head]));
   return `<div class="swatches">${Object.entries(set).map(([k, v]) => `<button class="sw${k === current ? ' on' : ''}" data-color="${k}" data-kind="${kind}" title="${k}" style="background:${v}"></button>`).join('')}</div>`;
@@ -1809,7 +1886,7 @@ function panelTable(t) {
     <button class="mini danger" data-act="coldel" data-col="${esc(c.id)}" title="컬럼 삭제"><span class="material-icons">delete_outline</span></button>
   </div>
   <div class="cc-row">
-    <input data-k="c.def" data-col="${esc(c.id)}" value="${esc(c.def)}" placeholder="기본값" aria-label="기본값" class="mono">
+    <input data-k="c.def" data-col="${esc(c.id)}" value="${esc(c.def)}" placeholder="기본값" aria-label="기본값" class="mono" list="defList">
     <input data-k="c.comment" data-col="${esc(c.id)}" value="${esc(c.comment)}" placeholder="설명" aria-label="설명">
   </div>
 </div>`;
@@ -1825,7 +1902,8 @@ function panelTable(t) {
   <div class="lbl">색</div>${colorSwatches(t.color, 'table')}
   <div class="cols-head"><span>Columns (${t.columns.length})</span><button class="btn sm" data-act="coladd"><span class="material-icons">add</span>컬럼</button></div>
   ${cols || '<p class="muted">아직 컬럼이 없습니다.</p>'}
-  <datalist id="typeList">${TYPE_LIST.map((x) => `<option value="${x}">`).join('')}</datalist>
+  <datalist id="typeList">${typeList().map((x) => `<option value="${x}">`).join('')}</datalist>
+  <datalist id="defList">${defList().map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
   ${rels ? `<div class="lbl">관계</div><ul class="plain">${rels}</ul>` : ''}
   <div class="row-btns"><button class="btn" data-act="dupTable"><span class="material-icons">content_copy</span>복제</button><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>테이블 삭제</button></div>
 </div>`;
@@ -2558,7 +2636,7 @@ function addColumn() {
   let n = t.columns.length + 1;
   while (t.columns.some((c) => c.physical === `column_${n}`)) n++;
   mutate('Add column', () => {
-    t.columns.push({ id, logical: `컬럼${n}`, physical: `column_${n}`, type: 'VARCHAR(255)', domainId: '', pk: false, nn: false, uq: false, ai: false, def: '', comment: '' });
+    t.columns.push({ id, logical: `컬럼${n}`, physical: `column_${n}`, type: colTypeDefault(), domainId: '', pk: false, nn: false, uq: false, ai: false, def: '', comment: '' });
   });
   focusPanelField(`[data-k="c.logical"][data-col="${id}"]`);
 }
@@ -2718,7 +2796,9 @@ function closeModal() { $('modalRoot').innerHTML = ''; renderAll(); }
 // default domains this diagram does not have yet (matched by name)
 function missingDefaults() {
   const have = new Set(D.domains.map((d) => String(d.name).toUpperCase()));
-  return defaultDomains().filter((d) => !have.has(d.name));
+  const list = defaultDomains().filter((d) => !have.has(d.name));
+  if (isOracle()) for (const x of list) { x.type = oracleType(x.type); x.def = oracleDef(x.def); }
+  return list;
 }
 function domainDialog() {
   let body0 = null;
@@ -2732,7 +2812,7 @@ function domainDialog() {
       <input data-f="def" value="${esc(d.def)}" class="mono" aria-label="기본값"><input data-f="comment" value="${esc(d.comment)}" aria-label="설명">
       <span class="used">${usage(d.id)}</span><button class="mini danger" data-del="${esc(d.id)}" title="도메인 삭제"><span class="material-icons">delete_outline</span></button></div>`).join('') || '<p class="muted">아직 도메인이 없습니다.</p>'}
     </div>
-    <datalist id="typeList2">${TYPE_LIST.map((x) => `<option value="${x}">`).join('')}</datalist>
+    <datalist id="typeList2">${typeList().map((x) => `<option value="${x}">`).join('')}</datalist>
     <div class="row-btns"><button class="btn" data-add><span class="material-icons">add</span>도메인 추가</button>${missingDefaults().length ? `<button class="btn" data-defaults title="${esc(missingDefaults().map((x) => `${x.name} ${x.type}`).join(', '))}"><span class="material-icons">playlist_add</span>기본 도메인 넣기 (${missingDefaults().length}개)</button>` : ''}<button class="btn primary" data-close>닫기</button></div>`;
   };
   const body = modal('도메인', draw(), { wide: true, sheet: true });
@@ -2769,7 +2849,7 @@ function domainDialog() {
     }
     if (e.target.closest('[data-add]')) {
       const b = snap();
-      D.domains.push({ id: uid('d'), name: `DOMAIN_${D.domains.length + 1}`, type: 'VARCHAR(100)', def: '', comment: '' });
+      D.domains.push({ id: uid('d'), name: `DOMAIN_${D.domains.length + 1}`, type: isOracle() ? 'VARCHAR2(100)' : 'VARCHAR(100)', def: '', comment: '' });
       commit(b, 'Add domain');
       body.innerHTML = draw();
       body.querySelector('.dom-row:last-of-type input')?.focus();
@@ -3309,23 +3389,38 @@ async function share() {
 }
 
 function newDiagramDialog() {
-  const body = modal('새 다이어그램', `<p class="muted">무엇을 그릴지 고르세요. 어떤 종류든 왼쪽 맨 위 버튼으로 도구 모음을 바꿔 한 캔버스에 섞어 그릴 수 있습니다.</p>
+  let lastDb = 'mysql';
+  try { lastDb = localStorage.getItem('erd:newDialect') || D.settings?.dialect || 'mysql'; } catch { /* storage off */ }
+  const body = modal('새 다이어그램', `<div class="nd-form">
+    <label class="field">제목 <input id="ndName" maxlength="100" placeholder="비우면 템플릿 이름" autocomplete="off"></label>
+    <label class="field">태그 <input id="ndTags" placeholder="예: 3반, 게시판 (쉼표로 구분)" autocomplete="off"></label>
+    <label class="field">데이터베이스 <select id="ndDb">${DIALECTS.map(([v, n]) => `<option value="${v}"${v === lastDb ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
+  </div>
+  <p class="muted">무엇을 그릴지 고르세요. 어떤 종류든 왼쪽 맨 위 버튼으로 도구 모음을 바꿔 한 캔버스에 섞어 그릴 수 있습니다.</p>
   <div class="tpl-grid">${TEMPLATES.map((t) => `<button class="tpl" data-tpl="${t.key}"><span class="material-icons">${t.icon}</span><b>${t.label}</b><small>${t.desc}</small></button>`).join('')}</div>
   <p class="muted">${team.shared ? '지금 열린 팀 다이어그램은 그대로 두고, 내 브라우저에서 새로 시작합니다.' : '지금 다이어그램은 Ctrl+Z로 되돌릴 수 있습니다.'}</p>`, { wide: true });
   body.addEventListener('click', (e) => {
     const b = e.target.closest('[data-tpl]');
     if (!b) return;
     const t = TEMPLATES.find((x) => x.key === b.dataset.tpl);
+    const name = body.querySelector('#ndName').value.trim();
+    const tags = body.querySelector('#ndTags').value.split(/[,\n]/).map((x) => x.trim().replace(/^#+/, '').trim()).filter(Boolean);
+    const db = body.querySelector('#ndDb').value;
+    try { localStorage.setItem('erd:newDialect', db); } catch { /* storage off */ }
     closeModal();
     if (team.shared) team.leave();
     const before = snap();
     D = ensureShape(t.make()); D.id = DIAGRAM_ID;
+    if (name) D.name = name;
+    if (tags.length) D.tags = [...new Set(tags)].slice(0, 20);
+    D.settings.dialect = db;
+    if (db === 'oracle') toOracle(D); // templates are written MySQL-style
     normalize();
     commit(before, 'New diagram');
     sel = { type: null, ids: [] };
     setPalette(D.kind, { remember: false });
     renderAll(); fit();
-    toast(`${t.label}을(를) 시작했습니다. Ctrl+Z로 이전 다이어그램을 되돌릴 수 있습니다.`, 3500);
+    toast(`${name || t.label}을(를) 시작했습니다. Ctrl+Z로 이전 다이어그램을 되돌릴 수 있습니다.`, 3500);
   });
 }
 
@@ -3390,7 +3485,7 @@ function wire() {
     const sb = e.target.closest('[data-sub]');
     if (sb) { toggleSub(sb.dataset.sub); return; }
     const b = e.target.closest('[data-tool],[data-cmd],[data-view],[data-ident],[data-panel]');
-    if (!b || b.closest('#panelBody') || b.closest('.modal')) return;
+    if (!b || b.closest('#panelBody') || b.closest('.modal') || b.closest('.rel-pop')) return;
     if (b.dataset.tool) setTool(tool === b.dataset.tool && b.dataset.tool !== 'select' ? 'select' : b.dataset.tool);
     else if (b.dataset.cmd) runCmd(b.dataset.cmd);
     else if (b.dataset.view) mutate('Change view', () => { D.view = b.dataset.view; }, { panel: false });

@@ -266,10 +266,12 @@ const unq = (n) => {
 const unstr = (s) => s.replace(/^'|'$/g, '').replace(/''/g, "'").replace(/\\'/g, "'");
 const nameList = (s) => s.split(',').map((x) => unq(x.replace(/\(\d+\)/, '').replace(/\s+(ASC|DESC)$/i, '')));
 
-const IDENT = '(`[^`]+`|"[^"]+"|\\[[^\\]]+\\]|[\\w$]+(?:\\.(?:`[^`]+`|"[^"]+"|[\\w$]+))?)';
+const IDPART = '(?:`[^`]+`|"[^"]+"|\\[[^\\]]+\\]|[\\w$]+)';
+const IDENT = `(${IDPART}(?:\\s*\\.\\s*${IDPART}){0,2})`;
 
 export function importSql(sql) {
-  const text = stripComments(sql);
+  // SQL Server scripts separate batches with GO lines
+  const text = stripComments(sql).replace(/^\s*GO\s*;?\s*$/gim, ';');
   const stmts = splitTop(text, ';').map((s) => s.trim()).filter(Boolean);
   const tables = [];
   const fks = [];
@@ -350,7 +352,16 @@ export function importSql(sql) {
       const t = findT(parts.pop() || '');
       const c = t?.columns.find((x) => x.physical.toLowerCase() === cn.toLowerCase());
       if (c) { c.comment = unstr(m[2]); c.logical = c.comment; }
-    } else if (/^(CREATE|DROP|SET|USE|INSERT|BEGIN|COMMIT|LOCK|UNLOCK|START)/i.test(st)) {
+    } else if ((m = st.match(/^EXEC(?:UTE)?\s+(?:sys\.)?sp_addextendedproperty\s+(?:@name\s*=\s*)?N?'MS_Description'\s*,\s*(?:@value\s*=\s*)?N?('(?:[^']|'')*')([\s\S]*)$/i))) {
+      // SQL Server descriptions: ... 'TABLE', 'name' [, 'COLUMN', 'name']
+      const args = [...m[2].matchAll(/N?'((?:[^']|'')*)'/g)].map((x) => x[1].replace(/''/g, "'"));
+      const ti = args.findIndex((x) => /^TABLE$/i.test(x));
+      const t = ti >= 0 ? findT(args[ti + 1] || '') : null;
+      const ci = args.findIndex((x) => /^COLUMN$/i.test(x));
+      const val = unstr(m[1].replace(/^N/, ''));
+      if (t && ci >= 0) { const c = t.columns.find((x) => x.physical.toLowerCase() === String(args[ci + 1]).toLowerCase()); if (c) { c.comment = val; c.logical = val; } }
+      else if (t) { t.comment = val; t.logical = val; }
+    } else if (/^(CREATE|DROP|SET|USE|INSERT|BEGIN|COMMIT|LOCK|UNLOCK|START|PRAGMA|EXEC|GO)/i.test(st)) {
       // not a table definition: skipped
     } else {
       warnings.push(st.slice(0, 60));

@@ -7,11 +7,13 @@ import {
 } from './render.js';
 import { exportSql, importSql } from './sql.js';
 import { zip, tableWorkbook, typescript, diagramPng } from './exporters.js';
+import { mongoShell, mongoose, mongoExamples } from './mongo.js';
 import { createTeam } from './team.js';
+import { createGallery } from './gallery.js';
 import {
   KINDS, PALETTES, LINK_PRESETS, MARKERS, MSG_KINDS, FILLS, STROKES, LINK_COLORS, ICONS, isLifeline, isClassLike,
   newShape, shapeHtml, linkSvg, msgSvg, kindIcon, linkIcon, msgIcon, linkLabelPoint, msgLabelPoint, LL_HEAD,
-  isContainer, canRotate, MORE_KINDS, laneList,
+  isContainer, canRotate, MORE_KINDS, laneList, frameOps, FR_OP_MIN,
 } from './shapes.js';
 import { TEMPLATES } from './templates.js';
 import { itemsOf, setItem, patch, orderLike, parseKey, ARRAYS, merge3 } from './model.js';
@@ -45,7 +47,9 @@ let editLabel = '';
 let palette = 'erd';
 
 const uid = (p) => p + Math.random().toString(36).slice(2, 9);
+let gallery = null;
 const team = createTeam({
+  galleryChanged: () => gallery && gallery.refresh(),
   getD: () => D,
   setD: (d) => { D = ensureShape(d); normalize(); },
   setKey: (k) => { KEY = k || LOCAL_KEY; },
@@ -62,7 +66,7 @@ const team = createTeam({
   items: () => itemsOf(D),
   shareChanged: () => resetStores(),
   copyFromTeam: (items) => copyFromTeam(items),
-  busy: () => !!(drag && ['move', 'resize', 'sresize', 'srot', 'msgmove'].includes(drag.kind)),
+  busy: () => !!(drag && ['move', 'resize', 'sresize', 'srot', 'msgmove', 'frop'].includes(drag.kind)),
   applyItems: (list) => applyRemoteItems(list),
   loadedTeam: (order) => {
     // put items in the order they were created on the team copy, then fit the view
@@ -76,6 +80,18 @@ const team = createTeam({
   renderRemote: (peers) => { remotePeers = peers; renderRemote(); },
 });
 let remotePeers = [];
+gallery = createGallery({
+  team,
+  esc: (x) => esc(x),
+  modal: (t, h, o) => modal(t, h, o),
+  closeModal: () => closeModal(),
+  currentId: () => (team.shared ? null : DIAGRAM_ID),
+  openLocal: (id) => {
+    if (id === DIAGRAM_ID) { if (team.shared) team.leave(); return; }
+    saveNow();
+    location.href = `${window.ACADEMY ? location.pathname : '/d/'}?id=${encodeURIComponent(id)}`;
+  },
+});
 function teamDialog() { team.dialog(); }
 const snap = () => JSON.stringify(D);
 const tableById = (id) => D.tables.find((t) => t.id === id);
@@ -445,6 +461,7 @@ function buildShell() {
   <div class="ed-top-right">
     <button class="tb ai-btn" data-cmd="ai" title="AI로 그리기·고치기"><span class="material-icons">auto_awesome</span><span class="tb-txt">AI</span></button>
     <button class="tb bell-btn" data-cmd="notifs" title="알림"><span class="material-icons">notifications_none</span><i class="rb-count" id="notifCount"></i></button>
+    <button class="tb" data-cmd="gallery" title="갤러리"><span class="material-icons">photo_library</span></button>
     <button class="tb" data-cmd="new" title="새 다이어그램"><span class="material-icons">note_add</span></button>
     <button class="tb" data-cmd="lock" title="공개 범위와 공유"><span class="material-icons">lock_open</span></button>
     <button class="tb" data-cmd="team" title="팀 공유"><span class="material-icons">groups</span></button>
@@ -453,6 +470,7 @@ function buildShell() {
   </div>
   <button class="tb ed-menu-btn" data-cmd="menu" aria-label="메뉴"><span class="material-icons">menu</span></button>
   <div class="ed-menu" id="edMenu">
+    <button data-cmd="gallery"><span class="material-icons">photo_library</span>갤러리</button>
     <button data-cmd="new"><span class="material-icons">note_add</span>새 다이어그램</button>
     <button data-cmd="settings"><span class="material-icons">settings</span>설정</button>
     <button data-cmd="panel"><span class="material-icons">tune</span>속성 패널</button>
@@ -617,6 +635,7 @@ function renderCanvas() {
     + D.memos.map((m) => memoHtml(m, msel.has(m.id))).join('');
   if (pendingFrom) $('nodes').querySelector(`[data-shape="${CSS.escape(pendingFrom.id)}"]`)?.classList.add('pending');
   if (pendingParent) $('nodes').querySelector(`[data-id="${CSS.escape(pendingParent)}"]`)?.classList.add('pending');
+  if (D.settings.canvas) $('nodes').insertAdjacentHTML('afterbegin', `<div class="canvas-bounds" style="width:${D.settings.canvas.w}px;height:${D.settings.canvas.h}px"></div>`);
   rects = measure($('world'));
   drawRels();
   $('title').textContent = D.name || '제목 없음';
@@ -1214,6 +1233,18 @@ function onPointerDown(e) {
   const port = e.target.closest('.sh-port');
   const sres = e.target.closest('[data-sresize]');
   const srot = e.target.closest('[data-srot]');
+  const frop = e.target.closest('[data-frop]');
+  if (frop && tool === 'select') {
+    const [fid, fi] = frop.dataset.frop.split(':');
+    const o = shapeById(fid);
+    if (o && Array.isArray(o.ops) && o.ops[+fi]) {
+      select('shape', [o.id]);
+      o.ops = frameOps(o);
+      drag = { kind: 'frop', o, i: +fi, sy: w.y, y0: o.ops[+fi].y, before: snap(), moved: false };
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+  }
   if (srot && tool === 'select') {
     const o = shapeById(srot.dataset.srot);
     if (o) {
@@ -1343,6 +1374,12 @@ function onPointerMove(e) {
     drag.moved = true;
     for (const it of drag.items) {
       it.o.x = snapV(it.x0 + dx); it.o.y = snapV(it.y0 + dy);
+      const cv = D.settings.canvas;
+      if (cv) {
+        const r = rects[it.o.id] || { w: it.o.w || 0, h: it.o.h || 0 };
+        it.o.x = Math.max(0, Math.min(cv.w - (r.w || 0), it.o.x));
+        it.o.y = Math.max(0, Math.min(cv.h - (r.h || 0), it.o.y));
+      }
       if (it.el) { it.el.style.left = it.o.x + 'px'; it.el.style.top = it.o.y + 'px'; }
       if (rects[it.o.id]) { rects[it.o.id].x = it.o.x; rects[it.o.id].y = it.o.y; }
     }
@@ -1350,6 +1387,12 @@ function onPointerMove(e) {
     renderTableTools();
     renderMinimap();
     team.live?.(drag.items.map((it) => [it.o.id, it.o.x, it.o.y]));
+  } else if (drag.kind === 'frop') {
+    const o = drag.o, op = o.ops[drag.i];
+    if (op) {
+      const y = Math.max(FR_OP_MIN, Math.min(o.h - 12, snapV(drag.y0 + w.y - drag.sy)));
+      if (y !== op.y) { op.y = y; drag.moved = true; renderCanvas(); }
+    }
   } else if (drag.kind === 'sresize') {
     const o = drag.o;
     const minW = o.kind === 'activation' ? 8 : 30, minH = isLifeline(o) ? 120 : o.kind === 'activation' ? 20 : 24;
@@ -1407,6 +1450,7 @@ function onPointerUp(e) {
   if (d.kind === 'grip') gripUp(e, d);
   if (d.kind === 'resize') { commit(d.before, 'Resize memo'); renderCanvas(); }
   if (d.kind === 'sresize') { if (d.moved) commit(d.before, 'Resize shape'); renderCanvas(); }
+  if (d.kind === 'frop') { if (d.moved) { d.o.ops.sort((a, b) => a.y - b.y); commit(d.before, 'Move separator'); } renderCanvas(); renderPanel(); }
   if (d.kind === 'srot') { setHint(''); if (d.moved) commit(d.before, 'Rotate shape'); renderCanvas(); }
   if (d.kind === 'msgmove' && d.moved) { commit(d.before, 'Move message'); drawRels(); }
   if (d.kind === 'link') {
@@ -1582,7 +1626,9 @@ function inlineShape(id, f) {
   const part = (f !== 'text' && el.querySelector(`[data-sf="${f}"]`)) || el.querySelector('[data-sf="text"]') || el;
   const field = part.dataset.sf || 'text';
   const lane = field.startsWith('lane:') ? +field.slice(5) : -1;
-  const cur = String(lane >= 0 ? laneList(sh)[lane] ?? '' : sh[field] ?? '');
+  const op = field.startsWith('op:') ? +field.slice(3) : -1;
+  const oneLine = field === 'text' || field === 'guard' || lane >= 0 || op >= 0;
+  const cur = String(lane >= 0 ? laneList(sh)[lane] ?? '' : op >= 0 ? frameOps(sh)[op]?.text ?? '' : sh[field] ?? '');
   const ta = document.createElement('textarea');
   ta.className = 'inline-edit shape-edit';
   ta.value = cur;
@@ -1597,13 +1643,15 @@ function inlineShape(id, f) {
   inline = { el: ta, commit: () => { if (ta.value !== cur) mutate('Edit text', () => {
     const x = shapeById(id); if (!x) return;
     if (lane >= 0) { x.lanes = [...laneList(x)]; x.lanes[lane] = ta.value.replace(/\n+/g, ' ').trim(); return; }
+    if (op >= 0) { x.ops = frameOps(x); if (x.ops[op]) x.ops[op].text = ta.value.replace(/\n+/g, ' ').trim(); return; }
+    if (field === 'guard') { x.guard = ta.value.replace(/\n+/g, ' ').trim(); return; }
     x[field] = field === 'text' && isClassLike(x) ? ta.value.replace(/\n+/g, ' ').trim() : ta.value;
   }); } };
   ta.addEventListener('keydown', (e) => {
     e.stopPropagation();
     if (e.key === 'Escape') { e.preventDefault(); closeInline(false); }
     // Enter finishes a one-line label; Shift+Enter (or a class's attribute list) adds a line
-    else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || (!e.shiftKey && (field === 'text' || lane >= 0)))) { e.preventDefault(); closeInline(true); }
+    else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || (!e.shiftKey && oneLine))) { e.preventDefault(); closeInline(true); }
   });
   ta.addEventListener('blur', () => { if (inline && inline.el === ta) closeInline(true); });
 }
@@ -1733,6 +1781,12 @@ function panelRel(r) {
     <button class="${!r.identifying ? 'on' : ''}" data-act="ident" data-v="0">비식별</button>
   </div>
   <p class="muted">식별: 외래키가 자식 테이블의 기본키에 포함됩니다 (실선). 비식별: 일반 컬럼으로 들어갑니다 (점선).</p>
+  <div class="lbl">MongoDB로 내보낼 때</div>
+  <div class="seg">
+    <button class="${r.mongo !== 'embed' ? 'on' : ''}" data-act="mongo" data-v="ref">참조</button>
+    <button class="${r.mongo === 'embed' ? 'on' : ''}" data-act="mongo" data-v="embed"${r.from === r.to ? ' disabled' : ''}>내장</button>
+  </div>
+  <p class="muted">${r.mongo === 'embed' ? `<b>${esc(c.physical)}</b>가 <b>${esc(p.physical)}</b> 문서 안에 ${['z-1', 'o-1', '1'].includes(r.card) ? '하위 문서' : '배열'}로 들어가고, 따로 컬렉션을 만들지 않습니다.` : `<b>${esc(c.physical)}</b>.${esc(r.cols.map((x) => c.columns.find((k) => k.id === x.child)?.physical).filter(Boolean).join(', ') || '외래키')} 필드가 <b>${esc(p.physical)}</b> 문서를 가리킵니다.`}</p>
   <div class="lbl">외래키 컬럼</div><ul class="plain">${pairs || '<li class="muted">부모 테이블에 기본키가 없습니다.</li>'}</ul>
   <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>관계 삭제</button></div>
 </div>`;
@@ -1759,6 +1813,11 @@ function panelShape(x) {
   <label>메서드 (한 줄에 하나)<textarea data-k="s.methods" rows="4" class="mono">${esc(x.methods || '')}</textarea></label>` : ''}
   ${x.kind === 'swimlane' ? `<label>레인 (한 줄에 하나, 위에서부터)<textarea data-k="s.lanes" rows="4">${esc(laneList(x).join('\n'))}</textarea></label>
   <div class="row-btns"><button class="btn" data-act="laneadd"><span class="material-icons">add</span>레인 추가</button></div>` : ''}
+  ${x.kind === 'frame' ? `<label>첫 구획 조건<input data-k="s.guard" value="${esc(x.guard || '')}" placeholder="예: [비밀번호 맞음]"></label>
+  <div class="lbl">구분선 (alt · par 구획)</div>
+  ${frameOps(x).map((o, i) => `<div class="fr-op-row"><span class="muted">${i + 2}</span><input data-k="s.op" data-op="${i}" value="${esc(o.text)}" placeholder="[else]" aria-label="${i + 2}번째 구획 조건"><button class="mini" data-act="fropdel" data-i="${i}" title="구분선 지우기"><span class="material-icons">close</span></button></div>`).join('')}
+  <div class="row-btns"><button class="btn" data-act="fropadd"><span class="material-icons">horizontal_rule</span>구분선 추가</button></div>
+  <p class="muted">구분선은 캔버스에서 위아래로 끌어 옮기고, 조건 글자는 더블클릭해서 고칠 수 있습니다.</p>` : ''}
   ${canRotate(x) ? `<div class="row2 rot-row"><label>회전 (°)<input type="number" data-k="s.rot" value="${x.rot || 0}" step="15"></label><span class="rot-btns"><button class="btn icon" data-act="srot" data-deg="-90" title="왼쪽으로 90°"><span class="material-icons">rotate_left</span></button><button class="btn icon" data-act="srot" data-deg="90" title="오른쪽으로 90°"><span class="material-icons">rotate_right</span></button><button class="btn icon" data-act="srot" data-deg="0" title="회전 없애기"><span class="material-icons">restart_alt</span></button></span></div>` : ''}
   ${x.kind === 'icon' ? `<div class="lbl">아이콘</div><div class="icon-grid">${ICONS.map((i) => `<button class="${i === x.icon ? 'on' : ''}" data-act="sicon" data-icon="${i}" title="${i}"><span class="material-icons">${i}</span></button>`).join('')}</div>` : ''}
   ${kinds.length > 1 ? `<label>모양<select data-k="s.kind">${kinds.map(([k, v]) => `<option value="${k}"${k === x.kind ? ' selected' : ''}>${v.label}</option>`).join('')}</select></label>` : ''}
@@ -2235,6 +2294,7 @@ function applyField(el) {
     const f = k.slice(2);
     if (f === 'w' || f === 'h') { const n = Math.round(+val); if (n >= 8) x[f] = n; }
     else if (f === 'rot') { const n = ((Math.round(+val) % 360) + 360) % 360; if (n) x.rot = n; else delete x.rot; }
+    else if (f === 'op') { const i = +el.dataset.op; x.ops = frameOps(x); if (x.ops[i]) x.ops[i].text = String(val); }
     else if (f === 'lanes') { const ls = String(val).split('\n').map((y) => y.trim()).filter(Boolean); x.lanes = ls.length ? ls : ['레인']; }
     else if (f === 'text' && isClassLike(x)) x.text = String(val).replace(/\n+/g, ' ');
     else x[f] = val;
@@ -2318,6 +2378,15 @@ function wirePanel() {
       case 'dupsel': duplicateSelection(); break;
       case 'sicon': mutate('Change icon', () => { const x = shapeById(sel.ids[0]); if (x) x.icon = b.dataset.icon; }); break;
       case 'srot': mutate('Rotate shape', () => { const x = shapeById(sel.ids[0]); if (!x) return; const d = +b.dataset.deg; const n = d ? (((x.rot || 0) + d) % 360 + 360) % 360 : 0; if (n) x.rot = n; else delete x.rot; }); renderPanel(); break;
+      case 'fropadd': mutate('Add separator', () => {
+        const x = shapeById(sel.ids[0]); if (!x) return;
+        const ops = frameOps(x);
+        const top = ops.length ? ops[ops.length - 1].y : FR_OP_MIN;
+        let y = snapV(top + (x.h - top) / 2);
+        if (x.h - top < 70) { x.h = snapV(top + 120); y = snapV(top + 60); }
+        x.ops = [...ops, { y, text: '[else]' }];
+      }); renderPanel(); break;
+      case 'fropdel': mutate('Delete separator', () => { const x = shapeById(sel.ids[0]); if (!x) return; x.ops = frameOps(x).filter((_, i) => i !== +b.dataset.i); if (!x.ops.length) delete x.ops; }); renderPanel(); break;
       case 'laneadd': mutate('Add lane', () => { const x = shapeById(sel.ids[0]); if (!x) return; const ls = laneList(x); x.lanes = [...ls, `레인 ${ls.length + 1}`]; x.h += Math.round((x.h - 30) / ls.length); }); renderPanel(); break;
       case 'sfront': case 'sback': mutate('Reorder', () => {
         const x = shapeById(sel.ids[0]); if (!x) return;
@@ -2334,6 +2403,7 @@ function wirePanel() {
       case 'dupTable': duplicateTable(t); break;
       case 'selrel': select('rel', [b.dataset.rel]); break;
       case 'card': mutate('Change cardinality', () => { r.card = b.dataset.card; }); break;
+      case 'mongo': mutate('Change MongoDB mapping', () => { if (b.dataset.v === 'embed' && r.from !== r.to) r.mongo = 'embed'; else delete r.mongo; }); renderPanel(); break;
       case 'ident': mutate('Change relation type', () => {
         const on = b.dataset.v === '1';
         if (r.identifying && !on) { const child = tableById(r.to); for (const p of r.cols) { const c = child.columns.find((x) => x.id === p.child); if (c) c.pk = false; } }
@@ -2667,7 +2737,7 @@ const DIALECTS = [['mysql', 'MySQL / MariaDB'], ['postgresql', 'PostgreSQL'], ['
 function exportDialog(tab = 'sql') {
   const hasTables = D.tables.length > 0;
   const body = modal('내보내기', `
-  <div class="tabs"><button data-tab="sql">SQL DDL</button><button data-tab="ts">TypeScript</button><button data-tab="img">이미지 (PNG)</button><button data-tab="xls">엑셀 (.xlsx)</button><button data-tab="json">백업 (JSON)</button></div>
+  <div class="tabs"><button data-tab="sql">SQL DDL</button><button data-tab="ts">TypeScript</button><button data-tab="mongo">MongoDB</button><button data-tab="img">이미지 (PNG)</button><button data-tab="xls">엑셀 (.xlsx)</button><button data-tab="json">백업 (JSON)</button></div>
   <div data-pane="sql">
     <div class="opts">
       <label>데이터베이스 <select id="exDialect">${DIALECTS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
@@ -2686,6 +2756,18 @@ function exportDialog(tab = 'sql') {
     <p class="muted">테이블마다 TypeScript interface를 만듭니다. NOT NULL이 아닌 컬럼은 선택 속성(<code>?</code>)과 <code>| null</code>이 됩니다.</p>
     <textarea id="exTs" class="code" spellcheck="false" readonly></textarea>
     <div class="row-btns"><button class="btn primary" id="exTsCopy"><span class="material-icons">content_copy</span>복사</button>${DL ? '<button class="btn" id="exTsDl"><span class="material-icons">download</span>.ts 다운로드 (zip)</button>' : ''}</div>
+  </div>
+  <div data-pane="mongo" hidden>
+    <p class="muted">테이블마다 컬렉션 하나를 만듭니다. 관계는 기본으로 참조(외래키 필드 + 인덱스)가 되고, 관계 속성에서 <b>내장</b>으로 바꾸면 자식 테이블이 부모 문서 안에 배열(…많음) 또는 하위 문서(…하나)로 들어갑니다.</p>
+    <div class="opts">
+      <label>형식 <select id="exMgFmt"><option value="shell">$jsonSchema (mongosh 스크립트)</option><option value="mongoose">Mongoose 스키마</option><option value="example">문서 모양 예시</option></select></label>
+      <label class="chk"><input type="checkbox" id="exMgId" checked> 단일 PK를 _id로</label>
+      <label class="chk"><input type="checkbox" id="exMgIdx" checked> 참조 필드 인덱스</label>
+      <label class="chk"><input type="checkbox" id="exMgCmt" checked> 설명(논리명·주석)</label>
+      <label class="chk"><input type="checkbox" id="exMgOnly"${sel.type === 'table' && sel.ids.length ? '' : ' disabled'}> 선택한 테이블만</label>
+    </div>
+    <textarea id="exMg" class="code" spellcheck="false" readonly></textarea>
+    <div class="row-btns"><button class="btn primary" id="exMgCopy"><span class="material-icons">content_copy</span>복사</button>${DL ? '<button class="btn" id="exMgDl"><span class="material-icons">download</span>다운로드 (zip)</button>' : ''}</div>
   </div>
   <div data-pane="img" hidden>
     <p class="muted">다이어그램 전체를 PNG 이미지로 저장합니다. 선택 표시와 핸들은 빠집니다.</p>
@@ -2717,8 +2799,23 @@ function exportDialog(tab = 'sql') {
   };
   gen();
   body.querySelector('#exTs').value = typescript(D);
+  const mgFmt = body.querySelector('#exMgFmt');
+  mgFmt.value = D.settings.mongoFormat || 'shell';
+  const genMongo = () => {
+    const o = {
+      idFromPk: body.querySelector('#exMgId').checked,
+      refIndexes: body.querySelector('#exMgIdx').checked,
+      comments: body.querySelector('#exMgCmt').checked,
+      only: body.querySelector('#exMgOnly').checked && sel.type === 'table' ? new Set(sel.ids) : null,
+    };
+    body.querySelector('#exMg').value = mgFmt.value === 'mongoose' ? mongoose(D, o) : mgFmt.value === 'example' ? mongoExamples(D, o) : mongoShell(D, o);
+    body.querySelector('#exMgIdx').disabled = mgFmt.value === 'example';
+  };
+  genMongo();
   body.addEventListener('change', (e) => {
     if (e.target === sel1) { D.settings.dialect = sel1.value; save(); }
+    if (e.target === mgFmt) { D.settings.mongoFormat = mgFmt.value; save(); }
+    if (e.target.id?.startsWith('exMg')) { genMongo(); return; }
     if (e.target.id === 'exScale') return;
     gen();
   });
@@ -2738,6 +2835,12 @@ function exportDialog(tab = 'sql') {
     try { await navigator.clipboard.writeText(ta.value); toast(msg); } catch { ta.select(); document.execCommand('copy'); toast(msg); }
   };
   body.querySelector('#exCopy').addEventListener('click', () => copy(body.querySelector('#exOut'), 'SQL을 복사했습니다.'));
+  body.querySelector('#exMgCopy').addEventListener('click', () => copy(body.querySelector('#exMg'), 'MongoDB 코드를 복사했습니다.'));
+  body.querySelector('#exMgDl')?.addEventListener('click', () => {
+    const f = mgFmt.value, ext = f === 'example' ? 'json' : 'js';
+    const nm = `${fileBase()}_${f === 'mongoose' ? 'mongoose_models' : f === 'example' ? 'mongo_examples' : 'mongo_schema'}`;
+    download(`${nm}.zip`, zip([{ name: `${nm}.${ext}`, data: body.querySelector('#exMg').value }]));
+  });
   body.querySelector('#exTsCopy').addEventListener('click', () => copy(body.querySelector('#exTs'), 'TypeScript를 복사했습니다.'));
   // .sql and .ts are not downloadable file types here, so they travel inside a .zip
   body.querySelector('#exSave')?.addEventListener('click', () => download(`${fileBase()}_${sel1.value}.zip`, zip([{ name: `${fileBase()}_${sel1.value}.sql`, data: body.querySelector('#exOut').value }])));
@@ -2759,7 +2862,7 @@ function exportDialog(tab = 'sql') {
 
 function importDialog() {
   const body = modal('가져오기', `
-  <p class="muted">CREATE TABLE 문(MySQL, PostgreSQL, Oracle)을 붙여 넣거나 .sql / .json 백업 파일을 여세요. 외래키는 관계가 되고, 컬럼 주석은 논리명이 됩니다.</p>
+  <p class="muted">CREATE TABLE 문(MySQL, PostgreSQL, Oracle, SQL Server, SQLite)을 붙여 넣거나 .sql / .json 백업 파일을 여세요. 외래키는 관계가 되고, 컬럼 주석은 논리명이 됩니다.</p>
   <textarea id="imIn" class="code" spellcheck="false" placeholder="CREATE TABLE member (\n  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  name VARCHAR(50) NOT NULL COMMENT '이름'\n);"></textarea>
   <div class="opts">
     <label class="btn file"><span class="material-icons">folder_open</span>파일 열기<input type="file" id="imFile" accept=".sql,.txt,.json,.ddl" hidden></label>
@@ -2853,6 +2956,25 @@ function applyImport(res, mode) {
   normalize();
 }
 
+// a small JPEG (cover-cropped to 320x200) for gallery cards
+function thumbFrom(url) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => {
+      const W = 320, H = 200, c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      const g = c.getContext('2d');
+      g.fillStyle = canvasBg(); g.fillRect(0, 0, W, H);
+      const k = Math.max(W / img.width, H / img.height);
+      const w = img.width * k, h = img.height * k;
+      g.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
+      URL.revokeObjectURL(url);
+      res(c.toDataURL('image/jpeg', 0.72));
+    };
+    img.onerror = rej;
+    img.src = url;
+  });
+}
 function settingsDialog() {
   const show = showOf(D);
   const chip = (group, v, label, on) => `<button type="button" class="chip${on ? ' on' : ''}" data-g="${group}" data-v="${v}">${label}</button>`;
@@ -2864,6 +2986,15 @@ function settingsDialog() {
       <label class="field">태그 <input id="stTags" value="${esc((D.tags || []).join(', '))}" placeholder="쉼표로 구분 (예: 쇼핑몰, 과제)"></label>
       <label class="field">내보내기 기본 데이터베이스 <select id="stDialect">${DIALECTS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
     </section>
+    <section class="st-card"><h4>썸네일 이미지</h4>
+      <div class="st-thumb" id="stThumb">${D.thumb ? `<img src="${esc(D.thumb)}" alt="썸네일">` : '<span class="material-icons">image_not_supported</span><span>이미지 없음</span>'}</div>
+      <div class="row-btns"><label class="btn file"><span class="material-icons">upload</span>이미지 올리기<input type="file" id="stThumbFile" accept="image/*" hidden></label><button class="btn" id="stShot" type="button"><span class="material-icons">photo_camera</span>지금 화면 찍기</button><button class="btn" id="stThumbDel" type="button" title="썸네일 지우기"><span class="material-icons">delete_outline</span></button></div>
+      <p class="muted">팀 목록(갤러리)에 카드 미리보기로 보입니다.</p>
+    </section>
+    <section class="st-card"><h4>공개 범위</h4>
+      <div class="chips">${chip('share', 'private', '비공개', !team.shared)}${chip('share', 'team', '팀 공유', !!team.shared)}</div>
+      <p class="muted" id="stShareNote">${team.shared ? `팀 <b>${esc(team.teamName)}</b>에 공유 중입니다. 같은 팀 이름을 쓰는 사람이 열고 함께 편집합니다.` : '이 브라우저에만 저장되어 다른 사람은 볼 수 없습니다.'}${window.ACADEMY ? ' 처음 팀 이름은 수업 이름이라, 팀 공유는 수업 전체 갤러리에 올리는 것과 같습니다.' : ''}</p>
+    </section>
     <section class="st-card"><h4>보기</h4>
       <p class="st-l">시작 보기 모드</p>
       <div class="chips">${chip('view', 'both', '논리 + 물리', (D.view || 'both') === 'both')}${chip('view', 'logical', '논리', D.view === 'logical')}${chip('view', 'physical', '물리', D.view === 'physical')}</div>
@@ -2874,6 +3005,9 @@ function settingsDialog() {
       <div class="chips">${chip('theme', 'dark', '● 다크', D.settings.theme !== 'light')}${chip('theme', 'light', '○ 화이트', D.settings.theme === 'light')}</div>
       <label class="chk"><input type="checkbox" id="stGrid"${D.settings.grid ? ' checked' : ''}> 캔버스에 격자 표시</label>
       <label class="chk"><input type="checkbox" id="stSnap"${D.settings.snap ? ' checked' : ''}> 이동할 때 10px 격자에 맞추기</label>
+      <p class="st-l">캔버스 크기 (비우면 제한 없음)</p>
+      <div class="st-size"><input id="stCw" type="number" min="800" max="50000" step="100" placeholder="가로" value="${D.settings.canvas?.w || ''}"><span>×</span><input id="stCh" type="number" min="600" max="50000" step="100" placeholder="세로" value="${D.settings.canvas?.h || ''}"></div>
+      <p class="muted">크기를 정하면 경계선이 보이고, 옮길 때 그 안에서만 움직입니다. 줄여도 바깥에 있던 것의 위치는 그대로 보관됩니다.</p>
     </section>
   </div>
   <p class="muted">이 다이어그램 id: <span class="mono">${esc(DIAGRAM_ID)}</span></p>
@@ -2883,6 +3017,19 @@ function settingsDialog() {
     <button class="btn primary" id="stSave"><span class="material-icons">check</span>저장</button>
   </div>`, { wide: true });
   body.querySelector('#stDialect').value = D.settings.dialect || 'mysql';
+  let newThumb;
+  const showThumb = (u) => { newThumb = u; body.querySelector('#stThumb').innerHTML = u ? `<img src="${esc(u)}" alt="썸네일">` : '<span class="material-icons">image_not_supported</span><span>이미지 없음</span>'; };
+  body.querySelector('#stThumbFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try { showThumb(await thumbFrom(URL.createObjectURL(f))); } catch { toast('이미지를 읽지 못했어요.'); }
+  });
+  body.querySelector('#stShot').addEventListener('click', async () => {
+    const b = body.querySelector('#stShot'); b.disabled = true;
+    try { const blob = await exportPng(0.6); showThumb(await thumbFrom(URL.createObjectURL(blob))); } catch { toast('화면을 찍지 못했어요.'); }
+    b.disabled = false;
+  });
+  body.querySelector('#stThumbDel').addEventListener('click', () => showThumb(''));
   body.addEventListener('click', (e) => {
     const c = e.target.closest('.chip');
     if (!c) return;
@@ -2902,8 +3049,15 @@ function settingsDialog() {
       D.settings.grid = body.querySelector('#stGrid').checked;
       D.settings.snap = body.querySelector('#stSnap').checked;
       D.settings.dialect = body.querySelector('#stDialect').value;
+      const cw = Math.round(+body.querySelector('#stCw').value), ch = Math.round(+body.querySelector('#stCh').value);
+      if (cw >= 800 && ch >= 600) D.settings.canvas = { w: Math.min(cw, 50000), h: Math.min(ch, 50000) }; else delete D.settings.canvas;
+      if (newThumb !== undefined) D.thumb = newThumb;
     });
+    team.metaChanged?.();
+    const share = on('share')[0];
     closeModal();
+    if (share === 'team' && !team.shared) { if (team.teamName && team.shareNow) team.shareNow(); else team.dialog(); }
+    else if (share === 'private' && team.shared) { team.leaveShared?.(); toast('내 브라우저 다이어그램으로 돌아왔어요. 팀에 올린 사본은 팀 목록에 남아 있어요.', 4000); }
   });
   body.querySelector('#stReset')?.addEventListener('click', () => {
     const before = snap();
@@ -3108,6 +3262,7 @@ function runCmd(cmd) {
     case 'ai': aiDialog(); break;
     case 'notifs': notifMenu(); break;
     case 'settings': settingsDialog(); break;
+    case 'gallery': gallery.open(); break;
     case 'team': teamDialog(); break;
     case 'palette': paletteMenu(); break;
     case 'moreShapes': moreShapesMenu(document.querySelector('.more-btn')); break;

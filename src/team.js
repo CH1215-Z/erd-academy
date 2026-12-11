@@ -207,6 +207,9 @@ export function createTeam(ed) {
     });
   }
 
+  // what the gallery card shows besides the name
+  const galleryBits = (D) => ({ thumb: typeof D.thumb === 'string' && D.thumb.length < 120000 ? D.thumb : '', tags: (D.tags || []).slice(0, 12), desc: String(D.description || '').slice(0, 200) });
+  T.metaChanged = () => scheduleMeta();
   function scheduleMeta() {
     if (!T.shared || T.readOnly || metaTimer) return;
     const wait = Math.max(300, 4000 - (Date.now() - lastMetaAt));
@@ -215,9 +218,9 @@ export function createTeam(ed) {
       if (!T.shared || !loaded) return;
       const D = ed.getD();
       const m = { name: String(D.name || '이름 없는 다이어그램').slice(0, 120), tables: D.tables.length, shapes: (D.shapes || []).length,
-        updatedBy: T.nick || '이름 없음', updatedAt: Date.now(), client: CLIENT, v: 2 };
+        updatedBy: T.nick || '이름 없음', updatedAt: Date.now(), client: CLIENT, v: 2, ...galleryBits(D) };
       const prev = T.meta || {};
-      if (prev.name === m.name && prev.tables === m.tables && prev.shapes === m.shapes && prev.v === 2 && Date.now() - (prev.updatedAt || 0) < 60000) return;
+      if (prev.name === m.name && prev.tables === m.tables && prev.shapes === m.shapes && prev.thumb === m.thumb && String(prev.tags) === String(m.tags) && prev.desc === m.desc && prev.v === 2 && Date.now() - (prev.updatedAt || 0) < 60000) return;
       lastMetaAt = Date.now();
       T.meta = m;
       parentRef(T.shared.id).set(m).catch(() => {});
@@ -352,6 +355,8 @@ export function createTeam(ed) {
   }
   T.leave = leave;
   T.openDiagram = (id) => open(id);
+  T.shareNow = () => shareCurrent();
+  T.leaveShared = () => { if (T.shared) leave(); };
   // a personal copy of a team diagram, to keep or to start from
   T.copyToMine = async (id) => {
     try {
@@ -371,7 +376,7 @@ export function createTeam(ed) {
     const D = ed.getD();
     const copy = JSON.parse(JSON.stringify(D));
     delete copy.viewport;
-    const m = { name: String(D.name || '이름 없는 다이어그램').slice(0, 120), tables: D.tables.length, shapes: (D.shapes || []).length, updatedBy: T.nick || '이름 없음', updatedAt: Date.now(), client: CLIENT, v: 2 };
+    const m = { name: String(D.name || '이름 없는 다이어그램').slice(0, 120), tables: D.tables.length, shapes: (D.shapes || []).length, updatedBy: T.nick || '이름 없음', updatedAt: Date.now(), client: CLIENT, v: 2, ...galleryBits(D) };
     try {
       await parentRef(id).set(m);
     } catch (e) {
@@ -409,7 +414,8 @@ export function createTeam(ed) {
     T.list = []; T.listLoaded = false;
     if (!T.db || !tk()) return;
     unsubList = T.db.collection(`teams/${tk()}/diagrams`).orderBy('updatedAt', 'desc').limit(200).onSnapshot((snap) => {
-      T.list = snap.docs.map((d) => { const x = d.data() || {}; return { id: d.id, name: x.name, tables: x.tables, shapes: x.shapes, updatedBy: x.updatedBy, updatedAt: x.updatedAt }; });
+      T.list = snap.docs.map((d) => { const x = d.data() || {}; return { id: d.id, name: x.name, tables: x.tables, shapes: x.shapes, updatedBy: x.updatedBy, updatedAt: x.updatedAt, thumb: x.thumb || '', tags: Array.isArray(x.tags) ? x.tags : [], desc: x.desc || '' }; });
+      ed.galleryChanged?.();
       if (!snap.metadata.fromCache) T.listLoaded = true;
       refreshDialog();
     }, () => { T.listLoaded = true; refreshDialog(); });

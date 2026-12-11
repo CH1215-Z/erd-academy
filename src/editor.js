@@ -3389,12 +3389,22 @@ async function share() {
 }
 
 function newDiagramDialog() {
-  let lastDb = 'mysql';
-  try { lastDb = localStorage.getItem('erd:newDialect') || D.settings?.dialect || 'mysql'; } catch { /* storage off */ }
+  let lastDb = 'mysql', lastScope = 'private';
+  try { lastDb = localStorage.getItem('erd:newDialect') || D.settings?.dialect || 'mysql'; lastScope = localStorage.getItem('erd:newScope') || 'private'; } catch { /* storage off */ }
+  // sharing needs the team store and a team (the class, on the academy site)
+  const teamWord = window.ACADEMY ? '수업' : '팀';
+  const canTeam = !!(team.db && team.teamName && !team.readOnly);
+  const teamWhy = !team.db ? '이 페이지에서는 팀 공유를 쓸 수 없어요.' : !team.teamName ? '먼저 아래 "팀 공유"에서 팀에 참여하세요.' : team.readOnly ? '지금은 읽기 전용이라 올릴 수 없어요.' : '';
+  const scope = canTeam ? lastScope : 'private';
   const body = modal('새 다이어그램', `<div class="nd-form">
     <label class="field">제목 <input id="ndName" maxlength="100" placeholder="비우면 템플릿 이름" autocomplete="off"></label>
     <label class="field">태그 <input id="ndTags" placeholder="예: 3반, 게시판 (쉼표로 구분)" autocomplete="off"></label>
     <label class="field">데이터베이스 <select id="ndDb">${DIALECTS.map(([v, n]) => `<option value="${v}"${v === lastDb ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
+  </div>
+  <div class="nd-scope" role="radiogroup" aria-label="공개 범위">
+    <span class="nd-lab">공개 범위</span>
+    <label class="nd-opt"><input type="radio" name="ndScope" value="private"${scope === 'private' ? ' checked' : ''}><span class="material-icons">lock</span><span><b>비공개</b><small>이 브라우저에만 저장</small></span></label>
+    <label class="nd-opt${canTeam ? '' : ' off'}"${canTeam ? '' : ` title="${esc(teamWhy)}"`}><input type="radio" name="ndScope" value="team"${scope === 'team' ? ' checked' : ''}${canTeam ? '' : ' disabled'}><span class="material-icons">groups</span><span><b>${teamWord} 공유</b><small>${canTeam ? `${esc(team.teamName)} ${window.ACADEMY ? '갤러리에 올리고' : '팀원과'} 함께 편집` : esc(teamWhy)}</small></span></label>
   </div>
   <p class="muted">무엇을 그릴지 고르세요. 어떤 종류든 왼쪽 맨 위 버튼으로 도구 모음을 바꿔 한 캔버스에 섞어 그릴 수 있습니다.</p>
   <div class="tpl-grid">${TEMPLATES.map((t) => `<button class="tpl" data-tpl="${t.key}"><span class="material-icons">${t.icon}</span><b>${t.label}</b><small>${t.desc}</small></button>`).join('')}</div>
@@ -3406,7 +3416,8 @@ function newDiagramDialog() {
     const name = body.querySelector('#ndName').value.trim();
     const tags = body.querySelector('#ndTags').value.split(/[,\n]/).map((x) => x.trim().replace(/^#+/, '').trim()).filter(Boolean);
     const db = body.querySelector('#ndDb').value;
-    try { localStorage.setItem('erd:newDialect', db); } catch { /* storage off */ }
+    const share = canTeam && body.querySelector('input[name=ndScope]:checked')?.value === 'team';
+    try { localStorage.setItem('erd:newDialect', db); if (canTeam) localStorage.setItem('erd:newScope', share ? 'team' : 'private'); } catch { /* storage off */ }
     closeModal();
     if (team.shared) team.leave();
     const before = snap();
@@ -3420,7 +3431,9 @@ function newDiagramDialog() {
     sel = { type: null, ids: [] };
     setPalette(D.kind, { remember: false });
     renderAll(); fit();
-    toast(`${name || t.label}을(를) 시작했습니다. Ctrl+Z로 이전 다이어그램을 되돌릴 수 있습니다.`, 3500);
+    // shared: it goes up as a new team diagram (the team share toast follows); this browser keeps its copy too
+    if (share) team.shareNow();
+    else toast(`${name || t.label}을(를) 시작했습니다. Ctrl+Z로 이전 다이어그램을 되돌릴 수 있습니다.`, 3500);
   });
 }
 

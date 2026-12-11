@@ -1,5 +1,5 @@
 // Starting points for the "new diagram" dialog. Each returns a fresh diagram body.
-import { getSample } from './samples.js';
+import { getSample, defaultDomains } from './samples.js';
 
 const S = (id, kind, x, y, w, h, text, extra = {}) => ({ id, kind, x, y, w, h, text, fill: 'white', stroke: 'default', ...extra });
 const L = (id, from, to, extra = {}) => ({ id, from, to, route: 'elbow', dash: false, start: 'none', end: 'arrow', label: '', color: 'default', fromPort: '', toPort: '', ...extra });
@@ -85,7 +85,7 @@ function arch() {
 }
 
 export const TEMPLATES = [
-  { key: 'erd', icon: 'table_chart', label: '빈 ERD', desc: '테이블과 관계로 데이터베이스 설계', make: () => base('Untitled', 'erd') },
+  { key: 'erd', icon: 'table_chart', label: '빈 ERD', desc: '테이블과 관계로 데이터베이스 설계', make: () => ({ ...base('Untitled', 'erd'), domains: defaultDomains() }) },
   { key: 'erdSample', icon: 'storage', label: 'ERD 예시', desc: '쇼핑몰 예시 테이블 9개', make: () => ({ ...getSample('A2soSyPB2aE2CwXWR'), kind: 'erd' }) },
   { key: 'flow', icon: 'account_tree', label: '플로차트', desc: '처리·판단·입출력 흐름', make: flow },
   { key: 'seq', icon: 'view_week', label: '시퀀스 다이어그램', desc: '참여자 사이에 오가는 메시지 순서', make: seq },

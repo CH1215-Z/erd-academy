@@ -592,3 +592,14 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 .gl-acts { display: flex; gap: 6px; align-items: center; margin-top: auto; padding-top: 8px; }
 .gl-empty { grid-column: 1 / -1; text-align: center; color: #ffffff80; padding: 48px 0; }
 @media (max-width: 600px) { .gl-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); } .modal.gallery { height: auto; } }
+
+/* table link handle and the relation kind menu */
+.tlink { position: absolute; width: 18px; height: 18px; border-radius: 50%; background: #7c5cf0; color: #fff; display: grid; place-items: center; cursor: crosshair; box-shadow: 0 0 0 2px #1d1d1d; }
+.tlink:hover { background: #9a80ff; transform: scale(1.15); }
+.tlink .material-icons { font-size: 13px; transform: rotate(-45deg); }
+.rel-pop { position: fixed; z-index: 1600; width: 240px; background: #2c2c2c; border: 1px solid #ffffff26; border-radius: 10px; padding: 6px; box-shadow: rgba(0,0,0,.6) 0 10px 30px -10px; display: flex; flex-direction: column; gap: 4px; }
+.rel-pop .rp-h { font-size: 12px; color: #aaa; padding: 4px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rel-pop button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 8px 10px; border: 1px solid transparent; border-radius: 8px; background: #1b1b1b; color: #fff; cursor: pointer; }
+.rel-pop button:hover, .rel-pop button:focus-visible { border-color: #8b7cf6; background: #3b3170; outline: none; }
+.rel-pop button[disabled] { opacity: .45; cursor: not-allowed; }
+.rel-pop button small { color: #aaa; font-size: 11.5px; }

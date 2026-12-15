@@ -4,6 +4,7 @@
 // never overwrite each other; two edits to the same item are merged field by field.
 // Cursors, selections and drags travel through the room, live. Nothing here is a login.
 
+import { directoryMarkup } from './teamDirectory.js';
 import { merge3 } from './model.js';
 
 const ls = {
@@ -20,14 +21,6 @@ const MAX_ITEM = 240 * 1024;
 const PARALLEL = 6;
 const COLORS = ['#ff6b6b', '#4dabf7', '#51cf66', '#fcc419', '#cc5de8', '#ff922b', '#22b8cf', '#f06595'];
 export const colorOf = (s) => COLORS[[...String(s || '')].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % COLORS.length];
-
-function ago(t) {
-  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
-  if (s < 60) return '방금 전';
-  if (s < 3600) return `${Math.floor(s / 60)}분 전`;
-  if (s < 86400) return `${Math.floor(s / 3600)}시간 전`;
-  return new Date(t).toLocaleDateString();
-}
 
 export function createTeam(ed) {
   const T = {
@@ -46,6 +39,9 @@ export function createTeam(ed) {
   let base = new Map(), sent = new Map(), inflight = new Set(), order = new Map();
   let loaded = false, flushTimer = null, metaTimer = null, lastMetaAt = 0, deferred = [], liveSeen = new Map();
   let errorShown = false;
+  // Keep the common base for two writes that commit before either broadcast arrives.
+  const revisions = new Map(), lastWrites = new Map();
+  let sequence = 0;
 
   const tk = () => (T.teamName ? teamKey(T.teamName) : null);
   const parentRef = (id) => T.db.doc(`teams/${tk()}/diagrams/${id}`);
@@ -57,7 +53,7 @@ export function createTeam(ed) {
 
   const others = () => here().filter((p) => !p.sameTab).length;
   T.status = () => {
-    if (!T.shared) return 'Saved in this browser';
+    if (!T.shared) return '이 브라우저에 저장됨';
     if (!loaded) return '팀 다이어그램을 불러오는 중…';
     if (T.readOnly) return window.ACADEMY ? '읽기 전용 (수업 잠김)' : '읽기 전용 (수정 권한 없음)';
     if (inflight.size || flushTimer) return '실시간 저장 중…';
@@ -77,7 +73,17 @@ export function createTeam(ed) {
     return T.shared ? T.peers.filter((p) => p.kind === 'viewer' && p.presence && p.presence.team === tk() && p.presence.dia === T.shared.id) : [];
   }
   const nickOf = (p) => (typeof p.presence.nick === 'string' && p.presence.nick ? p.presence.nick.slice(0, 24) : '이름 없음');
+  function teamPeople() {
+    return T.peers.filter(p => p.presence?.team === tk() && p.presence.nick).map(p => ({
+      nick: nickOf(p), dia: p.presence.dia, table: p.presence.edit?.table,
+    }));
+  }
+  let lastPeople = '';
   function renderPeers() {
+    const people = JSON.stringify(teamPeople());
+    if (people !== lastPeople) { lastPeople = people; refreshDialog(); }
+    const count = document.getElementById('teamCount');
+    if (count) count.textContent = T.shared ? String(here().length || 1) : '';
     const el = document.getElementById('peers');
     if (el) {
       el.textContent = '';
@@ -91,7 +97,9 @@ export function createTeam(ed) {
           const c = document.createElement('span');
           c.className = 'peer' + (p.sameTab ? ' me' : '');
           const n = nickOf(p);
-          c.textContent = p.sameTab ? `${n} (나)` : n;
+          const editing = p.presence.edit?.table;
+          c.textContent = (p.sameTab ? `${n} (나)` : n) + (editing ? ` · ${editing}` : '');
+          c.title = editing ? `${n} · ${editing} 편집 중` : n;
           c.style.setProperty('--pc', colorOf(n + (p.peer || '')));
           el.appendChild(c);
         }
@@ -102,7 +110,7 @@ export function createTeam(ed) {
       const cur = Array.isArray(p.presence.cur) && p.presence.cur.length === 2 && p.presence.cur.every(Number.isFinite) ? p.presence.cur : null;
       const s = p.presence.sel;
       const sel = s && typeof s.type === 'string' && Array.isArray(s.ids) ? { type: s.type, ids: s.ids.filter((x) => typeof x === 'string').slice(0, 50) } : null;
-      return { nick: n, color: colorOf(n + (p.peer || '')), cur, sel };
+      return { nick: n, color: colorOf(n + (p.peer || '')), cur, sel, edit: p.presence.edit };
     }));
     if (T.shared) status();
   }
@@ -117,6 +125,7 @@ export function createTeam(ed) {
     const wait = Math.max(0, 90 - (Date.now() - presAt));
     if (wait) presTimer = setTimeout(send, wait); else send();
   }
+  T.editing = edit => { if (T.shared) presence({ edit }); };
   T.cursor = (x, y) => { if (T.shared) presence({ cur: x == null ? null : [Math.round(x), Math.round(y)] }); };
   T.selection = (sel) => { if (T.shared) presence({ sel: sel && sel.type ? { type: sel.type, ids: sel.ids.slice(0, 50) } : null }); };
 
@@ -176,8 +185,8 @@ export function createTeam(ed) {
   }
 
   function write(key, L) {
-    const diaId = T.shared.id;
-    const ref = itemsCol(diaId).doc(key);
+    const session = T.shared;
+    const ref = itemsCol(session.id).doc(key);
     if (L !== undefined && L.length > MAX_ITEM) {
       if (!errorShown) { ed.toast('항목 하나가 너무 커서 팀에 저장할 수 없습니다 (240KB 초과).', 5000); errorShown = true; }
       return;
@@ -185,15 +194,19 @@ export function createTeam(ed) {
     if (!order.has(key)) order.set(key, Date.now() + Math.random());
     inflight.add(key);
     sent.set(key, L ?? null);
+    const rev = CLIENT + ':' + ++sequence;
+    const prev = revisions.get(key) || '';
+    if (L !== undefined) lastWrites.set(key, { rev, prev, before: base.get(key) });
     const p = L === undefined ? ref.delete()
-      : ref.set({ s: L, k: key.split('~')[0], by: T.nick || '이름 없음', at: Date.now(), c: CLIENT, o: order.get(key) });
+      : ref.set({ s: L, rev, prev, k: key.split('~')[0], by: T.nick || '이름 없음', at: Date.now(), c: CLIENT, o: order.get(key) });
     p.then(() => {
+      if (T.shared !== session) return;
       inflight.delete(key);
-      if (T.shared && T.shared.id === diaId) { if (sent.get(key) === (L ?? null) && L !== undefined) base.set(key, L); T.queuePush(); }
+      T.queuePush();
     }).catch((e) => {
+      if (T.shared !== session) return;
       inflight.delete(key);
       sent.delete(key);
-      if (!T.shared || T.shared.id !== diaId) return;
       const code = e && e.code;
       if (code === 'invalid_argument') {
         T.readOnly = true;
@@ -217,7 +230,7 @@ export function createTeam(ed) {
       metaTimer = null;
       if (!T.shared || !loaded) return;
       const D = ed.getD();
-      const m = { name: String(D.name || '이름 없는 다이어그램').slice(0, 120), tables: D.tables.length, shapes: (D.shapes || []).length,
+      const m = { createdBy: T.meta?.createdBy || null, name: String(D.name || '이름 없는 다이어그램').slice(0, 120), tables: D.tables.length, shapes: (D.shapes || []).length,
         updatedBy: T.nick || '이름 없음', updatedAt: Date.now(), client: CLIENT, v: 2, ...galleryBits(D) };
       const prev = T.meta || {};
       if (prev.name === m.name && prev.tables === m.tables && prev.shapes === m.shapes && prev.thumb === m.thumb && String(prev.tags) === String(m.tags) && prev.desc === m.desc && prev.v === 2 && Date.now() - (prev.updatedAt || 0) < 60000) return;
@@ -237,6 +250,8 @@ export function createTeam(ed) {
       const data = ch.doc.data() || {};
       if (ch.type === 'removed') {
         const B = base.get(key);
+        revisions.delete(key);
+        lastWrites.delete(key);
         base.delete(key);
         if (sent.get(key) === null) { sent.delete(key); continue; }
         const L = cur.get(key);
@@ -246,11 +261,28 @@ export function createTeam(ed) {
       const s = typeof data.s === 'string' ? data.s : null;
       if (s == null) continue;
       if (Number.isFinite(data.o)) order.set(key, data.o);
-      if (data.c === CLIENT) { base.set(key, s); if (sent.get(key) === s) sent.delete(key); continue; }
+      const previousRev = revisions.get(key);
+      revisions.set(key, data.rev || `${data.c}:${data.at}`);
+      if (data.c === CLIENT && sent.get(key) === s) {
+        base.set(key, s);
+        sent.delete(key);
+        continue;
+      }
       const L = cur.get(key);
       const B = base.get(key);
       base.set(key, s);
       if (L === s) continue;
+      const mine = lastWrites.get(key);
+      if (mine && mine.rev === previousRev && mine.prev === data.prev && mine.before && L) {
+        // Acknowledging our own save advanced base, but this peer still edited its predecessor.
+        // Both clients must use the same order when the same field changed twice.
+        try {
+          const [first, second] = mine.rev > data.rev ? [L, s] : [s, L];
+          const merged = merge3(JSON.parse(mine.before), JSON.parse(first), JSON.parse(second));
+          out.push([key, JSON.stringify(merged)]);
+          continue;
+        } catch { /* fall through to ordinary reconciliation for legacy items */ }
+      }
       // the final position of something we watched being dragged: take it as it is
       if (Date.now() - (liveSeen.get(key.slice(key.indexOf('~') + 1)) || 0) < 6000) { out.push([key, s]); continue; }
       if (L === undefined) {
@@ -290,6 +322,9 @@ export function createTeam(ed) {
 
   // ---------------------------------------------------------------- open / leave
   function closeSubs() {
+    clearTimeout(loadTimer);
+    revisions.clear();
+    lastWrites.clear();
     if (unsubItems) { unsubItems(); unsubItems = null; }
     if (unsubParent) { unsubParent(); unsubParent = null; }
     clearTimeout(flushTimer); flushTimer = null;
@@ -300,6 +335,7 @@ export function createTeam(ed) {
 
   async function open(id, quiet, seed) {
     if (!T.db || !tk()) return;
+    if (!T.shared) ed.saveLocal();
     closeSubs();
     T.shared = { id }; T.meta = null;
     ls.set(`erd:open:${tk()}`, id);
@@ -337,7 +373,7 @@ export function createTeam(ed) {
       }
       if (snap.exists) T.meta = { ...snap.data() };
     }, () => {});
-    chip(); presence({ cur: null, sel: null }); renderPeers();
+    chip(); presence({ cur: null, sel: null, edit: null }); renderPeers();
     ed.shareChanged?.();
     if (!quiet) ed.toast('팀 다이어그램을 열었습니다. 함께 보는 사람의 수정이 바로 반영됩니다.', 3000);
   }
@@ -349,8 +385,8 @@ export function createTeam(ed) {
     ed.resetHistory();
     ed.reloadLocal();
     ed.renderAll(); ed.fit();
-    ed.setSaved('Saved in this browser');
-    chip(); presence({ cur: null, sel: null }); renderPeers();
+    ed.setSaved('이 브라우저에 저장됨');
+    chip(); presence({ cur: null, sel: null, edit: null }); renderPeers();
     ed.shareChanged?.();
   }
   T.leave = leave;
@@ -360,13 +396,14 @@ export function createTeam(ed) {
   // a personal copy of a team diagram, to keep or to start from
   T.copyToMine = async (id) => {
     try {
+      const session = T.shared, team = tk();
       const snap = await itemsCol(id).limit(1000).get();
+      if (session !== T.shared || team !== tk()) return;
       const items = snap.docs.map((d) => [d.id, (d.data() || {}).s]).filter(([, v]) => typeof v === 'string');
       if (!items.length) { ed.toast('복사할 내용이 없습니다.'); return; }
       if (T.shared) leave();
       ed.copyFromTeam(items);
       ed.closeModal();
-      ed.toast('내 다이어그램으로 복사했습니다. 이 브라우저에 저장되고, 원본은 그대로입니다. (Ctrl+Z로 되돌리기)', 4000);
     } catch { ed.toast('복사하지 못했습니다. 잠시 뒤 다시 시도하세요.', 4000); }
   };
 
@@ -376,7 +413,7 @@ export function createTeam(ed) {
     const D = ed.getD();
     const copy = JSON.parse(JSON.stringify(D));
     delete copy.viewport;
-    const m = { name: String(D.name || '이름 없는 다이어그램').slice(0, 120), tables: D.tables.length, shapes: (D.shapes || []).length, updatedBy: T.nick || '이름 없음', updatedAt: Date.now(), client: CLIENT, v: 2, ...galleryBits(D) };
+    const m = { createdBy: T.nick || '이름 없음', name: String(D.name || '이름 없는 다이어그램').slice(0, 120), tables: D.tables.length, shapes: (D.shapes || []).length, updatedBy: T.nick || '이름 없음', updatedAt: Date.now(), client: CLIENT, v: 2, ...galleryBits(D) };
     try {
       await parentRef(id).set(m);
     } catch (e) {
@@ -388,6 +425,7 @@ export function createTeam(ed) {
     }
     // the local copy stays as it was; we continue on the shared one, whose items go out once it has loaded
     await open(id, true, copy);
+    T.meta = m;
     ed.toast(`"${m.name}"을(를) 팀 ${T.teamName}에 공유했습니다. 같은 팀원이 열면 함께 편집할 수 있습니다.`, 3500);
   }
 
@@ -414,7 +452,7 @@ export function createTeam(ed) {
     T.list = []; T.listLoaded = false;
     if (!T.db || !tk()) return;
     unsubList = T.db.collection(`teams/${tk()}/diagrams`).orderBy('updatedAt', 'desc').limit(200).onSnapshot((snap) => {
-      T.list = snap.docs.map((d) => { const x = d.data() || {}; return { id: d.id, name: x.name, tables: x.tables, shapes: x.shapes, updatedBy: x.updatedBy, updatedAt: x.updatedAt, thumb: x.thumb || '', tags: Array.isArray(x.tags) ? x.tags : [], desc: x.desc || '' }; });
+      T.list = snap.docs.map((d) => { const x = d.data() || {}; return { id: d.id, createdBy: x.createdBy, name: x.name, tables: x.tables, shapes: x.shapes, updatedBy: x.updatedBy, updatedAt: x.updatedAt, thumb: x.thumb || '', tags: Array.isArray(x.tags) ? x.tags : [], desc: x.desc || '' }; });
       ed.galleryChanged?.();
       if (!snap.metadata.fromCache) T.listLoaded = true;
       refreshDialog();
@@ -434,44 +472,70 @@ export function createTeam(ed) {
       return;
     }
     if (!T.teamName) { box.innerHTML = '<p class="muted">닉네임과 팀 이름을 정하면 팀원과 다이어그램을 함께 편집할 수 있습니다.</p>'; return; }
-    const rows = T.list.map((d) => {
-      const cur = T.shared && T.shared.id === d.id;
-      const nt = Number(d.tables) || 0, ns = Number(d.shapes) || 0;
-      const what = ns && !nt ? `도형 ${ns}개` : ns ? `요소 ${nt + ns}개` : `테이블 ${nt}개`;
-      return `<li class="tm-row${cur ? ' cur' : ''}">
-        <div class="tm-main"><b>${esc(d.name || '이름 없음')}</b><small>${what} · ${esc(d.updatedBy || '이름 없음')} · ${d.updatedAt ? esc(ago(d.updatedAt)) : ''}</small></div>
-        ${cur ? '<span class="tm-cur">열려 있음</span>' : `<button class="btn" data-tm="open" data-id="${esc(d.id)}">열기</button>`}
-        <button class="btn" data-tm="copy" data-id="${esc(d.id)}" title="내 브라우저에 사본 만들기">복사</button>
-        <button class="btn danger" data-tm="del" data-id="${esc(d.id)}">${deleteArmed === d.id ? '정말 삭제' : '삭제'}</button></li>`;
-    }).join('');
-    box.innerHTML = `<h4 class="tm-h">팀 "${esc(T.teamName)}"의 다이어그램</h4>
-      ${rows ? `<ul class="plain tm-list">${rows}</ul>` : `<p class="muted">${T.listLoaded ? '아직 공유된 다이어그램이 없습니다.' : '불러오는 중…'}</p>`}
-      <div class="row-btns">
-        <button class="btn primary" data-tm="share"><span class="material-icons">cloud_upload</span>지금 다이어그램을 팀에 공유</button>
-        ${T.shared ? '<button class="btn" data-tm="leave"><span class="material-icons">computer</span>내 브라우저 다이어그램으로</button>' : ''}
-      </div>`;
+    const scroll = box.querySelector('.tm-list')?.scrollTop || 0;
+    const offset = box.querySelector('.tm-filters')?.scrollLeft || 0;
+    box.innerHTML = directoryMarkup(esc, T, teamPeople(), student, dlgBody.querySelector('#tmSearch').value, deleteArmed);
+    const list = box.querySelector('.tm-list');
+    if (list) list.scrollTop = scroll;
+    box.querySelector('.tm-filters').scrollLeft = offset;
+    dlgBody.querySelector('#tmName').textContent = T.teamName;
+    dlgBody.querySelector('[data-tm=share]').hidden = !!T.shared;
+    dlgBody.querySelector('[data-tm=leave]').hidden = !T.shared;
   }
 
+  // Keep the invite in the fragment so the hosting server never receives it.
+  async function copyLink(id) {
+    const body = dlgBody;
+    const url = new URL(location.pathname, location.origin);
+    const invite = new URLSearchParams({ diagram: id });
+    if (T.teamName !== window.ACADEMY?.cls) invite.set('team', T.teamName);
+    url.hash = invite.toString();
+    try {
+      await navigator.clipboard.writeText(url.href);
+      ed.toast('링크를 복사했어요. 같은 수업에 입장하면 프로젝트가 열립니다.');
+    } catch {
+      if (!body?.isConnected) return;
+      const input = body.querySelector('#tmLink');
+      input.hidden = false;
+      input.value = url.href;
+      input.focus(); input.select();
+      ed.toast('선택된 링크를 복사해 주세요.');
+    }
+  }
+
+  let student = '';
   T.dialog = () => {
     const esc = ed.esc;
-    dlgBody = ed.modal('팀 공유 · 실시간 동시 편집', `
-      <div class="tm-form">
-        <label class="field">닉네임 <input id="tmNick" maxlength="24" placeholder="예: 민수" value="${esc(T.nick)}" autocomplete="nickname"></label>
-        <label class="field">팀 이름 <input id="tmTeam" maxlength="40" placeholder="예: 백엔드팀" value="${esc(T.teamName)}" autocomplete="off"></label>
-        <div class="row-btns"><button class="btn primary" data-tm="join"><span class="material-icons">group_add</span>${T.teamName ? '변경' : '팀 참여'}</button></div>
+    student = '';
+    deleteArmed = null;
+    dlgBody = ed.modal('함께 편집하기', `
+      <div class="tm-head">
+        <div><small>현재 팀</small><strong id="tmName">${esc(T.teamName)}</strong></div>
+        <button class="btn primary" data-tm="share"><span class="material-icons">cloud_upload</span>지금 프로젝트 공유</button>
+        <button class="btn" data-tm="leave" hidden>내 작업으로 돌아가기</button>
       </div>
+      <input id="tmSearch" type="search" placeholder="학생 이름 또는 프로젝트 검색" aria-label="학생 이름 또는 프로젝트 검색">
       <div id="tmList"></div>
-      <p class="muted tm-note">${window.ACADEMY ? `수업 <b>${esc(window.ACADEMY.cls)}</b> 안에서 같은 팀 이름을 쓴 사람끼리 다이어그램을 공유합니다. 처음 팀 이름은 수업 이름이라 수업 전체가 함께 보는 갤러리가 되고, 조별로 쓰려면 팀 이름을 바꾸세요.
-      목록의 <b>복사</b>를 누르면 다른 사람 프로젝트를 내 다이어그램으로 가져와 고칠 수 있습니다(원본은 그대로).
-      함께 고치면 서로의 마우스와 선택이 보이고 고친 내용이 바로 합쳐집니다.` : `로그인은 없습니다. 같은 팀 이름을 입력한 사람끼리 다이어그램이 공유됩니다.
-      여럿이 동시에 열어 고치면 서로의 마우스 위치와 선택한 것이 보이고, 각자 고친 내용이 바로 합쳐집니다. 같은 테이블의 서로 다른 컬럼을 동시에 고쳐도 둘 다 남습니다.
-      팀 이름은 비밀번호가 아니라서 이 페이지를 열 수 있는 사람은 팀 이름만 알면 볼 수 있습니다.
-      팀원이 수정하려면 아티팩트를 Contributor(기여자) 이상으로 공유받아야 합니다.`}</p>
-      ${window.ACADEMY ? '<div class="row-btns"><button class="btn" data-tm="quit"><span class="material-icons">logout</span>수업 나가기</button></div>' : ''}`, { wide: true });
+      <input id="tmLink" aria-label="공유 링크" readonly hidden>
+      <p class="muted tm-note">같이 편집하면 원본이 바뀝니다. 내 작업으로 복사하면 이 브라우저에 새 사본이 생깁니다.</p>
+      <details><summary>닉네임 및 팀 변경</summary>
+        <p class="muted">같은 수업에서 팀 이름이 같은 사람끼리 프로젝트를 공유합니다.</p>
+        <div class="tm-form">
+          <label class="field">닉네임<input id="tmNick" maxlength="24" value="${esc(T.nick)}"></label>
+          <label class="field">팀 이름<input id="tmTeam" maxlength="40" value="${esc(T.teamName)}"></label>
+          <button class="btn primary" data-tm="join">변경</button>
+        </div>
+      </details>
+      ${window.ACADEMY ? '<button class="btn" data-tm="quit"><span class="material-icons">logout</span>수업 나가기</button>' : ''}`, { wide: true });
+    dlgBody.classList.add('tm-directory');
+    dlgBody.querySelector('#tmSearch').oninput = () => { deleteArmed = null; fillDialog(); };
     dlgBody.addEventListener('click', (e) => {
       const b = e.target.closest('[data-tm]');
       if (!b) return;
       const act = b.dataset.tm;
+      if (act !== 'del') deleteArmed = null;
+      if (act === 'student') { student = b.dataset.name; fillDialog(); return; }
+      if (act === 'link') { copyLink(b.dataset.id); return; }
       if (act === 'join') {
         const n = dlgBody.querySelector('#tmNick').value.trim().slice(0, 24);
         const t = dlgBody.querySelector('#tmTeam').value.trim().slice(0, 40);
@@ -480,13 +544,17 @@ export function createTeam(ed) {
         T.nick = n; ls.set('erd:nick', n);
         if (changedTeam) {
           if (T.shared) leave();
+          student = '';
+          dlgBody.querySelector('#tmSearch').value = '';
+          dlgBody.querySelector('#tmLink').hidden = true;
           T.teamName = t; ls.set('erd:team', t);
           subscribeList();
         }
+        dlgBody.querySelector('details').open = false;
         chip(); presence(); renderPeers(); fillDialog();
         ed.toast(changedTeam ? `팀 ${t}에 참여했습니다.` : '닉네임을 바꿨습니다.');
-      } else if (act === 'share') { shareCurrent().then(fillDialog); }
-      else if (act === 'open') { open(b.dataset.id); fillDialog(); }
+      } else if (act === 'share') { b.disabled = true; shareCurrent().finally(() => { b.disabled = false; refreshDialog(); }); }
+      else if (act === 'open') { ed.closeModal(); open(b.dataset.id); }
       else if (act === 'leave') { leave(); fillDialog(); }
       else if (act === 'copy') { T.copyToMine(b.dataset.id); }
       else if (act === 'quit') { window.ACADEMY?.leave(); }
@@ -516,6 +584,32 @@ export function createTeam(ed) {
       presence();
     }
     if (db && tk()) {
+      const invite = new URLSearchParams(location.hash.slice(1));
+      if (invite.has('diagram')) {
+        const id = invite.get('diagram');
+        const name = (invite.get('team') || window.ACADEMY?.cls || T.teamName).trim();
+        let exists = false;
+        try {
+          if (/^d[a-z0-9]{4,64}$/.test(id) && name && name.length <= 40) {
+            exists = (await db.doc(`teams/${teamKey(name)}/diagrams/${id}`).get()).exists;
+          }
+        } catch {
+          subscribeList();
+          ed.toast('공유 프로젝트에 연결하지 못했어요. 새로고침해서 다시 시도하세요.', 5000);
+          return;
+        }
+        if (exists) {
+          T.teamName = name;
+          ls.set('erd:team', name);
+          subscribeList();
+          history.replaceState(null, '', location.pathname + location.search);
+          await open(id);
+        } else {
+          subscribeList();
+          ed.toast('이 수업에서 공유 프로젝트를 찾지 못했어요. 수업 코드와 링크를 확인하세요.', 6000);
+        }
+        return;
+      }
       subscribeList();
       const last = ls.get(`erd:open:${tk()}`);
       if (last) open(last, true);

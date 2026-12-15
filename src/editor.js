@@ -88,6 +88,7 @@ gallery = createGallery({
   currentId: () => (team.shared ? null : DIAGRAM_ID),
   openLocal: (id) => {
     if (id === DIAGRAM_ID) { if (team.shared) team.leave(); return; }
+    if (team.shared) team.leave();
     saveNow();
     location.href = `${window.ACADEMY ? location.pathname : '/d/'}?id=${encodeURIComponent(id)}`;
   },
@@ -132,10 +133,11 @@ let saveTimer;
 function saveNow() {
   try {
     localStorage.setItem(KEY, JSON.stringify({ ...D, viewport }));
+    if (team.shared) { setSaved(team.status()); return; }
     const list = JSON.parse(localStorage.getItem('erd:list') || '[]').filter((x) => x.id !== D.id);
     list.unshift({ id: D.id, name: D.name, tables: D.tables.length, updated: Date.now() });
     localStorage.setItem('erd:list', JSON.stringify(list.slice(0, 100)));
-    setSaved(team.shared ? team.status() : '이 브라우저에 저장됨');
+    setSaved('이 브라우저에 저장됨');
   } catch (e) {
     setSaved('Could not save (storage full?)');
   }
@@ -278,8 +280,7 @@ function redo() {
   afterHistoryJump();
 }
 function afterHistoryJump() {
-  sel.ids = sel.ids.filter((id) => objById(sel.type, id));
-  if (!sel.ids.length) sel.type = null;
+  pruneSelection();
   save(); renderAll(); updateUndoButtons();
 }
 function applyRemoteItems(list) {
@@ -322,6 +323,15 @@ function renderRemote() {
       const sx = viewport.x + p.cur[0] * viewport.zoom, sy = viewport.y + p.cur[1] * viewport.zoom;
       html += `<div class="rcur" style="left:${sx}px;top:${sy}px"><svg width="18" height="20" viewBox="0 0 18 20"><path d="M1 1 L1 16 L5 12 L8 19 L11 18 L8 11 L14 11 Z" fill="${p.color}" stroke="#fff" stroke-width="1.2"/></svg><span style="background:${p.color}">${esc(p.nick)}</span></div>`;
     }
+    if (p.edit?.tid && typeof p.edit.tid === 'string') {
+      const table = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(p.edit.tid)}"]`);
+      const r = rects[p.edit.tid];
+      if (r && table) {
+        table.classList.add('rsel');
+        table.style.setProperty('--rc', p.color);
+        html += `<div class="rsel-tag" style="left:${viewport.x + r.x * viewport.zoom}px;top:${viewport.y + (r.y + r.h) * viewport.zoom + 20}px;background:${p.color}">${esc(p.nick)} 편집 중</div>`;
+      }
+    }
     if (p.sel) {
       for (const id of p.sel.ids) {
         const el = p.sel.type === 'table' ? $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(id)}"]`)
@@ -334,6 +344,7 @@ function renderRemote() {
     }
   }
   layer.innerHTML = html;
+  checkCellConflict();
 }
 
 function updateUndoButtons() {
@@ -349,13 +360,55 @@ function fkName(parent, pc, child, used) {
   return name;
 }
 
+// Identifying edges propagate keys. A cycle would generate new key columns on every edit.
+function canIdentify(parent, child) {
+  const visited = new Set();
+  const queue = [child];
+  while (queue.length) {
+    const id = queue.pop();
+    if (id === parent) return false;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    for (const r of D.relations) if (r.identifying && r.from === id) queue.push(r.to);
+  }
+  return true;
+}
+
+function changeIdentification(r, on) {
+  if (!r || on === r.identifying) return;
+  if (on && !canIdentify(r.from, r.to)) {
+    toast('식별 관계가 순환합니다. 비식별 관계로 연결하세요.');
+    return;
+  }
+  const child = tableById(r.to);
+  const inherited = new Set(r.cols.map(p => p.child));
+  if (!on && D.relations.some(x => x.from === child.id) && !child.columns.some(c => c.pk && !inherited.has(c.id))) {
+    toast('이 테이블을 참조하는 관계가 있어요. 다른 기본키를 먼저 지정하세요.');
+    return;
+  }
+  mutate('관계 유형 변경', () => {
+    if (!on) for (const c of child.columns) if (inherited.has(c.id)) c.pk = false;
+    r.identifying = on;
+  });
+}
+
+function requiredKey(t, c) {
+  return c.pk && !t.columns.some(x => x !== c && x.pk) && D.relations.some(r => r.from === t.id);
+}
+
+function inheritedKey(t, c) {
+  return D.relations.some(r => r.identifying && r.to === t.id && r.cols.some(p => p.child === c.id));
+}
+
 function normalize() {
   const sids = new Set(D.shapes.map((x) => x.id));
   D.links = D.links.filter((l) => sids.has(l.from) && sids.has(l.to));
   D.msgs = D.msgs.filter((m) => sids.has(m.from) && sids.has(m.to));
   const tids = new Set(D.tables.map((t) => t.id));
   D.relations = D.relations.filter((r) => tids.has(r.from) && tids.has(r.to));
-  for (let pass = 0; pass < 6; pass++) {
+  // Imported diagrams may contain cycles too. Break the cycle before propagating keys.
+  for (const r of D.relations) if (r.identifying && !canIdentify(r.from, r.to)) r.identifying = false;
+  for (let pass = 0; pass <= D.tables.length; pass++) {
     let changed = false;
     for (const r of D.relations) {
       const parent = tableById(r.from);
@@ -449,6 +502,7 @@ function buildShell() {
   app.innerHTML = `
 <article class="sr-only" id="a11y"></article>
 <header class="ed-top">
+  <button class="tb pal-btn" data-cmd="palette" title="다이어그램 종류 바꾸기"><span class="material-icons">category</span></button>
   <span class="ed-logo" title="${BRAND}">${LOGO_SVG}</span>
   <h1 class="ed-title"><a id="title" href="#" title="다이어그램 이름"></a></h1>
   <button class="tb" id="btnRename" title="이름 바꾸기"><span class="material-icons">edit</span></button>
@@ -458,13 +512,14 @@ function buildShell() {
   <span class="sep"></span>
   <button class="tb" data-cmd="arrange" title="자동 정렬"><span class="material-icons">auto_awesome_mosaic</span></button>
   <button class="tb" id="btnGrid" title="격자 보기 / 격자에 맞추기"><span class="material-icons">grid_view</span></button>
+  <button class="tb team-entry" data-cmd="team" title="함께 편집하기" aria-label="함께 편집하기"><span class="material-icons">groups</span>함께 편집하기<span id="teamCount"></span></button>
   <div class="ed-top-right">
     <button class="tb ai-btn" data-cmd="ai" title="AI로 그리기·고치기"><span class="material-icons">auto_awesome</span><span class="tb-txt">AI</span></button>
     <button class="tb bell-btn" data-cmd="notifs" title="알림"><span class="material-icons">notifications_none</span><i class="rb-count" id="notifCount"></i></button>
     <button class="tb" data-cmd="gallery" title="갤러리"><span class="material-icons">photo_library</span></button>
     <button class="tb" data-cmd="new" title="새 다이어그램"><span class="material-icons">note_add</span></button>
     <button class="tb" data-cmd="lock" title="공개 범위와 공유"><span class="material-icons">lock_open</span></button>
-    <button class="tb" data-cmd="team" title="팀 공유"><span class="material-icons">groups</span></button>
+
     <button class="tb" data-cmd="settings" title="설정"><span class="material-icons">settings</span></button>
     <button class="tb" data-cmd="search" title="테이블 찾기"><span class="material-icons">search</span></button>
   </div>
@@ -502,6 +557,7 @@ function buildShell() {
     <button class="lt" data-cmd="minimap" title="미니맵 보기/숨기기"><span class="material-icons">picture_in_picture_alt</span></button>
     <button class="lt" data-cmd="zoomin" title="확대"><span class="material-icons">add_circle_outline</span></button>
     <button class="lt" data-cmd="zoomout" title="축소"><span class="material-icons">remove_circle_outline</span></button>
+    <button class="lt" data-cmd="fit" title="화면에 맞추기"><span class="material-icons">crop_free</span></button>
     <button class="lt" data-cmd="zoom100" title="Actual size (100%)"><span class="material-icons">center_focus_strong</span></button>
     <button class="lt" data-cmd="fullscreen" title="전체 화면"><span class="material-icons">fullscreen</span></button>
   </div>
@@ -530,30 +586,29 @@ const $ = (id) => document.getElementById(id);
 function renderLeft() {
   const P = PALETTES[palette] || PALETTES.erd;
   const common = `
-  <button class="lt pal-btn" data-cmd="palette" title="다이어그램 종류: ${P.label} (바꾸려면 클릭)"><span class="material-icons">${P.icon}</span><span class="pal-caret">▾</span></button>
-  <span class="lsep"></span>
-  <button class="lt" data-tool="select" title="선택 (V)">${ICON.pointer}</button>
-  <button class="lt" data-tool="range" title="범위 선택 (R)">${ICON.range}</button>
-  <button class="lt" data-cmd="fit" title="화면에 맞추기"><span class="material-icons">crop_free</span></button>
+  <button class="lt" data-tool="select" title="선택 (S)">${ICON.pointer}</button>
+  <button class="lt" data-tool="range" title="다중 선택 (G 또는 Shift + 드래그)">${ICON.range}</button>
+  <button class="lt" data-tool="container" title="컨테이너(영역) 추가 · 드래그로 영역 지정"><span class="material-icons">crop_free</span></button>
   <button class="lt" data-tool="hand" title="화면 이동 (H 또는 Space 누른 채)"><span class="material-icons">pan_tool</span></button>
-  <div class="lgroup">${SUBS.map(([k, ic, n]) => `<button class="lt sm${subOpen === k ? ' on' : ''}" data-sub="${k}" title="${n}"><span class="material-icons">${ic}</span></button>`).join('')}</div>`;
+  <div class="lgroup">${SUBS.map(([k, ic, n]) => `<button class="lt sm${openBars.has(k) ? ' on' : ''}" data-sub="${k}" title="${n}"><span class="material-icons">${ic}</span></button>`).join('')}</div>`;
   let body;
   if (palette === 'erd') {
     body = `
-  <button class="lt" data-tool="table" title="New table (T): click on the canvas"><span class="material-icons">table_chart</span></button>
-  <button class="lt" data-tool="memo" title="New memo (M): click on the canvas"><span class="material-icons">description</span></button>
+  <button class="lt" data-tool="table" title="새로운 엔티티 추가 (N)"><span class="material-icons">table_chart</span></button>
+  <button class="lt" data-tool="memo" title="새로운 메모 추가 (M)"><span class="material-icons">description</span></button>
   <span class="lsep"></span>
+  ${CARD_ORDER.map((c, i) => `<button class="lt" data-tool="rel:${c}" title="${CARDS[c].label} (${i + 1}) · 부모 → 자식">${cardIcon(c)}</button>`).join('')}
+  <span class="lsep"></span>
+  <button class="lt" data-view="both" title="논리명 + 물리명 (Q)">${ICON.both}</button>
+  <button class="lt" data-view="logical" title="논리명만 (W)">${ICON.L}</button>
+  <button class="lt" data-view="physical" title="물리명만 (E)">${ICON.P}</button>
   <div class="lgroup"><button class="lt sm" data-ident="1" title="식별 관계 (자식의 기본키에 부모 키 포함, 실선)">${ICON.ident}</button><button class="lt sm" data-ident="0" title="비식별 관계 (점선)">${ICON.nonident}</button></div>
-  ${CARD_ORDER.map((c) => `<button class="lt" data-tool="rel:${c}" title="Relation: ${CARDS[c].label}. Click the parent table, then the child table.">${cardIcon(c)}</button>`).join('')}
-  <span class="lsep"></span>
-  <button class="lt" data-view="both" title="논리명 + 물리명">${ICON.both}</button>
-  <button class="lt" data-view="logical" title="논리명만">${ICON.L}</button>
-  <button class="lt" data-view="physical" title="물리명만">${ICON.P}</button>`;
+`;
   } else {
     const kinds = P.kinds.map((k) => `<button class="lt" data-tool="shape:${k}" title="${KINDS[k].label}: 캔버스를 클릭해 놓기">${kindIcon(k)}</button>`).join('');
     const links = (P.links || []).map((k) => `<button class="lt" data-tool="link:${k}" title="${LINK_PRESETS[k].label}: 시작 도형을 클릭한 뒤 끝 도형을 클릭 (도형 가장자리의 점을 끌어도 됩니다)">${linkIcon(k)}</button>`).join('');
     const msgs = (P.msgs || []).map((k) => `<button class="lt" data-tool="msg:${k}" title="${MSG_KINDS[k]}: 보내는 참여자의 세로선을 원하는 높이에서 클릭한 뒤 받는 참여자를 클릭">${msgIcon(k)}</button>`).join('');
-    body = `${kinds}<button class="lt more-btn" data-cmd="moreShapes" title="도형 더 보기 (${MORE_KINDS.length}종)"><span class="material-icons">add_box</span></button><button class="lt" data-tool="memo" title="New memo (M): click on the canvas"><span class="material-icons">description</span></button>
+    body = `${kinds}<button class="lt more-btn" data-cmd="moreShapes" title="도형 더 보기 (${MORE_KINDS.length}종)"><span class="material-icons">add_box</span></button><button class="lt" data-tool="memo" title="새로운 메모 추가 (M)"><span class="material-icons">description</span></button>
   <span class="lsep"></span>${links}${msgs}`;
   }
   $('leftbar').innerHTML = common + body;
@@ -561,25 +616,36 @@ function renderLeft() {
 }
 
 // the four dark buttons open a second, one-column tool bar next to the left bar
-const SUBS = [['shapes', 'category', '기본 도형'], ['link', 'sync_alt', '연결선 · 시퀀스'], ['flow', 'account_tree', '플로차트'], ['uml', 'class', 'UML']];
-let subOpen = null;
+const SUBS = [['shapes', 'category', '도형 · 연결선'], ['seq', 'sync_alt', '시퀀스 다이어그램'], ['flow', 'account_tree', '플로우차트'], ['uml', 'class', 'UML']];
+const openBars = new Set();
 function subTools(k) {
   const sh = (kind) => `<button class="lt" data-tool="shape:${kind}" title="${KINDS[kind].label}: 캔버스를 클릭해 놓기">${kindIcon(kind)}</button>`;
   const ln = (p) => `<button class="lt" data-tool="link:${p}" title="${LINK_PRESETS[p].label}: 시작 도형을 클릭한 뒤 끝 도형을 클릭">${linkIcon(p)}</button>`;
   const mg = (m) => `<button class="lt" data-tool="msg:${m}" title="${MSG_KINDS[m]}: 보내는 참여자의 세로선을 클릭한 뒤 받는 참여자를 클릭">${msgIcon(m)}</button>`;
   const sep = '<span class="lsep"></span>';
-  if (k === 'shapes') return PALETTES.shapes.kinds.map(sh).join('') + sep + MORE_KINDS.map(sh).join('');
-  if (k === 'link') return Object.keys(LINK_PRESETS).map(ln).join('') + sep + PALETTES.seq.kinds.map(sh).join('') + Object.keys(MSG_KINDS).map(mg).join('');
-  if (k === 'flow') return PALETTES.flow.kinds.map(sh).join('') + sep + PALETTES.flow.links.map(ln).join('');
-  if (k === 'uml') return PALETTES.uml.kinds.map(sh).join('') + sep + PALETTES.uml.links.map(ln).join('');
-  return '';
+  if (k === 'shapes') {
+    const basics = ['rect', 'rounded', 'circle', 'diamond', 'cloud', 'cube', 'arrowR', 'callout', 'star', 'pentagon', 'trapezoid', 'folder', 'server', 'text'];
+    return basics.map(sh).join('') + sep + ['arrow', 'flow', 'line', 'dashed', 'both'].map(ln).join('')
+      + '<button class="lt more-btn" data-cmd="moreShapes" title="도형 더 보기"><span class="material-icons">add_box</span></button>';
+  }
+  if (k === 'seq') {
+    const frames = ['alt', 'opt', 'loop', 'par', 'ref'].map(f => `<button class="lt frame-tool" data-tool="frame:${f}" title="${f} 프레임 추가">${f}</button>`).join('');
+    return ['lifeline', 'actorline', 'activation'].map(sh).join('') + Object.keys(MSG_KINDS).map(mg).join('')
+      + '<button class="lt" data-cmd="seqNumbers" title="메시지 자동 번호"><span class="material-icons">format_list_numbered</span></button>' + sh('note') + sep + frames;
+  }
+  const palette = PALETTES[k];
+  return palette.kinds.map(sh).join('') + sep + palette.links.map(ln).join('');
 }
 function toggleSub(k) {
-  subOpen = subOpen === k ? null : k;
+  if (openBars.has(k)) openBars.delete(k);
+  else openBars.add(k);
   const bar = $('subbar');
-  bar.innerHTML = subOpen ? subTools(subOpen) : '';
-  bar.classList.toggle('open', !!subOpen);
-  document.querySelectorAll('[data-sub]').forEach((b) => b.classList.toggle('on', b.dataset.sub === subOpen));
+  bar.innerHTML = [...openBars].map(name => `<div class="tool-column" role="group" aria-label="${SUBS.find(x => x[0] === name)[2]}">${subTools(name)}</div>`).join('');
+  bar.classList.toggle('open', openBars.size > 0);
+  document.querySelectorAll('[data-sub]').forEach(b => {
+    b.classList.toggle('on', openBars.has(b.dataset.sub));
+    b.setAttribute('aria-expanded', openBars.has(b.dataset.sub));
+  });
   updateToolButtons();
 }
 
@@ -613,7 +679,7 @@ function setPalette(k, { remember = true } = {}) {
   palette = k;
   if (remember && D.kind !== k) { D.kind = k; save(); }
   $('palMenu').classList.remove('open');
-  if (tool !== 'select' && tool !== 'range' && tool !== 'hand') tool = 'select';
+  if (tool !== 'select' && tool !== 'range' && tool !== 'hand') setTool('select');
   renderLeft();
   setHint('');
 }
@@ -686,6 +752,7 @@ function updateToolButtons() {
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === tool));
   document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === D.view));
   document.querySelectorAll('[data-ident]').forEach((b) => b.classList.toggle('on', (b.dataset.ident === '1') === identMode));
+  document.querySelector('[data-cmd=seqNumbers]')?.classList.toggle('on', D.seqNumbers !== false);
   $('btnGrid').classList.toggle('on', !!D.settings.grid);
   $('canvas').classList.toggle('grid', !!D.settings.grid);
   $('canvas').classList.toggle('light', D.settings.theme === 'light');
@@ -727,7 +794,8 @@ function visibleArea() {
   const panelW = $('panel').getBoundingClientRect();
   const rbar = document.querySelector('.ed-rbar').getBoundingClientRect();
   const right = Math.min(c.right, rbar.left);
-  return { left: 40, top: 40, width: Math.max(100, right - c.left - 40), height: Math.max(100, c.height - 80), panelW };
+  const left = 40 + $('subbar').offsetWidth;
+  return { left, top: 40, width: Math.max(100, right - c.left - left), height: Math.max(100, c.height - 80), panelW };
 }
 
 let miniMap = null;
@@ -821,12 +889,21 @@ const pointers = new Map();
 
 function setHint(t) { const h = $('hint'); h.textContent = t || ''; h.style.display = t ? 'block' : 'none'; }
 
+function setView(view) {
+  if (readOnlyNow()) { D.view = view; renderCanvas(); return; }
+  if (D.view !== view) mutate('Change view', () => { D.view = view; }, { panel: false });
+}
+
 function setTool(t) {
   tool = t;
+  tempLink = null;
+  if (t !== 'select') selCol = null;
   pendingParent = null;
   pendingFrom = null;
   $('palMenu')?.classList.remove('open');
-  if (t.startsWith('shape:')) setHint(`${KINDS[t.slice(6)].label}: 캔버스를 클릭해 놓으세요.`);
+  if (t === 'container') setHint('드래그해서 영역을 지정하세요. 영역을 옮기면 안의 테이블과 도형도 함께 이동합니다.');
+  else if (t.startsWith('frame:')) setHint(`${t.slice(6)} 프레임을 놓을 위치를 클릭하세요.`);
+  else if (t.startsWith('shape:')) setHint(`${KINDS[t.slice(6)].label}: 캔버스를 클릭해 놓으세요.`);
   else if (t.startsWith('link:')) setHint(`${LINK_PRESETS[t.slice(5)].label}: 시작 도형을 클릭하세요.`);
   else if (t === 'msg:self') setHint('자기 호출: 참여자의 세로선을 원하는 높이에서 클릭하세요.');
   else if (t.startsWith('msg:')) setHint(`${MSG_KINDS[t.slice(4)]}: 보내는 참여자의 세로선을 원하는 높이에서 클릭하세요.`);
@@ -898,12 +975,17 @@ function addMemo(x, y) {
   focusPanelField('[data-k="m.text"]');
 }
 
-function addShape(kind, x, y, { link } = {}) {
+function addShape(kind, x, y, { link, bounds, fragment } = {}) {
   const id = uid('s');
   let s0;
   mutate('Add shape', () => {
     s0 = newShape(kind, x, y, id);
     s0.x = snapV(s0.x); s0.y = snapV(s0.y);
+    if (bounds) Object.assign(s0, bounds);
+    if (fragment) {
+      s0.text = fragment;
+      if (fragment === 'alt' || fragment === 'par') s0.ops = [{ y: 90, text: fragment === 'alt' ? 'else' : '' }];
+    }
     if (kind === 'activation') {
       // drop an activation bar onto the lifeline under the pointer
       const ll = D.shapes.find((l) => isLifeline(l) && x >= l.x && x <= l.x + l.w && y >= l.y && y <= l.y + l.h);
@@ -961,7 +1043,7 @@ function renderTableTools() {
   const r = t && rects[t.id];
   $('nodes').querySelectorAll('tr.rowsel').forEach((x) => x.classList.remove('rowsel'));
   $('nodes').querySelectorAll('.cellsel').forEach((x) => x.classList.remove('cellsel'));
-  if (!t || !r || readOnlyNow()) { box.innerHTML = ''; return; }
+  if (!t || !r || readOnlyNow() || tool !== 'select') { box.innerHTML = ''; return; }
   if (selCol && (selCol.t !== t.id || !t.columns.some((c) => c.id === selCol.c))) selCol = null;
   let html = `<div class="tt-bar tt-l" style="left:${r.x}px;top:${r.y - 26}px">
 <button class="tt-b tt-pk" data-tt="addpk" title="기본키 컬럼 추가">${TT_ICON('add')}</button><button class="tt-b tt-col" data-tt="addcol" title="컬럼 추가">${TT_ICON('add')}</button></div>
@@ -976,7 +1058,7 @@ function renderTableTools() {
     if (trEl && selCol.f) trEl.querySelector(`[data-f="${selCol.f}"]`)?.classList.add('cellsel');
     html += `<div class="row-grip" data-grip="${esc(selCol.c)}" style="left:${r.x - 22}px;top:${y - 10}px" title="끌어서 순서 바꾸기 · 다른 테이블로 끌면 관계 만들기">${TT_ICON('drag_indicator')}</div>
 <div class="tt-bar tt-row" style="left:${r.x + r.w + 14}px;top:${y - 10}px">
-<button class="tt-b" data-rt="info" title="컬럼 속성">${TT_ICON('info')}</button><button class="tt-b" data-rt="del" title="컬럼 삭제">${TT_ICON('delete')}</button>${i > 0 ? `<button class="tt-b" data-rt="up" title="위로">${TT_ICON('arrow_upward')}</button>` : ''}${i < t.columns.length - 1 ? `<button class="tt-b" data-rt="down" title="아래로">${TT_ICON('arrow_downward')}</button>` : ''}</div>`;
+<button class="tt-b" data-rt="key" title="기본키 설정 / 해제" aria-pressed="${!!t.columns[i]?.pk}">${TT_ICON('vpn_key')}</button><button class="tt-b" data-rt="insert" title="아래에 컬럼 삽입">${TT_ICON('add')}</button><button class="tt-b" data-rt="info" title="컬럼 속성">${TT_ICON('info')}</button><button class="tt-b" data-rt="del" title="컬럼 삭제">${TT_ICON('delete')}</button>${i > 0 ? `<button class="tt-b" data-rt="up" title="위로">${TT_ICON('arrow_upward')}</button>` : ''}${i < t.columns.length - 1 ? `<button class="tt-b" data-rt="down" title="아래로">${TT_ICON('arrow_downward')}</button>` : ''}</div>`;
   }
   box.innerHTML = html;
 }
@@ -1007,6 +1089,9 @@ function moveCell(dr, dc) {
 function cellKeys(e) {
   if (!selCol || !soleTable() || readOnlyNow()) return false;
   const k = e.key;
+  if (k === 'Insert' && !e.altKey) { rowTool('insert'); return true; }
+  if (e.altKey && (k === 'ArrowUp' || k === 'ArrowDown')) { rowTool(k === 'ArrowUp' ? 'up' : 'down'); return true; }
+  if (e.altKey) return false;
   if (k === 'ArrowUp') return moveCell(-1, 0);
   if (k === 'ArrowDown') return moveCell(1, 0);
   if (k === 'ArrowLeft') return moveCell(0, -1);
@@ -1019,9 +1104,12 @@ function cellKeys(e) {
   if (k === 'Delete' || k === 'Backspace') { const t = soleTable(); const c = selCol.c; selCol = null; deleteColumn(t, c); return true; }
   return false;
 }
-function readOnlyNow() { return !!team.readOnly; }
+function readOnlyNow() { return !!team.readOnly || document.body.classList.contains('class-locked'); }
 
 function deleteColumn(t, cid) {
+  const col = t.columns.find(c => c.id === cid);
+  if (!col) return;
+  if (requiredKey(t, col)) { toast('다른 테이블이 참조하는 마지막 기본키입니다.'); return; }
   mutate('Delete column', () => {
     t.columns = t.columns.filter((c) => c.id !== cid);
     D.relations = D.relations.filter((rel) => !(rel.to === t.id && rel.cols.some((p) => p.child === cid)));
@@ -1076,9 +1164,20 @@ function tableTool(act, btn) {
 }
 function rowTool(act) {
   const t = soleTable();
-  if (!t || !selCol) return;
+  if (!t || !selCol || readOnlyNow()) return;
   const i = t.columns.findIndex((c) => c.id === selCol.c);
-  if (act === 'info') { openPanelMobile(); document.body.classList.add('panel-open'); focusPanelField(`[data-k="c.logical"][data-col="${CSS.escape(selCol.c)}"]`); }
+  if (i < 0) return;
+  if (act === 'key') {
+    const c = t.columns[i];
+    if (requiredKey(t, c)) { toast('다른 테이블이 참조하는 마지막 기본키입니다.'); return; }
+    if (inheritedKey(t, c)) {
+      toast('식별 관계의 외래키입니다. 먼저 비식별 관계로 변경하세요.');
+      return;
+    }
+    mutate('기본키 변경', () => { c.pk = !c.pk; if (c.pk) c.nn = true; });
+  }
+  else if (act === 'insert') insertColumnAfter(t.id, selCol.c);
+  else if (act === 'info') { openPanelMobile(); document.body.classList.add('panel-open'); focusPanelField(`[data-k="c.logical"][data-col="${CSS.escape(selCol.c)}"]`); }
   else if (act === 'del') { const c = selCol.c; selCol = null; deleteColumn(t, c); }
   else if (act === 'up') moveColumn(t, selCol.c, i - 1);
   else if (act === 'down') moveColumn(t, selCol.c, i + 1);
@@ -1165,7 +1264,12 @@ function gripUp(e, d) {
   const target = zone ? d.target : tEl && tEl.dataset.id !== d.t.id ? tEl.dataset.id : null;
   if (!target) { drawRels(); return; }
   if (!d.t.columns.some((c) => c.pk)) { toast('부모 테이블에 기본키(PK)가 먼저 있어야 해요.'); drawRels(); return; }
-  const ident = zone ? zone.dataset.zone === '1' : false;
+  const ident = zone?.dataset.zone === '1';
+  if (ident && !canIdentify(d.t.id, target)) {
+    toast('식별 관계가 순환합니다. 비식별 관계로 연결하세요.');
+    drawRels();
+    return;
+  }
   const id = uid('r');
   mutate(ident ? 'Add identifying relation' : 'Add relation', () => {
     D.relations.push({ id, from: d.t.id, to: target, card: 'z-n', identifying: ident, cols: [] });
@@ -1201,13 +1305,13 @@ function tlinkUp(e, d) {
 function relPop(o) {
   document.querySelector('.rel-pop')?.remove();
   if (!o) return;
-  const self = o.parent === o.child;
+  const blocked = !canIdentify(o.parent, o.child);
   const pop = document.createElement('div');
   pop.className = 'rel-pop';
   pop.setAttribute('role', 'menu');
   const p = tableById(o.parent), c = tableById(o.child);
   pop.innerHTML = `<div class="rp-h">${esc(p.logical || p.physical)} → ${esc(c.logical || c.physical)}</div>
-<button role="menuitem" data-ident="1"${self ? ' disabled title="자기 자신과는 식별 관계를 만들 수 없어요"' : ''}><b>식별 관계</b><small>외래키가 자식의 기본키가 됨 · 실선</small></button>
+<button role="menuitem" data-ident="1"${blocked ? ' disabled title="순환 참조는 비식별 관계로만 만들 수 있어요"' : ''}><b>식별 관계</b><small>외래키가 자식의 기본키가 됨 · 실선</small></button>
 <button role="menuitem" data-ident="0"><b>비식별 관계</b><small>외래키가 일반 컬럼으로 들어감 · 점선</small></button>`;
   Object.assign(pop.style, { left: Math.min(o.x + 6, innerWidth - 250) + 'px', top: Math.min(o.y + 6, innerHeight - 150) + 'px' });
   document.body.appendChild(pop);
@@ -1219,8 +1323,8 @@ function relPop(o) {
     const b = ev.target.closest('[data-ident]');
     if (!b || b.disabled) return;
     close();
-    const ident = b.dataset.ident === '1' && !self;
-    if (!self) { identMode = ident; updateToolButtons(); } // the next relation offers the same choice first
+    const ident = b.dataset.ident === '1' && !blocked;
+    if (!blocked) { identMode = ident; updateToolButtons(); } // the next relation offers the same choice first
     const id = uid('r');
     mutate(ident ? 'Add identifying relation' : 'Add relation', () => {
       D.relations.push({ id, from: o.parent, to: o.child, card: CARDS[o.card] ? o.card : 'z-n', identifying: ident, cols: [] });
@@ -1237,6 +1341,7 @@ function relPop(o) {
 
 let lastDownTarget = null;
 function onPointerDown(e) {
+  if (e.button === 2) return;
   if (inline) closeInline(true);
   const canvas = $('canvas');
   lastDownTarget = e.target;
@@ -1248,11 +1353,11 @@ function onPointerDown(e) {
   }
   if (e.target.closest('.minimap')) { minimapJump(e); drag = { kind: 'mini' }; canvas.setPointerCapture(e.pointerId); return; }
   const ttb = e.target.closest('[data-tt],[data-rt]');
-  if (ttb) { e.preventDefault(); if (ttb.dataset.tt) tableTool(ttb.dataset.tt, ttb); else rowTool(ttb.dataset.rt); return; }
+  if (ttb && !readOnlyNow()) { e.preventDefault(); if (ttb.dataset.tt) tableTool(ttb.dataset.tt, ttb); else rowTool(ttb.dataset.rt); return; }
   const grip = e.target.closest('[data-grip]');
-  if (grip && soleTable()) { drag = { kind: 'grip', t: soleTable(), cid: grip.dataset.grip, to: null }; canvas.setPointerCapture(e.pointerId); return; }
+  if (grip && !readOnlyNow() && soleTable()) { drag = { kind: 'grip', t: soleTable(), cid: grip.dataset.grip, to: null }; canvas.setPointerCapture(e.pointerId); return; }
   const tlink = e.target.closest('[data-tlink]');
-  if (tlink && soleTable()) { relPop(null); drag = { kind: 'tlink', t: soleTable(), target: null }; canvas.setPointerCapture(e.pointerId); return; }
+  if (tlink && !readOnlyNow() && soleTable()) { relPop(null); drag = { kind: 'tlink', t: soleTable(), target: null }; canvas.setPointerCapture(e.pointerId); return; }
   const w = toWorld(e);
   const tEl = e.target.closest('.erd-table');
   const mEl = e.target.closest('.erd-memo');
@@ -1265,6 +1370,19 @@ function onPointerDown(e) {
     canvas.setPointerCapture(e.pointerId); canvas.classList.add('panning');
     return;
   }
+  if (readOnlyNow() && tool !== 'range') {
+    if (tEl) select('table', [tEl.dataset.id], e.shiftKey);
+    else if (rEl) select('rel', [rEl.dataset.rel]);
+    else if (mEl) select('memo', [mEl.dataset.memo]);
+    else select(null, []);
+    return;
+  }
+  if (tool === 'container' || tool === 'range') {
+    drag = { kind: 'marquee', container: tool === 'container', sx: w.x, sy: w.y };
+    canvas.setPointerCapture(e.pointerId);
+    return;
+  }
+  if (tool.startsWith('frame:')) { addShape('frame', w.x, w.y, { fragment: tool.slice(6) }); return; }
   if (tool.startsWith('rel:')) {
     if (!tEl) { setTool('select'); return; }
     const id = tEl.dataset.id;
@@ -1275,6 +1393,7 @@ function onPointerDown(e) {
       renderCanvas();
     } else {
       const p = pendingParent;
+      if (!tableById(p)?.columns.some(c => c.pk)) { setTool('select'); return; }
       const card = tool.slice(4);
       pendingParent = null;
       setTool('select');
@@ -1368,6 +1487,13 @@ function onPointerDown(e) {
       // a frame or group carries what lies inside it
       const inside = new Set(items.map((o) => o.id));
       for (const f of items.filter(isContainer)) {
+        if (f.kind === 'group') for (const t of D.tables) {
+          const r = rects[t.id];
+          if (r && !inside.has(t.id) && r.x >= f.x && r.y >= f.y && r.x + r.w <= f.x + f.w && r.y + r.h <= f.y + f.h) {
+            inside.add(t.id);
+            items.push(t);
+          }
+        }
         for (const x of D.shapes) if (!inside.has(x.id) && x.x >= f.x && x.y >= f.y && x.x + x.w <= f.x + f.w && x.y + (rects[x.id]?.h || x.h) <= f.y + f.h) { inside.add(x.id); items.push(x); }
         for (const m of D.memos) if (!inside.has(m.id) && m.x >= f.x && m.y >= f.y && m.x + m.w <= f.x + f.w && m.y + m.h <= f.y + f.h) { inside.add(m.id); items.push(m); }
       }
@@ -1389,7 +1515,7 @@ function onPointerDown(e) {
   if (rEl) { select('rel', [rEl.dataset.rel]); return; }
   if (tool === 'table') { addTable(w.x, w.y); return; }
   if (tool === 'memo') { addMemo(w.x, w.y); return; }
-  if (tool === 'range' || e.shiftKey) {
+  if (e.shiftKey) {
     drag = { kind: 'marquee', sx: w.x, sy: w.y };
     canvas.setPointerCapture(e.pointerId);
     return;
@@ -1408,7 +1534,15 @@ function lifelineAt(w) {
 function onPointerMove(e) {
   if (team.shared && e.pointerType !== 'touch') { const w0 = toWorld(e); team.cursor(w0.x, w0.y); }
   if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (!drag) { if (e.pointerType !== 'touch') hoverAt(e); return; }
+  if (!drag) {
+    const src = rects[pendingParent || pendingFrom?.id];
+    if (src) {
+      const w = toWorld(e);
+      tempLink = { x1: src.x + (w.x > src.x + src.w / 2 ? src.w : 0), y1: pendingFrom?.y ?? src.y + src.h / 2, x2: w.x, y2: w.y };
+      drawRels();
+    } else if (e.pointerType !== 'touch') hoverAt(e);
+    return;
+  }
   if (drag.kind === 'pinch' && pointers.size === 2) {
     const [a, b] = [...pointers.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y);
@@ -1530,7 +1664,10 @@ function onPointerUp(e) {
   team.settled?.();
   if (d.kind === 'marquee') {
     $('marquee').style.display = 'none';
-    if (d.box) {
+    if (d.container && e.type !== 'pointercancel') {
+      const bounds = d.box?.w >= 60 && d.box.h >= 50 ? d.box : null;
+      addShape('group', d.sx, d.sy, { bounds });
+    } else if (!d.container && d.box) {
       const b = d.box;
       const inside = (r) => r.x >= b.x && r.y >= b.y && r.x + r.w <= b.x + b.w && r.y + r.h <= b.y + b.h;
       const ts = D.tables.filter((t) => rects[t.id] && inside(rects[t.id])).map((t) => t.id);
@@ -1542,6 +1679,7 @@ function onPointerUp(e) {
 }
 
 function onDblClick(e) {
+  if (readOnlyNow()) return;
   // the table may have been redrawn between the clicks (pointer capture also retargets dblclick), so look at what is under the pointer now
   const under = document.elementFromPoint(e.clientX, e.clientY);
   const target = (lastDownTarget && lastDownTarget.isConnected ? lastDownTarget : (under && $('canvas').contains(under) ? under : e.target));
@@ -1583,9 +1721,33 @@ function onDblClick(e) {
 
 // ------------------------------------------------------------------ in-place editing (double-click)
 let inline = null;
+let activeCell = null;
+function watchCell(el, t, column, field) {
+  if (!team.shared || !t) return;
+  const edit = { tid: t.id, column: column || '', field, table: String(t.logical || t.physical || '테이블').slice(0, 60) };
+  activeCell = { el, edit };
+  team.editing(edit);
+  checkCellConflict();
+}
+function stopWatching(el) {
+  if (activeCell?.el !== el) return;
+  activeCell = null;
+  el.classList.remove('cell-conflict');
+  team.editing(null);
+}
+function checkCellConflict() {
+  if (!activeCell) return;
+  const { el, edit } = activeCell;
+  const peer = remotePeers.find(({ edit: e }) => e && e.tid === edit.tid && e.column === edit.column && e.field === edit.field);
+  if (peer && !el.classList.contains('cell-conflict')) {
+    toast(`${peer.nick}님도 같은 셀을 편집 중입니다. 동시에 저장하면 한쪽 값이 사라질 수 있어요.`, 5500);
+  }
+  el.classList.toggle('cell-conflict', !!peer);
+}
 function closeInline(keep) {
   if (!inline) return;
   const x = inline; inline = null;
+  stopWatching(x.el);
   x.el.remove();
   x.list?.remove();
   const changed = keep ? x.commit() : false;
@@ -1625,7 +1787,7 @@ function insertColumnAfter(tid, afterId) {
 function cellKey(cell) { return `${cell.closest('tr[data-col]')?.dataset.col || ''}|${cell.dataset.f}`; }
 function editableCells(tid) {
   const tEl = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(tid)}"]`);
-  return tEl ? [...tEl.querySelectorAll('[data-f]')].filter((x) => x.dataset.f !== 'nn') : [];
+  return tEl ? [...tEl.querySelectorAll('[data-f]')].filter((x) => !['nn', 'domainId'].includes(x.dataset.f)) : [];
 }
 function placeOver(el, r, minW) {
   Object.assign(el.style, { left: r.left + 'px', top: r.top + 'px', width: Math.max(r.width, minW) + 'px', height: r.height + 'px' });
@@ -1637,6 +1799,31 @@ function inlineEdit(tid, cell, typed) {
   const f = cell.dataset.f;
   const colId = cell.closest('tr[data-col]')?.dataset.col;
   const c = colId ? t.columns.find((x) => x.id === colId) : null;
+  if (f === 'domainId' && c) {
+    const list = document.createElement('select');
+    list.className = 'inline-edit';
+    list.setAttribute('aria-label', '도메인 선택');
+    list.add(new Option('직접 입력', ''));
+    D.domains.forEach(d => list.add(new Option(d.name + ' · ' + d.type, d.id)));
+    list.value = c.domainId || '';
+    placeOver(list, cell.getBoundingClientRect(), 155);
+    document.body.appendChild(list);
+    inline = { el: list, commit: () => {
+      if (list.value === (c.domainId || '')) return false;
+      mutate('도메인 변경', () => {
+        c.domainId = list.value;
+        const dom = D.domains.find(d => d.id === c.domainId);
+        if (dom) { c.type = dom.type; if (!c.def && dom.def) c.def = dom.def; }
+      });
+      return true;
+    } };
+    list.onchange = () => closeInline(true);
+    list.onblur = () => { if (inline?.el === list) closeInline(true); };
+    list.onkeydown = e => { e.stopPropagation(); if (e.key === 'Escape') closeInline(false); };
+    list.focus();
+    watchCell(list, t, colId, f);
+    return;
+  }
   if (f === 'nn') { if (c && !c.pk) mutate('Toggle NOT NULL', () => { c.nn = !c.nn; }); return; }
   if (!f.startsWith('t.') && !c) return;
   const cur = String((f.startsWith('t.') ? t[f.slice(2)] : c[f]) ?? '');
@@ -1650,6 +1837,7 @@ function inlineEdit(tid, cell, typed) {
   document.body.appendChild(inp);
   inp.focus();
   if (typed != null) { inp.value = typed; } else inp.select();
+  watchCell(inp, t, colId, f);
   const key = cellKey(cell);
   if (colId) selCol = { t: tid, c: colId, f };
   inline = {
@@ -1658,6 +1846,11 @@ function inlineEdit(tid, cell, typed) {
       let v = inp.value.trim();
       if (f === 'type') v = v.toUpperCase();
       if (v === cur || ((f === 'physical' || f === 't.physical' || f === 'type') && !v)) return false;
+      const current = tableById(tid);
+      const latest = f.startsWith('t.') ? current?.[f.slice(2)] : current?.columns.find(x => x.id === colId)?.[f];
+      if (team.shared && String(latest ?? '') !== cur && latest !== v &&
+          !window.confirm(`다른 사람이 이 셀을 “${latest ?? ''}”(으)로 변경했어요. 내 입력 “${v}”(으)로 덮어쓸까요?
+취소하면 상대방의 값을 유지합니다.`)) return null;
       mutate(`Edit ${f.replace('t.', 'table ')}`, () => {
         const tt = tableById(tid);
         if (!tt) return;
@@ -1688,7 +1881,7 @@ function inlineEdit(tid, cell, typed) {
         done = true;
         if (!colId || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || readOnlyNow()) { closeInline(true); return; }
         const changed = inline.commit(); inline.commit = () => false;
-        if (fresh && !changed) { closeInline(false); return; }
+        if (changed === null || (fresh && !changed)) { closeInline(false); return; }
         inline.fresh = null;
         closeInline(false);
         insertColumnAfter(tid, colId);
@@ -1871,11 +2064,11 @@ function panelTable(t) {
     <input data-k="c.physical" data-col="${esc(c.id)}" value="${esc(c.physical)}" placeholder="physical_name" aria-label="물리명" class="mono">
   </div>
   <div class="cc-row">
-    <select data-k="c.domainId" data-col="${esc(c.id)}" aria-label="도메인" title="도메인">${domOpts(c)}</select>
+    <select data-k="c.domainId" data-col="${esc(c.id)}"${fk ? ' disabled' : ''} aria-label="도메인" title="도메인">${domOpts(c)}</select>
     <input data-k="c.type" data-col="${esc(c.id)}" value="${esc(dom ? dom.type : c.type)}" list="typeList" aria-label="데이터 타입" class="mono"${dom || fk ? ' disabled' : ''} title="${fk ? '부모 키에서 옴' : dom ? '도메인이 정함' : 'Data type'}">
   </div>
   <div class="cc-row flags">
-    <label class="flag pk" title="기본키"><input type="checkbox" data-k="c.pk" data-col="${esc(c.id)}"${c.pk ? ' checked' : ''}>PK</label>
+    <label class="flag pk" title="기본키"><input type="checkbox" data-k="c.pk" data-col="${esc(c.id)}"${requiredKey(t, c) || inheritedKey(t, c) ? ' disabled' : ''}${c.pk ? ' checked' : ''}>PK</label>
     <span class="flag fk${fk ? ' on' : ''}" title="외래키 (관계로 정해짐)">FK</span>
     <label class="flag" title="NOT NULL"><input type="checkbox" data-k="c.nn" data-col="${esc(c.id)}"${c.nn ? ' checked' : ''}${c.pk ? ' disabled' : ''}>NN</label>
     <label class="flag" title="중복 불가 (UNIQUE)"><input type="checkbox" data-k="c.uq" data-col="${esc(c.id)}"${c.uq ? ' checked' : ''}>UQ</label>
@@ -2170,15 +2363,18 @@ setInterval(() => { if (!notifReady && team.teamCol?.('notifs')) startNotifs(); 
 
 // ------------------------------------------------------------------ copy a team diagram into this browser
 function copyFromTeam(items) {
-  const before = snap();
-  const keepId = D.id;
-  D = ensureShape({ ...blankDiagram(keepId), shapes: [], links: [], msgs: [] });
-  for (const [k, v] of items) { try { setItem(D, k, JSON.parse(v)); } catch { /* skip a broken item */ } }
-  D.name = `${D.name || '다이어그램'} (사본)`;
-  ensureShape(D); normalize();
-  commit(before, 'Copy from team');
-  sel = { type: null, ids: [] };
-  renderAll(); fit();
+  // Keep the previous private project, including its independent history and comments.
+  saveNow();
+  const id = newDiagramId();
+  const copy = ensureShape({ ...blankDiagram(id), domains: [] });
+  for (const [k, v] of items) setItem(copy, k, JSON.parse(v));
+  copy.name = `${copy.name || '다이어그램'} (사본)`;
+  delete copy.kind;
+  localStorage.setItem(`erd:d:${id}`, JSON.stringify(copy));
+  const list = JSON.parse(localStorage.getItem('erd:list') || '[]');
+  list.unshift({ id, name: copy.name, tables: copy.tables.length, updated: Date.now() });
+  localStorage.setItem('erd:list', JSON.stringify(list.slice(0, 100)));
+  location.assign(`${location.pathname}?id=${id}`);
 }
 
 // ------------------------------------------------------------------ AI
@@ -2387,6 +2583,7 @@ function renderBadges() {
 function pruneSelection() {
   sel.ids = sel.ids.filter((id) => objById(sel.type, id));
   if (!sel.ids.length) sel.type = null;
+  if (selCol && !tableById(selCol.t)?.columns.some(c => c.id === selCol.c)) selCol = null;
 }
 
 function renderPanel() {
@@ -2456,7 +2653,13 @@ function applyField(el) {
 
 function wirePanel() {
   const body = $('panelBody');
-  body.addEventListener('focusin', (e) => { if (e.target.dataset.k) { editBefore = snap(); editLabel = 'Edit ' + e.target.dataset.k.replace(/^.\./, ''); } });
+  body.addEventListener('focusin', e => {
+    const { k, col } = e.target.dataset;
+    if (!k) return;
+    editBefore = snap();
+    editLabel = 'Edit ' + k.replace(/^.\./, '');
+    if (/^[ct]\./.test(k)) watchCell(e.target, soleTable(), col, k.startsWith('c.') ? k.slice(2) : k);
+  });
   body.addEventListener('input', (e) => {
     const el = e.target;
     if (!el.dataset.k || el.type === 'checkbox' || el.tagName === 'SELECT') return;
@@ -2475,7 +2678,7 @@ function wirePanel() {
     renderCanvas();
     if (el.type === 'checkbox' || el.tagName === 'SELECT') renderPanel();
   });
-  body.addEventListener('focusout', () => { editBefore = null; });
+  body.addEventListener('focusout', e => { stopWatching(e.target); editBefore = null; });
   body.addEventListener('keydown', (e) => {
     if (e.target.id === 'cmtText' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); body.querySelector('[data-act=cmtadd]')?.click(); return; }
     if (e.target.id === 'cmtRep' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); body.querySelector('[data-act=cmtrepsend]')?.click(); return; }
@@ -2511,13 +2714,7 @@ function wirePanel() {
       case 'coladd': addColumn(); break;
       case 'colup': if (colIdx > 0) mutate('Move column', () => { const [c] = t.columns.splice(colIdx, 1); t.columns.splice(colIdx - 1, 0, c); }); break;
       case 'coldown': if (colIdx >= 0 && colIdx < t.columns.length - 1) mutate('Move column', () => { const [c] = t.columns.splice(colIdx, 1); t.columns.splice(colIdx + 1, 0, c); }); break;
-      case 'coldel': mutate('Delete column', () => {
-        const cid = b.dataset.col;
-        t.columns = t.columns.filter((c) => c.id !== cid);
-        for (const rel of [...D.relations]) {
-          if (rel.to === t.id && rel.cols.some((p) => p.child === cid)) { D.relations = D.relations.filter((x) => x !== rel); }
-        }
-      }); break;
+      case 'coldel': deleteColumn(t, b.dataset.col); break;
       case 'delsel': deleteSelection(); break;
       case 'dupsel': duplicateSelection(); break;
       case 'sicon': mutate('Change icon', () => { const x = shapeById(sel.ids[0]); if (x) x.icon = b.dataset.icon; }); break;
@@ -2548,11 +2745,7 @@ function wirePanel() {
       case 'selrel': select('rel', [b.dataset.rel]); break;
       case 'card': mutate('Change cardinality', () => { r.card = b.dataset.card; }); break;
       case 'mongo': mutate('Change MongoDB mapping', () => { if (b.dataset.v === 'embed' && r.from !== r.to) r.mongo = 'embed'; else delete r.mongo; }); renderPanel(); break;
-      case 'ident': mutate('Change relation type', () => {
-        const on = b.dataset.v === '1';
-        if (r.identifying && !on) { const child = tableById(r.to); for (const p of r.cols) { const c = child.columns.find((x) => x.id === p.child); if (c) c.pk = false; } }
-        r.identifying = on;
-      }); break;
+      case 'ident': changeIdentification(r, b.dataset.v === '1'); break;
       case 'goto': gotoTable(b.dataset.id); break;
       case 'gotomemo': { const m = D.memos.find((x) => x.id === b.dataset.id); if (m) { centerOn(m.x + m.w / 2, m.y + m.h / 2); select('memo', [m.id]); } break; }
       case 'newtable': { const va = visibleArea(); addTable((va.left + 40 - viewport.x) / viewport.zoom, (va.top + 40 - viewport.y) / viewport.zoom); break; }
@@ -3453,6 +3646,7 @@ function runCmd(cmd) {
     case 'settings': settingsDialog(); break;
     case 'gallery': gallery.open(); break;
     case 'team': teamDialog(); break;
+    case 'seqNumbers': if (!readOnlyNow()) mutate('메시지 자동 번호', () => { D.seqNumbers = D.seqNumbers === false; }); break;
     case 'palette': paletteMenu(); break;
     case 'moreShapes': moreShapesMenu(document.querySelector('.more-btn')); break;
     case 'search': searchDialog(); break;
@@ -3501,20 +3695,16 @@ function wire() {
     if (!b || b.closest('#panelBody') || b.closest('.modal') || b.closest('.rel-pop')) return;
     if (b.dataset.tool) setTool(tool === b.dataset.tool && b.dataset.tool !== 'select' ? 'select' : b.dataset.tool);
     else if (b.dataset.cmd) runCmd(b.dataset.cmd);
-    else if (b.dataset.view) mutate('Change view', () => { D.view = b.dataset.view; }, { panel: false });
-    else if (b.dataset.ident) {
+    else if (b.dataset.view) setView(b.dataset.view);
+    else if (b.dataset.ident && !readOnlyNow()) {
       identMode = b.dataset.ident === '1';
       if (sel.type === 'rel') {
         const r = D.relations.find((x) => x.id === sel.ids[0]);
-        if (r && r.from !== r.to && r.identifying !== identMode) {
-          mutate('Change relation type', () => {
-            if (!identMode) { const child = tableById(r.to); for (const p of r.cols) { const c = child.columns.find((x) => x.id === p.child); if (c) c.pk = false; } }
-            r.identifying = identMode;
-          });
-        }
+        changeIdentification(r, identMode);
+      } else {
+        toast(identMode ? '다음 관계는 식별 관계가 기본값입니다.' : '다음 관계는 비식별 관계가 기본값입니다.');
       }
-      if (tool.startsWith('rel:')) setTool(tool); else updateToolButtons();
-      toast(identMode ? 'New relations will be identifying (solid line).' : 'New relations will be non-identifying (dashed line).');
+      updateToolButtons();
     } else if (b.dataset.panel) {
       panelView = panelView === b.dataset.panel ? 'auto' : b.dataset.panel;
       if (panelView === 'comments') cmtFilter = null;
@@ -3541,16 +3731,19 @@ function wire() {
   document.addEventListener('keydown', (e) => {
     const typing = e.target.closest('input, textarea, select, [contenteditable]');
     const mod = e.ctrlKey || e.metaKey;
+    if (readOnlyNow() && !typing && !['Escape', 'h', 's', 'g', 'q', 'w', 'e', ' ', '+', '-', '='].includes(e.key)) return;
     if (mod && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
     if (mod && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); redo(); return; }
     if (e.key === 'Escape') {
       if ($('modalRoot').innerHTML) { closeModal(); return; }
       if (typing) { e.target.blur(); return; }
+      if (drag?.kind === 'marquee') { drag = null; $('marquee').style.display = 'none'; }
+      $('palMenu').classList.remove('open');
       setTool('select'); if (sel.type) select(null, []);
       return;
     }
-    if (typing) return;
-    if (!mod && !e.altKey && cellKeys(e)) { e.preventDefault(); return; }
+    if (typing || e.isComposing || $('modalRoot').innerHTML || document.querySelector('.rel-pop')) return;
+    if (!mod && cellKeys(e)) { e.preventDefault(); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelection(); return; }
     if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); if (D.tables.length && (palette === 'erd' || !D.shapes.length)) select('table', D.tables.map((t) => t.id)); else select('shape', D.shapes.map((x) => x.id)); return; }
     if (mod && e.key.toLowerCase() === 'c') { if (copySelection()) e.preventDefault(); return; }
@@ -3559,17 +3752,18 @@ function wire() {
     if (mod) return;
     if (e.key === ' ') { spaceDown = true; $('canvas').classList.add('space'); e.preventDefault(); return; }
     const k = e.key.toLowerCase();
-    if (k === 'v') setTool('select');
-    else if (k === 'r') setTool('range');
-    else if (k === 'h') setTool('hand');
-    else if (k === 't') setTool('table');
-    else if (k === 'm') setTool('memo');
+    if (e.altKey) return;
+    const shortcut = { s: 'select', v: 'select', g: 'range', r: 'range', h: 'hand', n: 'table', t: 'table', m: 'memo' }[k];
+    const view = { q: 'both', w: 'logical', e: 'physical' }[k];
+    if (shortcut) setTool(shortcut);
+    else if (/^[1-7]$/.test(k)) setTool('rel:' + CARD_ORDER[Number(k) - 1]);
+    else if (view) setView(view);
     else if (k === '+' || k === '=') zoomCenter(1.2);
     else if (k === '-') zoomCenter(1 / 1.2);
   });
   // Ctrl+V: the paste event carries the system clipboard (our copy, or CREATE TABLE SQL from elsewhere)
   document.addEventListener('paste', (e) => {
-    if (e.target.closest?.('input, textarea, select, [contenteditable]') || $('modalRoot').innerHTML) return;
+    if (readOnlyNow() || e.target.closest?.('input, textarea, select, [contenteditable]') || $('modalRoot').innerHTML) return;
     const text = e.clipboardData?.getData('text/plain') || '';
     if (pasteText(text) || pasteClip(CLIP)) e.preventDefault();
   });

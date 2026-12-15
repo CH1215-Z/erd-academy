@@ -32,7 +32,7 @@ function readTeam(team) {
   return (team.list || []).map((x) => ({
     src: 'team', id: x.id, name: x.name || '이름 없는 다이어그램', desc: String(x.desc || ''),
     tags: Array.isArray(x.tags) ? x.tags.map(String) : [], thumb: typeof x.thumb === 'string' ? x.thumb : '',
-    tables: Number(x.tables) || 0, shapes: Number(x.shapes) || 0, by: x.updatedBy || '', at: Number(x.updatedAt) || 0,
+    tables: Number(x.tables) || 0, shapes: Number(x.shapes) || 0, by: x.createdBy || x.updatedBy || '', at: Number(x.updatedAt) || 0,
     cur: !!(team.shared && team.shared.id === x.id), data: null,
   }));
 }
@@ -108,8 +108,8 @@ export function createGallery(ed) {
         <small class="gl-meta">${meta}</small>
         ${it.tags.length ? `<div class="gl-tags">${it.tags.slice(0, 8).map((t) => `<button class="gl-tag${state.tags.some((x) => tagKey(x) === tagKey(t)) ? ' on' : ''}" data-gl="tag" data-tag="${esc(t.replace(/^#/, ''))}">#${esc(t.replace(/^#/, ''))}</button>`).join('')}</div>` : ''}
         <div class="gl-acts">
-          ${it.cur ? '<span class="muted">지금 보는 중</span>' : '<button class="btn primary" data-gl="open">열기</button>'}
-          ${it.src === 'team' ? '<button class="btn" data-gl="copy" title="내 브라우저에 사본 만들기">복사</button>' : ''}
+          ${it.cur ? '<span class="muted">지금 보는 중</span>' : `<button class="btn primary" data-gl="open">${it.src === 'team' ? '같이 편집' : '열기'}</button>`}
+          ${it.src === 'team' ? '<button class="btn" data-gl="copy" title="내 브라우저에 사본 만들기">내 작업으로 복사</button>' : ''}
         </div>
       </div></li>`;
   }

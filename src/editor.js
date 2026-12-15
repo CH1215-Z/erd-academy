@@ -88,6 +88,7 @@ gallery = createGallery({
   currentId: () => (team.shared ? null : DIAGRAM_ID),
   openLocal: (id) => {
     if (id === DIAGRAM_ID) { if (team.shared) team.leave(); return; }
+    if (team.shared) team.leave();
     saveNow();
     location.href = `${window.ACADEMY ? location.pathname : '/d/'}?id=${encodeURIComponent(id)}`;
   },
@@ -132,10 +133,11 @@ let saveTimer;
 function saveNow() {
   try {
     localStorage.setItem(KEY, JSON.stringify({ ...D, viewport }));
+    if (team.shared) { setSaved(team.status()); return; }
     const list = JSON.parse(localStorage.getItem('erd:list') || '[]').filter((x) => x.id !== D.id);
     list.unshift({ id: D.id, name: D.name, tables: D.tables.length, updated: Date.now() });
     localStorage.setItem('erd:list', JSON.stringify(list.slice(0, 100)));
-    setSaved(team.shared ? team.status() : '이 브라우저에 저장됨');
+    setSaved('이 브라우저에 저장됨');
   } catch (e) {
     setSaved('Could not save (storage full?)');
   }
@@ -321,6 +323,15 @@ function renderRemote() {
       const sx = viewport.x + p.cur[0] * viewport.zoom, sy = viewport.y + p.cur[1] * viewport.zoom;
       html += `<div class="rcur" style="left:${sx}px;top:${sy}px"><svg width="18" height="20" viewBox="0 0 18 20"><path d="M1 1 L1 16 L5 12 L8 19 L11 18 L8 11 L14 11 Z" fill="${p.color}" stroke="#fff" stroke-width="1.2"/></svg><span style="background:${p.color}">${esc(p.nick)}</span></div>`;
     }
+    if (p.edit?.tid && typeof p.edit.tid === 'string') {
+      const table = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(p.edit.tid)}"]`);
+      const r = rects[p.edit.tid];
+      if (r && table) {
+        table.classList.add('rsel');
+        table.style.setProperty('--rc', p.color);
+        html += `<div class="rsel-tag" style="left:${viewport.x + r.x * viewport.zoom}px;top:${viewport.y + (r.y + r.h) * viewport.zoom + 20}px;background:${p.color}">${esc(p.nick)} 편집 중</div>`;
+      }
+    }
     if (p.sel) {
       for (const id of p.sel.ids) {
         const el = p.sel.type === 'table' ? $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(id)}"]`)
@@ -333,6 +344,7 @@ function renderRemote() {
     }
   }
   layer.innerHTML = html;
+  checkCellConflict();
 }
 
 function updateUndoButtons() {
@@ -500,13 +512,14 @@ function buildShell() {
   <span class="sep"></span>
   <button class="tb" data-cmd="arrange" title="자동 정렬"><span class="material-icons">auto_awesome_mosaic</span></button>
   <button class="tb" id="btnGrid" title="격자 보기 / 격자에 맞추기"><span class="material-icons">grid_view</span></button>
+  <button class="tb team-entry" data-cmd="team" title="함께 편집하기" aria-label="함께 편집하기"><span class="material-icons">groups</span>함께 편집하기<span id="teamCount"></span></button>
   <div class="ed-top-right">
     <button class="tb ai-btn" data-cmd="ai" title="AI로 그리기·고치기"><span class="material-icons">auto_awesome</span><span class="tb-txt">AI</span></button>
     <button class="tb bell-btn" data-cmd="notifs" title="알림"><span class="material-icons">notifications_none</span><i class="rb-count" id="notifCount"></i></button>
     <button class="tb" data-cmd="gallery" title="갤러리"><span class="material-icons">photo_library</span></button>
     <button class="tb" data-cmd="new" title="새 다이어그램"><span class="material-icons">note_add</span></button>
     <button class="tb" data-cmd="lock" title="공개 범위와 공유"><span class="material-icons">lock_open</span></button>
-    <button class="tb" data-cmd="team" title="팀 공유"><span class="material-icons">groups</span></button>
+
     <button class="tb" data-cmd="settings" title="설정"><span class="material-icons">settings</span></button>
     <button class="tb" data-cmd="search" title="테이블 찾기"><span class="material-icons">search</span></button>
   </div>
@@ -1708,9 +1721,33 @@ function onDblClick(e) {
 
 // ------------------------------------------------------------------ in-place editing (double-click)
 let inline = null;
+let activeCell = null;
+function watchCell(el, t, column, field) {
+  if (!team.shared || !t) return;
+  const edit = { tid: t.id, column: column || '', field, table: String(t.logical || t.physical || '테이블').slice(0, 60) };
+  activeCell = { el, edit };
+  team.editing(edit);
+  checkCellConflict();
+}
+function stopWatching(el) {
+  if (activeCell?.el !== el) return;
+  activeCell = null;
+  el.classList.remove('cell-conflict');
+  team.editing(null);
+}
+function checkCellConflict() {
+  if (!activeCell) return;
+  const { el, edit } = activeCell;
+  const peer = remotePeers.find(({ edit: e }) => e && e.tid === edit.tid && e.column === edit.column && e.field === edit.field);
+  if (peer && !el.classList.contains('cell-conflict')) {
+    toast(`${peer.nick}님도 같은 셀을 편집 중입니다. 동시에 저장하면 한쪽 값이 사라질 수 있어요.`, 5500);
+  }
+  el.classList.toggle('cell-conflict', !!peer);
+}
 function closeInline(keep) {
   if (!inline) return;
   const x = inline; inline = null;
+  stopWatching(x.el);
   x.el.remove();
   x.list?.remove();
   const changed = keep ? x.commit() : false;
@@ -1784,6 +1821,7 @@ function inlineEdit(tid, cell, typed) {
     list.onblur = () => { if (inline?.el === list) closeInline(true); };
     list.onkeydown = e => { e.stopPropagation(); if (e.key === 'Escape') closeInline(false); };
     list.focus();
+    watchCell(list, t, colId, f);
     return;
   }
   if (f === 'nn') { if (c && !c.pk) mutate('Toggle NOT NULL', () => { c.nn = !c.nn; }); return; }
@@ -1799,6 +1837,7 @@ function inlineEdit(tid, cell, typed) {
   document.body.appendChild(inp);
   inp.focus();
   if (typed != null) { inp.value = typed; } else inp.select();
+  watchCell(inp, t, colId, f);
   const key = cellKey(cell);
   if (colId) selCol = { t: tid, c: colId, f };
   inline = {
@@ -1807,6 +1846,11 @@ function inlineEdit(tid, cell, typed) {
       let v = inp.value.trim();
       if (f === 'type') v = v.toUpperCase();
       if (v === cur || ((f === 'physical' || f === 't.physical' || f === 'type') && !v)) return false;
+      const current = tableById(tid);
+      const latest = f.startsWith('t.') ? current?.[f.slice(2)] : current?.columns.find(x => x.id === colId)?.[f];
+      if (team.shared && String(latest ?? '') !== cur && latest !== v &&
+          !window.confirm(`다른 사람이 이 셀을 “${latest ?? ''}”(으)로 변경했어요. 내 입력 “${v}”(으)로 덮어쓸까요?
+취소하면 상대방의 값을 유지합니다.`)) return null;
       mutate(`Edit ${f.replace('t.', 'table ')}`, () => {
         const tt = tableById(tid);
         if (!tt) return;
@@ -1837,7 +1881,7 @@ function inlineEdit(tid, cell, typed) {
         done = true;
         if (!colId || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || readOnlyNow()) { closeInline(true); return; }
         const changed = inline.commit(); inline.commit = () => false;
-        if (fresh && !changed) { closeInline(false); return; }
+        if (changed === null || (fresh && !changed)) { closeInline(false); return; }
         inline.fresh = null;
         closeInline(false);
         insertColumnAfter(tid, colId);
@@ -2319,15 +2363,18 @@ setInterval(() => { if (!notifReady && team.teamCol?.('notifs')) startNotifs(); 
 
 // ------------------------------------------------------------------ copy a team diagram into this browser
 function copyFromTeam(items) {
-  const before = snap();
-  const keepId = D.id;
-  D = ensureShape({ ...blankDiagram(keepId), shapes: [], links: [], msgs: [] });
-  for (const [k, v] of items) { try { setItem(D, k, JSON.parse(v)); } catch { /* skip a broken item */ } }
-  D.name = `${D.name || '다이어그램'} (사본)`;
-  ensureShape(D); normalize();
-  commit(before, 'Copy from team');
-  sel = { type: null, ids: [] };
-  renderAll(); fit();
+  // Keep the previous private project, including its independent history and comments.
+  saveNow();
+  const id = newDiagramId();
+  const copy = ensureShape({ ...blankDiagram(id), domains: [] });
+  for (const [k, v] of items) setItem(copy, k, JSON.parse(v));
+  copy.name = `${copy.name || '다이어그램'} (사본)`;
+  delete copy.kind;
+  localStorage.setItem(`erd:d:${id}`, JSON.stringify(copy));
+  const list = JSON.parse(localStorage.getItem('erd:list') || '[]');
+  list.unshift({ id, name: copy.name, tables: copy.tables.length, updated: Date.now() });
+  localStorage.setItem('erd:list', JSON.stringify(list.slice(0, 100)));
+  location.assign(`${location.pathname}?id=${id}`);
 }
 
 // ------------------------------------------------------------------ AI
@@ -2606,7 +2653,13 @@ function applyField(el) {
 
 function wirePanel() {
   const body = $('panelBody');
-  body.addEventListener('focusin', (e) => { if (e.target.dataset.k) { editBefore = snap(); editLabel = 'Edit ' + e.target.dataset.k.replace(/^.\./, ''); } });
+  body.addEventListener('focusin', e => {
+    const { k, col } = e.target.dataset;
+    if (!k) return;
+    editBefore = snap();
+    editLabel = 'Edit ' + k.replace(/^.\./, '');
+    if (/^[ct]\./.test(k)) watchCell(e.target, soleTable(), col, k.startsWith('c.') ? k.slice(2) : k);
+  });
   body.addEventListener('input', (e) => {
     const el = e.target;
     if (!el.dataset.k || el.type === 'checkbox' || el.tagName === 'SELECT') return;
@@ -2625,7 +2678,7 @@ function wirePanel() {
     renderCanvas();
     if (el.type === 'checkbox' || el.tagName === 'SELECT') renderPanel();
   });
-  body.addEventListener('focusout', () => { editBefore = null; });
+  body.addEventListener('focusout', e => { stopWatching(e.target); editBefore = null; });
   body.addEventListener('keydown', (e) => {
     if (e.target.id === 'cmtText' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); body.querySelector('[data-act=cmtadd]')?.click(); return; }
     if (e.target.id === 'cmtRep' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); body.querySelector('[data-act=cmtrepsend]')?.click(); return; }

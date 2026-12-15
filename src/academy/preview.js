@@ -33,7 +33,7 @@ export function wirePreview(root) {
   }
   root.querySelector('#guide').onclick = () => explain('이용 가이드', `
     <h3>1. 수업 참여</h3><p>선생님이 알려준 수업 코드와 친구들에게 보일 닉네임을 입력하세요. 회원가입은 필요 없어요.</p>
-    <h3>2. 함께 편집</h3><p>편집기 아래쪽 팀 메뉴에서 내 다이어그램을 수업에 공유하거나 친구의 프로젝트를 열어 보세요.</p>
+    <h3>2. 함께 편집</h3><p>상단의 함께 편집하기를 누르세요. 학생 이름을 고르고 같이 편집을 누르면 친구와 같은 프로젝트가 열려요.</p>
     <h3>3. 결과물 저장</h3><p>수업이 끝나면 읽기 전용으로 바뀝니다. 내보내기로 이미지, SQL, 엑셀 파일을 저장할 수 있어요.</p>`);
   function render() {
     const [id, title, description] = lessons[index];

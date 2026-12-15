@@ -36,7 +36,7 @@ function joinScreen(msg) {
     <main>
       <div class="entry">
         <h1>수업에 참여하세요<span>.</span></h1>
-        <p>친구들과 실시간으로 다이어그램을 그려보세요.</p>
+        <p>${location.hash.startsWith('#diagram=') ? '수업에 참여하면 공유받은 프로젝트가 열립니다.' : '친구들과 실시간으로 다이어그램을 그려보세요.'}</p>
         ${msg ? `<p class="gate-msg" role="alert">${esc(msg)}</p>` : ''}
         <form id="joinForm" autocomplete="off">
           <label>수업 코드<span>${icon('hash')}<input id="jCode" required pattern=".*\\S.*" maxlength="24" placeholder="수업 코드를 입력하세요" value="${esc(last.code || '')}" autocapitalize="characters" spellcheck="false"></span></label>
@@ -206,7 +206,7 @@ async function boot() {
     else joinScreen('서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.');
   }
 }
-window.addEventListener('hashchange', () => { if (!started) boot(); else if (location.hash === '#admin') { location.reload(); } });
+window.addEventListener('hashchange', () => { if (!started) boot(); else if (location.hash === '#admin' || location.hash.startsWith('#diagram=')) { location.reload(); } });
 boot();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js').catch(() => {});

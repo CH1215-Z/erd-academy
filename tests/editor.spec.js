@@ -72,7 +72,17 @@ test('toolbar, views, selection and container movement', async ({ page }) => {
 test('seven relation tools, inherited keys, undo and cycle prevention', async ({ page }) => {
   await enter(page);
   const parent = await table(page, 180, 220, '회원', 'members');
+  const addKey = async () => {
+    await page.click('[data-tt=addpk]');
+    await page.fill('.inline-edit', '번호');
+    await page.keyboard.press('Enter');
+    await page.fill('.inline-edit', 'id');
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.press('Escape');
+  };
+  await addKey();
   const child = await table(page, 730, 325, '주문', 'orders');
+  await addKey();
   const connect = async (key, from, to) => {
     await page.keyboard.press(key);
     await from.locator('.t-head').click();
@@ -109,4 +119,61 @@ test('seven relation tools, inherited keys, undo and cycle prevention', async ({
   await page.keyboard.press('Shift+Enter');
   await page.keyboard.press('Alt+ArrowUp');
   await expect(parent.locator('tr').nth(1)).toContainText('이름');
+});
+
+test('empty entities, horizontal Enter, details save and cancel', async ({page}) => {
+  await enter(page);
+  const t = await table(page, 270, 220, '회원', 'members');
+  await expect(t.locator('tr[data-col]')).toHaveCount(0);
+  await page.click('[data-tt=addcol]');
+  await expect(page.locator('.inline-edit')).toHaveValue('Field');
+  await page.fill('.inline-edit', '회원명');
+  await page.keyboard.press('Enter');
+  await page.fill('.inline-edit', 'username');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('select.inline-edit')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.fill('.inline-edit', 'varchar(30)');
+  await page.keyboard.press('Enter');
+  await expect(t.locator('tr[data-col]')).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  await expect(t.locator('tr[data-col]')).toHaveCount(1);
+  await t.locator('td[data-f=logical]').click();
+  await page.click('[data-rt=info]');
+  const form = page.locator('.erd-details');
+  await form.locator('[name=logical]').fill('실명');
+  await form.locator('[name=nullable]').check();
+  await form.locator('[name=comment]').fill('가입자');
+  await form.locator('[type=submit]').click();
+  await expect(t).toContainText('실명');
+  await expect(t).toContainText('VARCHAR(30)');
+  await page.click('[data-rt=info]');
+  await expect(form.locator('[name=nullable]')).toBeChecked();
+  await expect(form.locator('[name=comment]')).toHaveValue('가입자');
+  await form.locator('[data-close]').click();
+  await page.click('[data-tt=info]');
+  await form.locator('[name=physical]').fill('changed');
+  await form.locator('[data-close]').click();
+  await expect(t).toContainText('members');
+});
+
+test('extended tools create editable shapes and sequence separators', async ({page}) => {
+  await enter(page);
+  for (const [group, kinds] of Object.entries({shapes:['brace','bracket','ellipse'], flow:['manual'], uml:['initial','final'], seq:['angular','divider']})) {
+    await page.click('[data-sub='+group+']');
+    for (const k of kinds) {
+      await page.click('[data-tool="shape:'+k+'"]');
+      await page.mouse.click(450,280);
+      await expect(page.locator('.erd-shape')).toHaveCount(1);
+      await page.keyboard.press('Control+z');
+      await expect(page.locator('.erd-shape')).toHaveCount(0);
+    }
+  }
+  await page.click('[data-tool="frame:opt"]');
+  await page.mouse.click(550,240);
+  await page.click('[data-tool=separator]');
+  await page.mouse.click(550,310);
+  await expect(page.locator('.fr-op')).toHaveCount(1);
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.fr-op')).toHaveCount(0);
 });

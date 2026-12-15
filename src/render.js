@@ -49,7 +49,7 @@ export function colType(d, col) {
   return dom ? dom.type : col.type;
 }
 
-export const SHOW_DEFAULT = { domain: false, type: true, nn: true, def: false, cmt: false };
+export const SHOW_DEFAULT = { domain: true, type: true, nn: false, def: false, cmt: false };
 export function showOf(d) { return { ...SHOW_DEFAULT, ...(d.settings?.show || {}) }; }
 
 export function tableHtml(d, t, { selected = false, fks } = {}) {
@@ -70,8 +70,8 @@ export function tableHtml(d, t, { selected = false, fks } = {}) {
     const cells = [];
     if (mode !== 'physical') cells.push(`<td data-f="logical">${esc(c.logical || c.physical)}</td>`);
     if (mode !== 'logical') cells.push(`<td data-f="physical">${esc(c.physical)}</td>`);
-    if (show.domain) cells.push(`<td class="dim"${fk ? ' title="부모 키에서 상속"' : ' data-f="domainId"'}>${esc(dom ? dom.name : '')}</td>`);
-    if (show.type) cells.push(`<td${fk ? ' title="부모 키에서 상속"' : dom ? ' title="도메인에서 상속"' : ' data-f="type"'}>${esc(mode === 'logical' && dom && !show.domain ? dom.name : type)}</td>`);
+    if (show.domain) cells.push(`<td class="dim"${fk ? ' title="부모 키에서 상속"' : ' data-f="domainId"'}>${dom ? esc(dom.name) : '<i class="field-hint">Domain</i>'}</td>`);
+    if (show.type) cells.push(`<td${fk ? ' title="부모 키에서 상속"' : dom ? ' title="도메인에서 상속"' : ' data-f="type"'}>${esc(mode === 'logical' && dom && !show.domain ? dom.name : type) || '<i class="field-hint">Type</i>'}</td>`);
     if (show.nn) cells.push(`<td data-f="nn">${c.nn ? 'NOT NULL' : 'NULL'}</td>`);
     if (show.def) cells.push(`<td data-f="def" class="dim">${esc(c.def || '')}</td>`);
     if (show.cmt) cells.push(`<td data-f="comment" class="dim">${esc(c.comment || '')}</td>`);

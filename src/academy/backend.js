@@ -165,7 +165,15 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
         };
         readers.add(refresh);
         refresh();
-        return () => { alive = false; clearTimeout(t); readers.delete(refresh); set.delete(onChange); if (!set.size) colSubs.delete(parent); };
+        const stop = () => {
+          alive = false;
+          clearTimeout(t);
+          readers.delete(refresh);
+          set.delete(onChange);
+          if (!set.size) colSubs.delete(parent);
+        };
+        stop.refresh = refresh;
+        return stop;
       },
     };
     return q;

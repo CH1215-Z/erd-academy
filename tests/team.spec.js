@@ -206,3 +206,33 @@ test('missed broadcasts recover on return and through automatic refresh', async 
   }
   await other.close();
 });
+
+test('drag previews, immediate handoff and lost final update', async ({browser,page})=>{
+  let dropFinal = false;
+  const enter = classroom({ drop: payload => dropFinal &&
+    (payload.topic === 'mv' || payload.path?.endsWith('~student')) });
+  const other=await browser.newPage();
+  await enter(page,'A'); await enter(other,'B');
+  await page.click('.team-entry'); await page.click('[data-tm=share]'); await page.click('[data-tm=resume]');
+  await other.click('.team-entry'); await other.click('[data-tm=open]');
+  await expect(page.locator('#teamCount')).toHaveText('2');
+  const selector='.erd-table[data-id=student]';
+  const position=p=>p.locator(selector).evaluate(el=>el.style.left);
+  for(const [a,b] of [[page,other],[other,page]]){
+    const {x,y}=await a.locator(selector+' .t-head').boundingBox();
+    const old=await position(a);
+    await a.mouse.move(x+20,y+10); await a.mouse.down();
+    await a.mouse.move(x+60,y+10);
+    const preview=await position(a);
+    expect(preview).not.toBe(old);
+    const waitFor=left=>b.waitForFunction(([s,l])=>document.querySelector(s)?.style.left===l,[selector,left],{timeout:1500});
+    await waitFor(preview);
+    const saved=a.waitForRequest(r=>r.url().endsWith('/doc_set') && r.postDataJSON().p_path.endsWith('~student'),{timeout:1100});
+    dropFinal = a === other;
+    await a.mouse.move(x+100,y+10);
+    await a.mouse.up();
+    await waitFor(await position(a));
+    await saved;
+  }
+  await other.close();
+});

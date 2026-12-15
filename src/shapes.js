@@ -16,6 +16,13 @@ export const textColorFor = (s) => (s.kind === 'text' || s.kind === 'icon' || s.
 
 // kind -> label (Korean UI), default size, palette group, default fill
 export const KINDS = {
+  bracket: { label: '대괄호', w: 30, h: 130, group: 'shapes', fill: 'none' },
+  brace: { label: '중괄호', w: 36, h: 130, group: 'shapes', fill: 'none' },
+  manual: { label: '수동 입력', w: 150, h: 70, group: 'flow' },
+  initial: { label: '시작 상태', w: 28, h: 28, group: 'uml' },
+  final: { label: '종료 상태', w: 32, h: 32, group: 'uml' },
+  divider: { label: '구분선', w: 320, h: 32, group: 'seq', fill: 'none' },
+  angular: { label: '각진 상자', w: 150, h: 60, group: 'seq' },
   // flowchart
   process: { label: '처리', w: 140, h: 60, group: 'flow' },
   terminator: { label: '시작/끝', w: 140, h: 50, group: 'flow', fill: 'green' },
@@ -87,10 +94,10 @@ export const ICONS = ['dns', 'storage', 'cloud', 'computer', 'smartphone', 'pers
 
 export const PALETTES = {
   erd: { label: 'ERD', icon: 'table_chart' },
-  flow: { label: '플로차트', icon: 'account_tree', kinds: ['process', 'terminator', 'decision', 'io', 'document', 'database', 'subprocess', 'preparation', 'connector', 'swimlane'], links: ['flow', 'flowStraight', 'line'] },
-  uml: { label: 'UML 클래스', icon: 'schema', kinds: ['class', 'interface', 'enum', 'note', 'actor', 'usecase', 'package', 'component'], links: ['association', 'inheritance', 'realization', 'dependency', 'aggregation', 'composition'] },
-  seq: { label: '시퀀스', icon: 'view_week', kinds: ['lifeline', 'actorline', 'activation', 'frame', 'note'], msgs: ['sync', 'async', 'reply', 'self'] },
-  shapes: { label: '도형/아키텍처', icon: 'category', kinds: ['rect', 'rounded', 'ellipse', 'triangle', 'hexagon', 'cylinder', 'cloud', 'text', 'group', 'icon'], links: ['arrow', 'line', 'dashed', 'both'] },
+  flow: { label: '플로차트', icon: 'account_tree', kinds: ['process', 'terminator', 'decision', 'io', 'document', 'database', 'subprocess', 'preparation', 'manual', 'connector', 'swimlane'], links: ['flow', 'flowStraight', 'line'] },
+  uml: { label: 'UML 클래스', icon: 'schema', kinds: ['class', 'interface', 'enum', 'note', 'actor', 'usecase', 'package', 'component', 'initial', 'final'], links: ['association', 'inheritance', 'realization', 'dependency', 'aggregation', 'composition'] },
+  seq: { label: '시퀀스', icon: 'view_week', kinds: ['lifeline', 'actorline', 'activation', 'frame', 'note', 'angular', 'divider'], msgs: ['sync', 'async', 'reply', 'self'] },
+  shapes: { label: '도형/아키텍처', icon: 'category', kinds: ['rect', 'rounded', 'ellipse', 'triangle', 'hexagon', 'cylinder', 'cloud', 'bracket', 'brace', 'text', 'group', 'icon'], links: ['arrow', 'line', 'dashed', 'both'] },
 };
 
 // link presets: route, dash, start marker, end marker
@@ -122,7 +129,7 @@ export function newShape(kind, x, y, id) {
   if (kind === 'interface') { s.text = 'InterfaceName'; s.attrs = ''; s.methods = '+ run(): void'; }
   if (kind === 'enum') { s.text = 'Status'; s.attrs = 'READY\nDONE'; s.methods = ''; }
   if (kind === 'frame') s.text = 'loop';
-  if (kind === 'activation') s.text = '';
+  if (['activation','bracket','brace','initial','final','divider'].includes(kind)) s.text = '';
   if (kind === 'text') s.text = '텍스트';
   if (kind === 'icon') { s.icon = 'dns'; s.text = '서버'; }
   if (kind === 'group') s.text = '그룹';
@@ -142,7 +149,20 @@ function outline(s, w, h) {
   const stroke = s.fill === 'dark' && (s.stroke || 'default') === 'default' ? '#8d96a8' : (STROKES[s.stroke] || STROKES.default);
   const a = `fill="${fill}" stroke="${stroke}" stroke-width="1.6" vector-effect="non-scaling-stroke"`;
   const sk = Math.min(22, w * 0.16);
+  const ink = !s.stroke || s.stroke === 'default' ? '#ccd0d9' : stroke;
   switch (s.kind) {
+    case 'bracket': return `<path d="M${w-1},1 H2 V${h-1} H${w-1}" stroke="${ink}" stroke-width="2" fill="none"/>`;
+    case 'brace': return `<path transform="scale(${w/40} ${h/100})" d="M39 1 Q21 1 21 14 V38 Q21 50 1 50 Q21 50 21 62 V86 Q21 99 39 99" stroke="${ink}" stroke-width="2" vector-effect="non-scaling-stroke" fill="none"/>`;
+    case 'divider': return `<path d="M0,${h/2} H${w}" stroke="${ink}" stroke-width="1.6" stroke-dasharray="6 4"/>`;
+    case 'manual': return `<path d="M1,${h*.25} L${w-1},1 V${h-1} H1 Z" ${a}/>`;
+    case 'angular': return `<path d="M1,1 H${w-sk} L${w-1},${h/2} L${w-sk},${h-1} H1 Z" ${a}/>`;
+    case 'initial': case 'final': {
+      const r = Math.max(2, Math.min(w,h)/2-1);
+      const center = `cx="${w/2}" cy="${h/2}"`;
+      return `<circle ${center} r="${s.kind === 'final' ? r*.62 : r}" fill="${fill}"/>` +
+        (s.kind === 'final' ? `<circle ${center} r="${r}" fill="none" stroke="${fill}" stroke-width="1.8"/>` : '');
+    }
+
     case 'terminator': return `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" rx="${(h - 2) / 2}" ${a}/>`;
     case 'rounded': case 'usecase-x': return `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" rx="12" ${a}/>`;
     case 'decision': return `<polygon points="${w / 2},1 ${w - 1},${h / 2} ${w / 2},${h - 1} 1,${h / 2}" ${a}/>`;
@@ -295,6 +315,8 @@ export function shapeHtml(s, { selected = false } = {}) {
 // small icon for the tool bar
 export function kindIcon(kind) {
   const w = 22, h = 16;
+  if (kind === 'initial' || kind === 'final') return `<svg width="20" height="20">${outline({kind,fill:'white'},20,20)}</svg>`;
+  if (kind === 'bracket' || kind === 'brace') return `<svg width="12" height="20">${outline({kind,stroke:'white'},12,20)}</svg>`;
   if (kind === 'actor' || kind === 'actorline') return `<svg viewBox="0 0 22 22" width="20" height="20"><g fill="none" stroke="#fff" stroke-width="1.6"><circle cx="11" cy="5" r="3.4"/><path d="M11 8.5v6M6 11h10M11 14.5l-4 5M11 14.5l4 5"/></g></svg>`;
   if (kind === 'lifeline') return `<svg viewBox="0 0 22 22" width="20" height="20"><rect x="3" y="2" width="16" height="7" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M11 9v12" stroke="#fff" stroke-width="1.5" stroke-dasharray="2 2"/></svg>`;
   if (isClassLike({ kind })) return `<svg viewBox="0 0 22 22" width="20" height="20"><rect x="3" y="3" width="16" height="16" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M3 8h16M3 13h16" stroke="#fff" stroke-width="1.3"/>${kind === 'interface' ? '<text x="11" y="7" font-size="5" fill="#fff" text-anchor="middle">I</text>' : kind === 'enum' ? '<text x="11" y="7" font-size="5" fill="#fff" text-anchor="middle">E</text>' : ''}</svg>`;

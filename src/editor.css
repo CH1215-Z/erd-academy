@@ -57,13 +57,13 @@ body.editor-page { overflow: hidden; height: 100vh; background: #282828; --pw: c
 /* tables on the canvas */
 .erd-table {
   position: absolute; background: var(--th); padding: 0 3px 3px; color: #fff; font-size: 15px; line-height: 18px;
-  white-space: nowrap; user-select: none; cursor: move; min-width: 120px;
+  white-space: nowrap; user-select: none; cursor: move; min-width: 162px;
 }
 .erd-table.sel { outline: 2px solid #8b7cf6; outline-offset: 1px; }
 .erd-table.pending { outline: 2px dashed #ffffff; outline-offset: 2px; }
 .t-head { display: flex; justify-content: space-between; gap: 30px; height: 28px; line-height: 28px; padding: 0 2px; }
 .t-head .t-phy { color: #ffffffd9; }
-.t-cols { border-collapse: separate; border-spacing: 2px; margin: -2px -2px 0; }
+.t-cols { min-width: 100%; border-collapse: separate; border-spacing: 2px; margin: -2px -2px 0; }
 .t-cols td { background: var(--tb); padding: 0 5px; height: 18px; }
 .t-cols tr.pk td { background: var(--tp); }
 .t-cols td.k { width: 26px; padding: 0 3px; text-align: center; }
@@ -105,6 +105,7 @@ body.editor-page { overflow: hidden; height: 100vh; background: #282828; --pw: c
 .lt .txt-ico { font-weight: 700; font-size: 17px; }
 .lgroup { background: #141414; border-radius: 10px; padding: 4px; display: flex; flex-direction: column; gap: 4px; margin: 2px 0 4px; }
 .lgroup .lt.on { background: #ffffff2e; }
+.lgroup [data-sub].on { background: #7261e1; color: white; }
 .lsep { width: 26px; height: 1px; background: #ffffff33; margin: 2px 0; flex: none; }
 
 /* right tool bar */
@@ -694,3 +695,10 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 .tm-caption b { overflow-wrap: anywhere; }
 .tm-caption span { flex: none; }
 .tm-actions .btn.tm-cur { color: white; }
+
+.t-cols .empty td { height: 6px; line-height: 6px; }
+.field-hint { opacity: .48; font-size: .92em; }
+.erd-details label { display: grid; grid-template-columns: 26% minmax(0,1fr); align-items: center; padding: 4px 0; font-size: 13px; }
+.erd-details label > :not([type=checkbox]) { margin: 0; width: 100%; padding: 7px; }
+.erd-details input[type=checkbox] { width: 16px; height: 16px; }
+.erd-details .row-btns { justify-content: flex-end; margin-top: 14px; }

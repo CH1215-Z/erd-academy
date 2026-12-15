@@ -37,11 +37,17 @@ export function createTeam(ed) {
   let unsubList = null, unsubItems = null, unsubParent = null, loadTimer = null, deleteArmed = null;
   // per item: what the store holds (as far as we know), what we sent and are waiting to see back
   let base = new Map(), sent = new Map(), inflight = new Set(), order = new Map();
-  let loaded = false, flushTimer = null, metaTimer = null, lastMetaAt = 0, deferred = [], liveSeen = new Map();
+  let loaded = false, flushTimer = null, metaTimer = null, lastMetaAt = 0, deferred = [];
   let errorShown = false;
   // Keep the common base for two writes that commit before either broadcast arrives.
   const revisions = new Map(), lastWrites = new Map();
   let sequence = 0;
+  // A drag can be seen before its database write. Carry a logical clock over
+  // both paths so a later handoff beats a delayed save, even with skewed clocks.
+  let clock = 0;
+  function observeClock(value) {
+    if (Number.isSafeInteger(value) && value > clock && value < Number.MAX_SAFE_INTEGER - 1) clock = value;
+  }
 
   const tk = () => (T.teamName ? teamKey(T.teamName) : null);
   const parentRef = (id) => T.db.doc(`teams/${tk()}/diagrams/${id}`);
@@ -131,25 +137,45 @@ export function createTeam(ed) {
   T.selection = (sel) => { if (T.shared) presence({ sel: sel && sel.type ? { type: sel.type, ids: sel.ids.slice(0, 50) } : null }); };
 
   // ---------------------------------------------------------------- live drags
-  let liveTimer = null, livePending = null;
+  // Previews are temporary screen coordinates. Only the dragging client persists the move.
+  let liveTimer = null, livePending = null, lastMove = -Infinity;
+  let verifyMove;
+  function checkMove() {
+    if (ed.hasPreviews()) unsubItems?.refresh?.();
+  }
+  function sendMove() {
+    clearTimeout(liveTimer);
+    liveTimer = null;
+    if (!livePending || !T.shared || !T.room) return;
+    const it = livePending;
+    livePending = null;
+    lastMove = performance.now();
+    T.room.emit('mv', { t: tk(), d: T.shared.id, it, clock: clock + 1 }).catch(() => {});
+  }
   T.live = (items) => {
     if (!T.shared || !T.room || T.readOnly) return;
-    livePending = items;
-    if (liveTimer) return;
-    liveTimer = setTimeout(() => {
-      liveTimer = null;
-      if (!livePending || !T.shared) return;
-      Promise.resolve(T.room.emit('mv', { t: tk(), d: T.shared.id, it: livePending.slice(0, 200) })).catch(() => {});
-      livePending = null;
-    }, 50);
+    livePending = items.slice(0, 200);
+    const delay = 33 - (performance.now() - lastMove);
+    if (delay <= 0) sendMove();
+    else if (!liveTimer) liveTimer = setTimeout(sendMove, delay);
+  };
+  T.finishMove = () => {
+    sendMove();
+    lastMove = -Infinity;
+    if (!T.shared) return;
+    clearTimeout(flushTimer);
+    flushTimer = null;
+    flush();
   };
   function onLive(msg) {
-    const m = msg && msg.data && typeof msg.data === 'object' ? msg.data : msg;
-    if (!m || !T.shared || m.t !== tk() || m.d !== T.shared.id || !Array.isArray(m.it)) return;
-    const it = m.it.filter((x) => Array.isArray(x) && typeof x[0] === 'string' && Number.isFinite(x[1]) && Number.isFinite(x[2]));
-    const now = Date.now();
-    for (const x of it) liveSeen.set(x[0], now);
+    const m = msg?.data ?? msg;
+    if (!T.shared || m?.t !== tk() || m.d !== T.shared.id || !Array.isArray(m.it)) return;
+    const it = m.it.slice(0, 200).filter(x => Array.isArray(x) && typeof x[0] === 'string' && Number.isFinite(x[1]) && Number.isFinite(x[2]));
+    observeClock(m.clock);
     ed.applyLive(it);
+    // One fallback read after motion stops if the final broadcast never arrived.
+    clearTimeout(verifyMove);
+    verifyMove = setTimeout(checkMove, 350);
   }
 
   // ---------------------------------------------------------------- writing
@@ -160,10 +186,9 @@ export function createTeam(ed) {
   };
 
   function flush() {
-    if (!T.shared || !loaded || T.readOnly || !T.db) return;
+    if (!T.shared || !loaded || T.readOnly || !T.db || ed.busy()) return;
     const cur = ed.items();
     const keys = new Set([...cur.keys(), ...base.keys()]);
-    const now = Date.now();
     let held = false;
     const todo = [];
     for (const key of keys) {
@@ -171,9 +196,6 @@ export function createTeam(ed) {
       if (L === base.get(key)) continue;
       if (inflight.has(key)) { held = true; continue; }   // written again once the current write lands
       if (sent.has(key) && sent.get(key) === (L ?? null)) continue; // already on its way
-      // an item a teammate is dragging right now: wait for their final position
-      const id = key.slice(key.indexOf('~') + 1);
-      if (now - (liveSeen.get(id) || 0) < 2500) { held = true; continue; }
       todo.push(key);
     }
     for (const key of todo) {
@@ -197,9 +219,10 @@ export function createTeam(ed) {
     sent.set(key, L ?? null);
     const rev = CLIENT + ':' + ++sequence;
     const prev = revisions.get(key) || '';
-    if (L !== undefined) lastWrites.set(key, { rev, prev, before: base.get(key) });
+    const tick = ++clock;
+    if (L !== undefined) lastWrites.set(key, { rev, prev, before: base.get(key), clock: tick });
     const p = L === undefined ? ref.delete()
-      : ref.set({ s: L, rev, prev, k: key.split('~')[0], by: T.nick || '이름 없음', at: Date.now(), c: CLIENT, o: order.get(key) });
+      : ref.set({ s: L, rev, prev, clock: tick, k: key.split('~')[0], by: T.nick || '이름 없음', at: Date.now(), c: CLIENT, o: order.get(key) });
     p.then(() => {
       if (T.shared !== session) return;
       inflight.delete(key);
@@ -262,6 +285,7 @@ export function createTeam(ed) {
       const s = typeof data.s === 'string' ? data.s : null;
       if (s == null) continue;
       if (Number.isFinite(data.o)) order.set(key, data.o);
+      observeClock(data.clock);
       const previousRev = revisions.get(key);
       revisions.set(key, data.rev || `${data.c}:${data.at}`);
       if (data.c === CLIENT && sent.get(key) === s) {
@@ -278,14 +302,14 @@ export function createTeam(ed) {
         // Acknowledging our own save advanced base, but this peer still edited its predecessor.
         // Both clients must use the same order when the same field changed twice.
         try {
-          const [first, second] = mine.rev > data.rev ? [L, s] : [s, L];
+          const localFirst = Number.isSafeInteger(data.clock) && data.clock !== mine.clock
+            ? mine.clock > data.clock : mine.rev > data.rev;
+          const [first, second] = localFirst ? [L, s] : [s, L];
           const merged = merge3(JSON.parse(mine.before), JSON.parse(first), JSON.parse(second));
           out.push([key, JSON.stringify(merged)]);
           continue;
         } catch { /* fall through to ordinary reconciliation for legacy items */ }
       }
-      // the final position of something we watched being dragged: take it as it is
-      if (Date.now() - (liveSeen.get(key.slice(key.indexOf('~') + 1)) || 0) < 6000) { out.push([key, s]); continue; }
       if (L === undefined) {
         if (sent.get(key) === null && B !== undefined) continue; // we deleted it; our delete goes out again
         out.push([key, s]);
@@ -324,13 +348,18 @@ export function createTeam(ed) {
   // ---------------------------------------------------------------- open / leave
   function closeSubs() {
     clearTimeout(loadTimer);
+    clearTimeout(liveTimer);
+    liveTimer = livePending = null;
+    clearTimeout(verifyMove);
+    ed.clearPreviews();
+    clock = 0;
     revisions.clear();
     lastWrites.clear();
     if (unsubItems) { unsubItems(); unsubItems = null; }
     if (unsubParent) { unsubParent(); unsubParent = null; }
     clearTimeout(flushTimer); flushTimer = null;
     clearTimeout(metaTimer); metaTimer = null;
-    base = new Map(); sent = new Map(); inflight = new Set(); order = new Map(); deferred = []; liveSeen = new Map();
+    base = new Map(); sent = new Map(); inflight = new Set(); order = new Map(); deferred = [];
     loaded = false; T.readOnly = false; errorShown = false;
   }
 

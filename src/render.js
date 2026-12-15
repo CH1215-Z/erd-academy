@@ -15,13 +15,13 @@ export const MEMO_COLORS = {
 
 // cardinality: child end marker, parent end marker
 export const CARDS = {
-  'z-n': { label: 'One to zero or many', child: 'zeroMany', parent: 'one' },
-  'oz-n': { label: 'Zero or one to zero or many', child: 'zeroMany', parent: 'zeroOne' },
-  'z-1': { label: 'One to zero or one', child: 'zeroOne', parent: 'one' },
-  'o-n': { label: 'One to one or many', child: 'oneMany', parent: 'one' },
-  'o-1': { label: 'One to exactly one', child: 'exactlyOne', parent: 'one' },
-  'n': { label: 'One to many', child: 'many', parent: 'one' },
-  '1': { label: 'One to one', child: 'one', parent: 'one' },
+  'z-n': { label: '없거나 한 개 또는 여러 개', child: 'zeroMany', parent: 'one' },
+  'oz-n': { label: '없거나 여러 개', child: 'zeroMany', parent: 'zeroOne' },
+  'z-1': { label: '없거나 한 개', child: 'zeroOne', parent: 'one' },
+  'o-n': { label: '한 개 또는 여러 개', child: 'oneMany', parent: 'one' },
+  'o-1': { label: '오직 한 개만', child: 'exactlyOne', parent: 'one' },
+  'n': { label: '여러 개', child: 'many', parent: 'one' },
+  '1': { label: '한 개', child: 'one', parent: 'one' },
 };
 export const CARD_ORDER = ['z-n', 'oz-n', 'z-1', 'o-n', 'o-1', 'n', '1'];
 
@@ -70,8 +70,8 @@ export function tableHtml(d, t, { selected = false, fks } = {}) {
     const cells = [];
     if (mode !== 'physical') cells.push(`<td data-f="logical">${esc(c.logical || c.physical)}</td>`);
     if (mode !== 'logical') cells.push(`<td data-f="physical">${esc(c.physical)}</td>`);
-    if (show.domain) cells.push(`<td class="dim">${esc(dom ? dom.name : '')}</td>`);
-    if (show.type) cells.push(`<td${dom ? '' : ' data-f="type"'}>${esc(mode === 'logical' && dom && !show.domain ? dom.name : type)}</td>`);
+    if (show.domain) cells.push(`<td class="dim"${fk ? ' title="부모 키에서 상속"' : ' data-f="domainId"'}>${esc(dom ? dom.name : '')}</td>`);
+    if (show.type) cells.push(`<td${fk ? ' title="부모 키에서 상속"' : dom ? ' title="도메인에서 상속"' : ' data-f="type"'}>${esc(mode === 'logical' && dom && !show.domain ? dom.name : type)}</td>`);
     if (show.nn) cells.push(`<td data-f="nn">${c.nn ? 'NOT NULL' : 'NULL'}</td>`);
     if (show.def) cells.push(`<td data-f="def" class="dim">${esc(c.def || '')}</td>`);
     if (show.cmt) cells.push(`<td data-f="comment" class="dim">${esc(c.comment || '')}</td>`);

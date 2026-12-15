@@ -1,6 +1,8 @@
 // Academy site entry: join a class with its code and a nickname, then open the editor
 // on the class's shared storage. Teachers open #admin to lock or unlock the class.
 import './academy.css';
+import './join.css';
+import { icon, wirePreview } from './preview.js';
 import { rpc, createBackend } from './backend.js';
 
 const SKEY = 'erda:session';
@@ -17,6 +19,8 @@ const LOGO = '<svg viewBox="0 0 70 41" width="58" height="34" fill="none" stroke
 function screen(html) {
   let el = $('gate');
   if (!el) { el = document.createElement('div'); el.id = 'gate'; document.body.appendChild(el); }
+  el.classList.remove('welcome');
+  el.scrollTop = 0;
   el.innerHTML = `<div class="gate-card">${html}</div>`;
   return el;
 }
@@ -26,15 +30,34 @@ const closeScreen = () => $('gate')?.remove();
 function joinScreen(msg) {
   const last = ls.get('erda:last') || {};
   const el = screen(`
-    <div class="gate-head">${LOGO}<div><h1>ERD 아카데미</h1><p>수업에서 함께 쓰는 다이어그램 편집기</p></div></div>
-    ${msg ? `<p class="gate-msg">${esc(msg)}</p>` : ''}
-    <form id="joinForm" autocomplete="off">
-      <label>수업 코드<input id="jCode" required maxlength="24" placeholder="선생님이 알려준 코드" value="${esc(last.code || '')}" autocapitalize="characters" spellcheck="false"></label>
-      <label>닉네임<input id="jNick" required maxlength="24" placeholder="예: 민수" value="${esc(last.nick || '')}"></label>
-      <button class="g-btn primary" type="submit">수업 들어가기</button>
-    </form>
-    <p class="gate-foot">계정이나 로그인은 필요 없습니다. 닉네임은 함께 편집할 때 다른 사람에게 보입니다.</p>
-    <a class="gate-link" href="#admin">선생님(관리자)</a>`);
+    <header><div class="wordmark"><img src="./favicon.svg" alt="">ERD 아카데미</div>
+      <nav><button id="guide">${icon('book')}이용 가이드</button><a href="#admin">${icon('cap')}선생님 관리</a></nav>
+    </header>
+    <main>
+      <div class="entry">
+        <h1>수업에 참여하세요<span>.</span></h1>
+        <p>친구들과 실시간으로 다이어그램을 그려보세요.</p>
+        ${msg ? `<p class="gate-msg" role="alert">${esc(msg)}</p>` : ''}
+        <form id="joinForm" autocomplete="off">
+          <label>수업 코드<span>${icon('hash')}<input id="jCode" required pattern=".*\\S.*" maxlength="24" placeholder="수업 코드를 입력하세요" value="${esc(last.code || '')}" autocapitalize="characters" spellcheck="false"></span></label>
+          <label>닉네임<span>${icon('user')}<input id="jNick" required pattern=".*\\S.*" maxlength="24" placeholder="수업에서 사용할 이름" value="${esc(last.nick || '')}"></span></label>
+          <button class="g-btn primary" type="submit">수업 들어가기 ${icon('arrow')}</button>
+        </form>
+        <small>${icon('info')}회원가입 없이 참여할 수 있어요.</small>
+      </div>
+    </main>
+    <aside aria-label="ERD 예제">
+      <div class="stage"></div>
+      <div class="carousel">
+        <button data-step="-1" aria-label="이전 예제">${icon('left')}</button>
+        <b class="lesson" aria-live="polite"></b>
+        <button data-step="1" aria-label="다음 예제">${icon('right')}</button>
+      </div>
+      <p>테이블을 선택해 관계를 살펴보세요</p>
+    </aside>
+    <dialog aria-labelledby="detailTitle"></dialog>`);
+  el.classList.add('welcome');
+  wirePreview(el);
   el.querySelector('#joinForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const code = $('jCode').value.trim(), nick = $('jNick').value.trim();
@@ -47,10 +70,10 @@ function joinScreen(msg) {
       ls.set(SKEY, s);
       start(s);
     } catch (err) {
-      btn.disabled = false; btn.textContent = '수업 들어가기';
+      btn.disabled = false; btn.innerHTML = `수업 들어가기 ${icon('arrow')}`;
       const m = err.code === 'bad_code' ? '수업 코드가 맞지 않습니다. 선생님께 다시 확인해 주세요.' : err.code === 'nick_required' ? '닉네임을 입력하세요.' : '서버에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.';
       el.querySelector('.gate-msg')?.remove();
-      el.querySelector('form').insertAdjacentHTML('beforebegin', `<p class="gate-msg">${esc(m)}</p>`);
+      el.querySelector('form').insertAdjacentHTML('beforebegin', `<p class="gate-msg" role="alert">${esc(m)}</p>`);
     }
   });
 }

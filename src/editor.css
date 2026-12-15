@@ -618,3 +618,16 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 .nd-opt small { color: #aaa; font-size: 11.5px; }
 .nd-opt:has(input:checked) { border-color: #8b7cf6; background: #3b317055; }
 .nd-opt.off { opacity: .5; cursor: not-allowed; }
+
+/* Keep independently opened tool groups adjacent to the ERD toolbar. */
+#subbar { flex-direction: row; width: auto; gap: 0; padding: 0; }
+.tool-column { width: 40px; height: 100%; display: flex; flex-direction: column; align-items: center; padding: 6px 0; gap: 4px; overflow-y: auto; scrollbar-width: thin; }
+.tool-column + .tool-column { border-left: 1px solid #ffffff20; }
+.frame-tool { font-size: 12px; font-weight: bold; }
+.ed-canvas[data-mode="container"], .ed-canvas[data-mode^="frame:"] { cursor: crosshair; }
+.tt-row [aria-pressed=true] { color: #332400; background: #ffd45c; }
+@media (max-height: 790px) {
+  #leftbar { gap: 2px; }
+  #leftbar .lt { height: 26px; }
+  #leftbar .lgroup { gap: 1px; }
+}

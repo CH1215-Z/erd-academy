@@ -80,7 +80,8 @@ export function createTeam(ed) {
   }
   let lastPeople = '';
   function renderPeers() {
-    const people = JSON.stringify(teamPeople());
+    const people = JSON.stringify(T.peers.map(({ presence: p }) =>
+      [p?.team, p?.teamName, p?.nick, p?.dia, p?.edit?.table]));
     if (people !== lastPeople) { lastPeople = people; refreshDialog(); }
     const count = document.getElementById('teamCount');
     if (count) count.textContent = T.shared ? String(here().length || 1) : '';
@@ -118,7 +119,7 @@ export function createTeam(ed) {
   const pres = {};
   let presTimer = null, presAt = 0;
   function presence(patch) {
-    Object.assign(pres, { nick: T.nick || null, team: tk(), dia: T.shared ? T.shared.id : null }, patch || {});
+    Object.assign(pres, { nick: T.nick || null, team: tk(), teamName: T.teamName, dia: T.shared ? T.shared.id : null }, patch || {});
     if (!T.room) return;
     const send = () => { presTimer = null; presAt = Date.now(); T.room.presence({ ...pres }).catch(() => {}); };
     if (presTimer) return;
@@ -333,7 +334,7 @@ export function createTeam(ed) {
     loaded = false; T.readOnly = false; errorShown = false;
   }
 
-  async function open(id, quiet, seed) {
+  async function open(id, quiet, seed, existing) {
     if (!T.db || !tk()) return;
     if (!T.shared) ed.saveLocal();
     closeSubs();
@@ -350,7 +351,7 @@ export function createTeam(ed) {
     // a diagram shared by the earlier version of this page keeps everything in one field: move it into items
     if (!seed) {
       try {
-        const p = await parentRef(id).get();
+        const p = existing || await parentRef(id).get();
         if (!T.shared || T.shared.id !== id) return;
         const x = p.exists ? p.data() : null;
         if (x) T.meta = { ...x };
@@ -463,6 +464,57 @@ export function createTeam(ed) {
   let dlgBody = null;
   function refreshDialog() { if (dlgBody && dlgBody.isConnected) fillDialog(); else dlgBody = null; }
 
+  // Only watch metadata for projects currently open elsewhere in this class.
+  // Older clients announce the encoded team key without the display name.
+  const rooms = new Map();
+  function activeRooms() {
+    const active = new Map();
+    if (window.ACADEMY) for (const peer of T.peers) {
+      const p = peer.presence;
+      if (!p || p.team === tk() || !/^t(?:[a-f0-9]{2}){1,60}$/.test(p.team) ||
+          typeof p.team !== 'string' || typeof p.dia !== 'string' || !/^d[a-z0-9]{4,64}$/.test(p.dia)) continue;
+      let name = typeof p.teamName === 'string' ? p.teamName.trim().slice(0, 40) : '';
+      if (teamKey(name) !== p.team) {
+        name = new TextDecoder().decode(Uint8Array.from(p.team.slice(1).match(/../g), x => parseInt(x, 16)));
+        if (teamKey(name) !== p.team || name.length > 40) continue;
+      }
+      const path = 'teams/' + p.team + '/diagrams/' + p.dia;
+      if (!active.has(path)) active.set(path, { path, name, id: p.dia, people: [] });
+      active.get(path).people.push(nickOf(peer));
+    }
+    for (const [path, room] of rooms) {
+      if (!active.has(path)) { room.stop(); rooms.delete(path); }
+    }
+    for (const [path, info] of active) {
+      if (rooms.has(path)) { rooms.get(path).people = info.people; continue; }
+      rooms.set(path, info);
+      info.stop = T.db.doc(path).onSnapshot(snap => {
+        info.failed = false;
+        info.project = snap.exists ? String(snap.data().name || '제목 없음') : null;
+        refreshDialog();
+      }, () => { info.failed = true; refreshDialog(); });
+    }
+    return [...rooms.values()];
+  }
+
+  async function enterRoom(room) {
+    const body = dlgBody;
+    try {
+      const snap = await T.db.doc(room.path).get();
+      if (!body.isConnected || rooms.get(room.path) !== room) return;
+      if (!snap.exists) { ed.toast('삭제된 프로젝트입니다.'); return; }
+      if (T.shared && (inflight.size || flushTimer || deferred.length)) {
+        ed.toast('현재 프로젝트 저장이 끝나면 다시 눌러 주세요.'); return;
+      }
+      ed.closeModal();
+      if (T.shared) leave();
+      T.teamName = room.name;
+      ls.set('erd:team', room.name);
+      subscribeList();
+      await open(room.id, false, null, snap);
+    } catch { ed.toast('프로젝트에 연결하지 못했습니다. 다시 시도하세요.'); }
+  }
+
   function fillDialog() {
     const esc = ed.esc;
     const box = dlgBody.querySelector('#tmList');
@@ -472,9 +524,12 @@ export function createTeam(ed) {
       return;
     }
     if (!T.teamName) { box.innerHTML = '<p class="muted">닉네임과 팀 이름을 정하면 팀원과 다이어그램을 함께 편집할 수 있습니다.</p>'; return; }
+    const roomScroll = box.querySelector('.tm-rooms')?.scrollTop || 0;
     const scroll = box.querySelector('.tm-list')?.scrollTop || 0;
     const offset = box.querySelector('.tm-filters')?.scrollLeft || 0;
-    box.innerHTML = directoryMarkup(esc, T, teamPeople(), student, dlgBody.querySelector('#tmSearch').value, deleteArmed);
+    box.innerHTML = directoryMarkup(esc, T, teamPeople(), student, dlgBody.querySelector('#tmSearch').value, deleteArmed, activeRooms());
+    const live = box.querySelector('.tm-rooms');
+    if (live) live.scrollTop = roomScroll;
     const list = box.querySelector('.tm-list');
     if (list) list.scrollTop = scroll;
     box.querySelector('.tm-filters').scrollLeft = offset;
@@ -514,7 +569,7 @@ export function createTeam(ed) {
         <button class="btn primary" data-tm="share"><span class="material-icons">cloud_upload</span>지금 프로젝트 공유</button>
         <button class="btn" data-tm="leave" hidden>내 작업으로 돌아가기</button>
       </div>
-      <input id="tmSearch" type="search" placeholder="학생 이름 또는 프로젝트 검색" aria-label="학생 이름 또는 프로젝트 검색">
+      <input id="tmSearch" type="search" placeholder="팀, 학생 이름 또는 프로젝트 검색" aria-label="팀, 학생 이름 또는 프로젝트 검색">
       <div id="tmList"></div>
       <input id="tmLink" aria-label="공유 링크" readonly hidden>
       <p class="muted tm-note">같이 편집하면 원본이 바뀝니다. 내 작업으로 복사하면 이 브라우저에 새 사본이 생깁니다.</p>
@@ -528,12 +583,27 @@ export function createTeam(ed) {
       </details>
       ${window.ACADEMY ? '<button class="btn" data-tm="quit"><span class="material-icons">logout</span>수업 나가기</button>' : ''}`, { wide: true });
     dlgBody.classList.add('tm-directory');
+    const body = dlgBody;
+    const observer = new MutationObserver(() => {
+      if (body.isConnected) return;
+      observer.disconnect();
+      if (dlgBody && dlgBody !== body && dlgBody.isConnected) return;
+      for (const room of rooms.values()) room.stop();
+      rooms.clear();
+    });
+    observer.observe(document.getElementById('modalRoot'), { childList: true });
     dlgBody.querySelector('#tmSearch').oninput = () => { deleteArmed = null; fillDialog(); };
     dlgBody.addEventListener('click', (e) => {
       const b = e.target.closest('[data-tm]');
       if (!b) return;
       const act = b.dataset.tm;
       if (act !== 'del') deleteArmed = null;
+      if (act === 'enter') {
+        const room = rooms.get(b.dataset.path);
+        if (room) enterRoom(room);
+        return;
+      }
+      if (act === 'resume') { ed.closeModal(); return; }
       if (act === 'student') { student = b.dataset.name; fillDialog(); return; }
       if (act === 'link') { copyLink(b.dataset.id); return; }
       if (act === 'join') {

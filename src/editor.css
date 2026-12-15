@@ -686,3 +686,11 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 @media (max-width: 410px) {
   .ed-top #btnRename, #teamCount { display: none; }
 }
+
+.tm-rooms { max-height: 235px; overflow: auto; margin: 0 0 6px; background: #ffffff05; border-radius: 8px; }
+.tm-rooms .btn { flex: none; border-radius: 6px; }
+.tm-badge { display: inline-block; margin-right: 8px; padding: 3px 8px; border-radius: 5px; background: #4a416c; color: #e4ddff; font-size: 12px; overflow-wrap: anywhere; max-width: 100%; }
+.tm-idle { font-size: 12px; margin: 4px 0 6px; }
+.tm-caption b { overflow-wrap: anywhere; }
+.tm-caption span { flex: none; }
+.tm-actions .btn.tm-cur { color: white; }

@@ -65,6 +65,13 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
     try { deliver(payload.path, await call('doc_get', { p_path: payload.path })); } catch { /* the next poll catches up */ }
   });
 
+  // Reconcile after a dropped socket or a background tab returning to the foreground.
+  const readers = new Set();
+  const catchUp = () => { for (const refresh of readers) refresh(); };
+  const visible = () => { if (!document.hidden) catchUp(); };
+  document.addEventListener('visibilitychange', visible);
+  window.addEventListener('online', catchUp);
+
   // ---------------------------------------------------------------- db
   const docRef = (path) => ({
     path, id: idOf(path),
@@ -74,11 +81,20 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
     onSnapshot: (next, onErr) => {
       let last; let alive = true;
       const emit = (d) => { const s = JSON.stringify(d ?? null); if (s === last) return; last = s; next(snapDoc(path, d ?? null)); };
-      const set = docSubs.get(path) || new Set(); set.add(emit); docSubs.set(path, set);
-      const poll = () => call('doc_get', { p_path: path }).then((d) => { if (alive) emit(d); }).catch((e) => { if (alive && last === undefined) onErr?.(e); });
+      let revision = 0;
+      const receive = data => { revision++; emit(data); };
+      const set = docSubs.get(path) || new Set(); set.add(receive); docSubs.set(path, set);
+      const poll = async () => {
+        const start = ++revision;
+        try {
+          const data = await call('doc_get', { p_path: path });
+          if (alive && revision === start) emit(data);
+        } catch (e) { if (alive && last === undefined) onErr?.(e); }
+      };
+      readers.add(poll);
       poll();
       const t = setInterval(poll, 20000);
-      return () => { alive = false; clearInterval(t); set.delete(emit); if (!set.size) docSubs.delete(path); };
+      return () => { alive = false; clearInterval(t); readers.delete(poll); set.delete(receive); if (!set.size) docSubs.delete(path); };
     },
   });
 
@@ -101,7 +117,10 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
       onSnapshot: (next, onErr) => {
         let cache = new Map(); let alive = true; let loaded = false;
         const send = (changes) => { const docs = sorted(cache); next({ docs, size: docs.length, empty: !docs.length, docChanges: () => changes, metadata: { fromCache: false, hasPendingWrites: false } }); };
+        // A slow list response must never roll back newer broadcasts, even on first load.
+        let pending = null, again = false;
         const onChange = (path, data) => {
+          if (pending) pending.set(path, data);
           if (!loaded) return;
           const had = cache.has(path);
           const before = had ? JSON.stringify(cache.get(path)) : null;
@@ -112,11 +131,16 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
         };
         const set = colSubs.get(parent) || new Set(); set.add(onChange); colSubs.set(parent, set);
         // the full list now and then: covers a missed broadcast or a dropped connection
-        const refresh = async () => {
+        const read = async () => {
+          pending = new Map();
           let rows;
           try { rows = await list(); } catch (e) { if (alive && !loaded) onErr?.(e); return; }
           if (!alive) return;
           const fresh = new Map(rows);
+          for (const [path, data] of pending) {
+            if (data == null) fresh.delete(path);
+            else fresh.set(path, data);
+          }
           const changes = [];
           for (const [p, d] of fresh) {
             if (!cache.has(p)) changes.push({ type: 'added', doc: snapDoc(p, d) });
@@ -127,9 +151,21 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
           if (rows.length < lim || !order) cache = fresh; else for (const [p, d] of fresh) cache.set(p, d);
           if (changes.length || !loaded) { loaded = true; send(changes); }
         };
+        let t;
+        const refresh = async () => {
+          if (!alive) return;
+          if (pending) { again = true; return; }
+          clearTimeout(t);
+          try { await read(); } finally {
+            pending = null;
+            const delay = !loaded || !joined ? 3000 : parent.endsWith('/items') ? 5000 : 15000;
+            if (alive) t = setTimeout(refresh, again ? 0 : delay);
+            again = false;
+          }
+        };
+        readers.add(refresh);
         refresh();
-        const t = setInterval(refresh, 15000);
-        return () => { alive = false; clearInterval(t); set.delete(onChange); if (!set.size) colSubs.delete(parent); };
+        return () => { alive = false; clearTimeout(t); readers.delete(refresh); set.delete(onChange); if (!set.size) colSubs.delete(parent); };
       },
     };
     return q;
@@ -169,7 +205,9 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
     on: (topic, f) => { (topicFns[topic] ||= []).push(f); return () => {}; },
   };
   channel.subscribe((status) => {
-    if (status === 'SUBSCRIBED') { joined = true; channel.track({ p: mine }).catch(() => {}); }
+    joined = status === 'SUBSCRIBED';
+    if (joined) channel.track({ p: mine }).catch(() => {});
+    catchUp();
   });
 
   // ---------------------------------------------------------------- downloads (an ordinary site may start them)
@@ -183,5 +221,10 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
       return { ok: true };
     },
   };
-  return { db, room, downloads, channel, close: () => sb.removeChannel(channel) };
+  return { db, room, downloads, channel, close: () => {
+    document.removeEventListener('visibilitychange', visible);
+    window.removeEventListener('online', catchUp);
+    clearTimeout(trackTimer);
+    return sb.removeChannel(channel);
+  } };
 }

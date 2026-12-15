@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 // Simulate the classroom RPC store and Supabase Realtime for isolated browser contexts.
 // No test traffic reaches a real class.
-function classroom() {
+function classroom({ drop = () => false } = {}) {
   const docs = new Map();
   const peers = new Map();
   let revision = 0;
@@ -36,6 +36,7 @@ function classroom() {
           const start = 7 + raw[1] + raw[2] + raw[3];
           const event = raw.toString('utf8', start, start + raw[4]);
           const payload = JSON.parse(raw.subarray(start + raw[4] + raw[5]).toString());
+          if (drop(payload)) return;
           for (const [other, peer] of peers) {
             if (other === socket) continue;
             const deliver = () => {
@@ -78,7 +79,7 @@ test('student projects, presence, concurrent edits, invite and private copy', as
   await other.click('.team-entry');
   await other.click('[data-name="지민"]');
   await expect(other.locator('.tm-row')).toContainText('School');
-  await expect(other.locator('.tm-caption')).toContainText('접속 중 2명');
+  await expect(other.locator('.tm-caption').last()).toContainText('접속 중 2명');
   await other.fill('#tmSearch', '없는 프로젝트');
   await expect(other.locator('.tm-row')).toHaveCount(0);
   await other.fill('#tmSearch', 'School');
@@ -140,5 +141,68 @@ test('student projects, presence, concurrent edits, invite and private copy', as
   expect(await other.evaluate(() => !!localStorage.getItem('erd:d:schoolSample00001'))).toBe(true);
   expect(errors).toEqual([]);
   await guest.close();
+  await other.close();
+});
+
+test('live classroom directory follows other teams and opens the original', async ({ page, browser }) => {
+  const enter = classroom();
+  const visitor = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await enter(page, '지민');
+  await enter(visitor, '민수');
+  await visitor.click('.team-entry');
+  await page.click('.team-entry');
+  await page.click('.tm-directory summary');
+  await page.fill('#tmTeam', '2조');
+  await page.click('[data-tm=join]');
+  await expect(visitor.locator('[data-tm=enter]')).toHaveCount(0);
+  await page.click('[data-tm=share]');
+  await expect(visitor.locator('.tm-rooms')).toContainText('School');
+  await expect(visitor.locator('.tm-rooms')).toContainText('지민');
+  await expect(visitor.locator('.tm-badge')).toHaveText('2조');
+  await visitor.fill('#tmSearch', '3조');
+  await expect(visitor.locator('[data-tm=enter]')).toHaveCount(0);
+  await visitor.fill('#tmSearch', '2조');
+  expect(await visitor.locator('.tm-directory').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.click('[data-tm=leave]');
+  await expect(visitor.locator('[data-tm=enter]')).toHaveCount(0);
+  await page.click('[data-tm=open]');
+  await visitor.click('[data-tm=enter]');
+  await expect(visitor.locator('#teamChip')).toContainText('2조');
+  await expect(page.locator('#teamCount')).toHaveText('2');
+  const cell = p => p.locator('[data-id=student] tr').nth(1).locator('[data-f=physical]');
+  await cell(visitor).dblclick();
+  await visitor.fill('.inline-edit', 'changed_by_visitor');
+  await visitor.keyboard.press('Shift+Enter');
+  await expect(cell(page)).toHaveText('changed_by_visitor');
+  await visitor.click('.team-entry');
+  await visitor.click('[data-tm=resume]');
+  await expect(visitor.locator('.tm-directory')).toHaveCount(0);
+  await visitor.close();
+});
+
+
+test('missed broadcasts recover on return and through automatic refresh', async ({ browser, page }) => {
+  let missing = false;
+  const enter = classroom({ drop: payload => missing && payload.path?.endsWith('~student') });
+  const other = await browser.newPage();
+  await enter(page, '진');
+  await enter(other, '수');
+  await page.click('.team-entry');
+  await page.click('[data-tm=share]');
+  await page.click('[data-tm=resume]');
+  await other.click('.team-entry');
+  await other.click('[data-tm=open]');
+  const cell = p => p.locator('[data-id=student] tr').nth(1).locator('[data-f=physical]');
+  await expect(cell(other)).toBeVisible();
+  missing = true;
+  for (const value of ['reconnected', 'automatic']) {
+    await cell(page).dblclick();
+    await page.fill('.inline-edit', value);
+    const saved = page.waitForResponse(r => r.url().endsWith('/doc_set') && r.request().postDataJSON().p_path.endsWith('~student') && r.request().postData().includes(value));
+    await page.keyboard.press('Shift+Enter');
+    await saved;
+    if (value === 'reconnected') await other.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(cell(other)).toHaveText(value, { timeout: value === 'reconnected' ? 2000 : 7500 });
+  }
   await other.close();
 });

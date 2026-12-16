@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 // Simulate the classroom RPC store and Supabase Realtime for isolated browser contexts.
 // No test traffic reaches a real class.
-function classroom({ drop = () => false, omitPresence = false, onTrack = () => {} } = {}) {
+function classroom({ drop = () => false, omitPresence = false, onTrack = () => {}, delay = () => 0 } = {}) {
   const docs = new Map();
   const peers = new Map();
   let revision = 0;
@@ -12,8 +12,10 @@ function classroom({ drop = () => false, omitPresence = false, onTrack = () => {
     for (const { send } of peers.values()) send('presence_state', omitPresence ? {} : state);
   }
   return async (page, nick, path = '/?id=schoolSample00001') => {
-    await page.route('**/*.supabase.co/**', route => {
+    await page.route('**/*.supabase.co/**', async route => {
       const { p_path: key, p_parent: parent, p_data: data } = route.request().postDataJSON();
+      const wait = route.request().url().endsWith('/doc_set') ? delay(key) : 0;
+      if (wait) await new Promise(r => setTimeout(r, wait));
       let result = null;
       switch (route.request().url().split('/').pop()) {
         case 'class_info':
@@ -304,5 +306,25 @@ test('missing presence state keeps peers, cursors and moving tables visible',asy
   }
   await page.mouse.up();
   expect(tracks).toBe(before);
+  await other.close();
+});
+
+test('a diagram opened before its title is saved keeps the sharer\'s title', async ({ browser, page }) => {
+  // the sharer's title item lands well after its tables
+  const enter = classroom({ delay: key => (String(key).endsWith('/items/meta') ? 1500 : 0) });
+  const other = await browser.newPage();
+  await enter(page, '지민');
+  await enter(other, '민수');
+  await page.click('.team-entry');
+  await page.click('[data-tm=share]');
+  await page.keyboard.press('Escape');
+  await other.click('.team-entry');
+  await other.click('[data-name="지민"]');
+  await other.click('[data-tm=open]');
+  await expect(other.locator('[data-id=student]')).toBeVisible();
+  await expect(other.locator('#title')).toHaveText('School', { timeout: 8000 });
+  await page.waitForTimeout(2000);
+  await expect(page.locator('#title')).toHaveText('School');
+  await expect(other.locator('#title')).toHaveText('School');
   await other.close();
 });

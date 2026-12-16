@@ -38,6 +38,10 @@ export function createTeam(ed) {
   // per item: what the store holds (as far as we know), what we sent and are waiting to see back
   let base = new Map(), sent = new Map(), inflight = new Set(), order = new Map();
   let loaded = false, seeded = false, flushTimer = null, metaTimer = null, lastMetaAt = 0, deferred = [];
+  // The title item of the empty diagram shown while someone else's diagram loads. The sharer
+  // may write the real title after the tables, so this placeholder must never be sent as an edit.
+  let blankMeta = null;
+  const placeholder = (key, L) => key === 'meta' && blankMeta !== null && L === blankMeta && !base.has('meta');
   let errorShown = false;
   // Keep the common base for two writes that commit before either broadcast arrives.
   const revisions = new Map(), lastWrites = new Map();
@@ -220,7 +224,7 @@ export function createTeam(ed) {
     const todo = [];
     for (const key of keys) {
       const L = cur.get(key);
-      if (L === base.get(key)) continue;
+      if (L === base.get(key) || placeholder(key, L)) continue;
       if (inflight.has(key)) { held = true; continue; }   // written again once the current write lands
       if (sent.has(key) && sent.get(key) === (L ?? null)) continue; // already on its way
       todo.push(key);
@@ -240,7 +244,7 @@ export function createTeam(ed) {
     const cur = ed.items();
     for (const key of new Set([...cur.keys(), ...base.keys()])) {
       const L = cur.get(key);
-      if (L === base.get(key)) continue;
+      if (L === base.get(key) || placeholder(key, L)) continue;
       if (sent.has(key) && sent.get(key) === (L ?? null)) continue;
       write(key, L);
     }
@@ -333,6 +337,7 @@ export function createTeam(ed) {
         continue;
       }
       const L = cur.get(key);
+      const wasBlank = placeholder(key, L);
       const B = base.get(key);
       base.set(key, s);
       if (L === s) continue;
@@ -352,7 +357,7 @@ export function createTeam(ed) {
       if (L === undefined) {
         if (sent.get(key) === null && B !== undefined) continue; // we deleted it; our delete goes out again
         out.push([key, s]);
-      } else if (L === B || (B === undefined && !loaded)) {
+      } else if (L === B || wasBlank || (B === undefined && !loaded)) {
         out.push([key, s]);
       } else {
         // both sides changed the same item: keep both edits where they touch different fields
@@ -400,7 +405,7 @@ export function createTeam(ed) {
     clearTimeout(flushTimer); flushTimer = null;
     clearTimeout(metaTimer); metaTimer = null;
     base = new Map(); sent = new Map(); inflight = new Set(); order = new Map(); deferred = [];
-    loaded = false; seeded = false; T.readOnly = false; errorShown = false;
+    loaded = false; seeded = false; blankMeta = null; T.readOnly = false; errorShown = false;
   }
 
   async function open(id, quiet, seed, existing) {
@@ -414,6 +419,7 @@ export function createTeam(ed) {
     // start from nothing (or from the diagram being shared) and let the store fill it in
     ed.setD(seed || { name: '', tables: [], relations: [], memos: [], domains: [], shapes: [], links: [], msgs: [] });
     seeded = !!seed;
+    blankMeta = seed ? null : (ed.items().get('meta') ?? null);
     ed.renderAll();
     ed.setSaved('팀 다이어그램을 불러오는 중…');
     clearTimeout(loadTimer);

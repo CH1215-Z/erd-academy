@@ -4,7 +4,7 @@ import { test, expect } from '@playwright/test';
 test.beforeEach(async ({ page }) => {
   await page.routeWebSocket('**/*.supabase.co/**', () => {});
   await page.route('**/*.supabase.co/**', route => route.fulfill({
-    json: route.request().url().endsWith('/join_class')
+    json: route.request().url().endsWith('/login')
       ? { token: 'test', room: 'test', nick: '학생', class: '테스트', locked: false } : [],
   }));
   // two diagrams already kept in this browser, plus the one we open
@@ -24,9 +24,9 @@ test.beforeEach(async ({ page }) => {
 
 async function enter(page, id) {
   await page.goto(`/?id=${id}`);
-  if (await page.locator('#jCode').isVisible()) {
-    await page.fill('#jCode', 'TEST');
-    await page.fill('#jNick', '학생');
+  if (await page.locator('#jName').isVisible()) {
+    await page.fill('#jName', '학생');
+    await page.fill('#jPin', '1234');
     await page.click('#joinForm button');
   }
   await expect(page.locator('#leftbar')).toBeVisible();

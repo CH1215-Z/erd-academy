@@ -195,3 +195,58 @@ body { margin: 0 }
   .welcome nav { gap: 6px; font-size: 12px }
   .wordmark { font-size: 15px }
 }
+
+/* group picker on the login form */
+#gate #joinForm select {
+  width: 100%; height: 56px; padding: 0 15px 0 48px; border: 1px solid #d8dce8; border-radius: 11px;
+  background: white; color: inherit; font: inherit; font-size: 16px; appearance: auto;
+}
+#gate #joinForm select:focus { border-color: var(--accent); outline: none }
+
+/* home: my ERDs and my group's ERDs */
+#gate.home-screen { display: block; padding: 0; background: #262626; color: #eee; font-family: Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif }
+#gate.home-screen .gate-card { width: 100%; max-width: none; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none }
+.home { min-height: 100vh }
+.home-top { display: flex; align-items: center; justify-content: space-between; padding: 14px 4%; background: #1f1f21 }
+.home-top .wordmark { color: #fff; font-size: 20px }
+.home-top .g-btn { display: flex; gap: 6px; align-items: center }
+.home-hero { position: relative; text-align: center; padding: 34px 0 70px;
+  background: repeating-linear-gradient(135deg, #2f2f2f 0 18px, #383838 18px 36px) }
+.home-hero h1 { margin: 0; font-size: 46px; color: #e9dcb0; letter-spacing: -.03em }
+.home-hero p { margin: 6px 0 0; color: #ddd; font-weight: 600 }
+.home-avatar { position: absolute; left: 50%; bottom: -46px; transform: translateX(-50%); width: 92px; height: 92px; display: grid; place-items: center;
+  background: #6352ea; color: #fff; font-size: 40px; font-weight: 800; border: 8px solid #333; border-radius: 4px }
+.home > .gate-msg { margin: 60px auto -40px; max-width: 900px }
+.home-sec { width: min(1160px, 92%); margin: 64px auto 0 }
+.home-sec + .home-sec { margin-top: 36px }
+.home-sec h2 { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; padding-bottom: 12px; border-bottom: 2px solid #d9c89a55; font-size: 30px; color: #fff }
+.home-add { width: 30px; height: 30px; display: grid; place-items: center; border: 0; border-radius: 4px; background: #5c5c66; color: #fff; cursor: pointer }
+.home-add:hover { background: #6352ea }
+.home-add:disabled { opacity: .4; cursor: default }
+.home-add .gi { width: 20px; height: 20px }
+.home-teams { display: flex; gap: 18px }
+.home-team { display: flex; flex-direction: column; align-items: center; gap: 6px; background: none; border: 0; color: #ccc; cursor: default; font: inherit }
+.home-team b { width: 40px; height: 40px; display: grid; place-items: center; background: #5c5c66; color: #fff; border-radius: 4px; font-size: 20px }
+.home-team.on b { background: #6352ea }
+.home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 22px; padding-bottom: 40px }
+.home-empty { color: #aaa; margin: 4px 0 }
+.home-card { position: relative; background: #3a3a3c; border: 1px solid #4a4a4e; border-radius: 4px; cursor: pointer; overflow: hidden }
+.home-card:hover, .home-card:focus-visible { border-color: #8b7cf6; outline: none }
+.home-thumb { height: 150px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: #4a4a4c; color: #ddd }
+.home-thumb img { width: 100%; height: 100%; object-fit: cover }
+.home-thumb .gi { width: 44px; height: 44px }
+.home-meta { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px }
+.home-meta b { color: #e9dcb0; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.home-meta small { color: #aaa }
+.home-del { position: absolute; top: 8px; right: 8px; min-width: 32px; height: 30px; padding: 0 6px; display: grid; place-items: center; border: 0; border-radius: 4px; background: #0008; color: #fff; cursor: pointer; font: inherit; font-size: 13px }
+.home-del .gi { width: 18px; height: 18px }
+.home-del.armed { background: #b3263a }
+
+/* teacher page additions */
+.adm-groups { display: flex; align-items: end; gap: 10px; margin: 10px 0 }
+.adm-groups input { width: 80px }
+.adm-acc { margin: 12px 0 }
+.adm-acc table { width: 100%; border-collapse: collapse; font-size: 14px }
+.adm-acc td, .adm-acc th { padding: 6px; border-bottom: 1px solid #ddd; text-align: left }
+.home-top .g-btn { white-space: nowrap; width: auto; padding: 8px 14px; background: transparent; color: #ddd; border: 1px solid #555; border-radius: 6px; cursor: pointer; font: inherit }
+.home-top .g-btn .gi { width: 18px; height: 18px }

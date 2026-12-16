@@ -4,7 +4,7 @@ import { test, expect } from '@playwright/test';
 test.beforeEach(async ({ page }) => {
   await page.routeWebSocket('**/*.supabase.co/**', () => {});
   await page.route('**/*.supabase.co/**', route => route.fulfill({
-    json: route.request().url().endsWith('/join_class')
+    json: route.request().url().endsWith('/login')
       ? { token: 'test', room: 'test', nick: '학생', class: '테스트', locked: false } : [],
   }));
   await page.addInitScript(() => {
@@ -17,8 +17,8 @@ test.beforeEach(async ({ page }) => {
     localStorage.setItem('erd:list', JSON.stringify([{ id: 'dk-1', name: 'DK', tables: 2, updated: 1000 }]));
   });
   await page.goto('/?id=dk-1');
-  await page.fill('#jCode', 'TEST');
-  await page.fill('#jNick', '학생');
+  await page.fill('#jName', '학생');
+  await page.fill('#jPin', '1234');
   await page.click('#joinForm button');
   await expect(page.locator('#leftbar')).toBeVisible();
 });

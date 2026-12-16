@@ -11,6 +11,11 @@ const paths = {
   link: 'M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2',
   left: 'M15 6l-6 6 6 6', right: 'M9 6l6 6-6 6', close: 'M6 6l12 12M6 18 18 6',
   info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5M12 7.5v.3',
+  lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4',
+  group: 'M12 8a3 3 0 1 1-6 0 3 3 0 1 1 6 0M3 20v-1a5 5 0 0 1 10 0v1M16 5.5a3 3 0 0 1 0 5.5M17 14a5 5 0 0 1 4 5v1',
+  plus: 'M12 5v14M5 12h14',
+  trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  logout: 'M10 4H5v16h5M14 8l4 4-4 4M18 12H9',
 };
 export const icon = name => `<svg class="gi ${name}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 

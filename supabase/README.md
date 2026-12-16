@@ -1,11 +1,12 @@
 # 서버(Supabase) 구조
 
 - `classes`: 수업(이름, 수업 코드, 관리자 비밀번호 해시, 잠금 여부)
-- `members`: 수업에 들어온 사람(닉네임과 접속 토큰)
+- `members`: 로그인한 접속(이름과 접속 토큰)
+- `accounts`: 학생 계정(이름, 숫자 4자리 비밀번호 해시, 조). 처음 로그인하면 만들어지고, 5번 틀리면 5분 동안 막힙니다.
 - `docs`: 다이어그램·댓글·스냅샷·변경 이력·알림
 
 세 테이블은 브라우저에서 직접 읽거나 쓸 수 없습니다(RLS, 정책 없음).
-브라우저는 `join_class`, `class_info`, `doc_get/doc_list/doc_set/doc_delete` 함수만 부르고,
+브라우저는 `class_public`, `login`, `class_info`, `doc_get/doc_list/doc_set/doc_delete`, `my_erd_delete` 함수만 부르고,
 이 함수들이 토큰과 잠금 여부를 확인합니다. 잠긴 수업은 서버가 모든 저장을 거부합니다.
 선생님 기능(`admin_*`)은 관리자 비밀번호를 서버에서 확인합니다.
 
@@ -15,3 +16,8 @@
 insert into public.classes(name, code, admin_hash)
 values ('수업 이름', 'CODE123', extensions.crypt('관리자비밀번호', extensions.gen_salt('bf')));
 ```
+
+학생은 수업 코드 없이 가장 최근에 만든 수업으로 들어옵니다. 조 개수는 선생님 관리 화면에서 정합니다(기본 6).
+조 ERD는 `teams/<"N조"의 키>/...`, 내 ERD는 `teams/<"@계정id"의 키>/...`에 저장되고,
+내 ERD 경로(`teams/t40…`)는 서버가 그 계정만 읽고 쓰게 막습니다.
+마이그레이션: `migrations/20261216_accounts.sql`

@@ -44,6 +44,6 @@ export function directoryMarkup(esc, team, people, student, query, armed, rooms 
   }).join('');
   const empty = !team.listLoaded ? '불러오는 중…' : student || query ? '조건에 맞는 공유 프로젝트가 없습니다.' : '아직 공유된 프로젝트가 없습니다.';
   return `${servers}<div class="tm-filters">${filter('', '전체')}${names.map(n => filter(n,n)).join('')}</div>
-    <div class="tm-caption"><b>${esc(team.teamName)} · 공유 프로젝트</b><span>● 접속 중 ${people.length}명</span></div>
+    <div class="tm-caption"><b>${esc(team.label ? team.label() : team.teamName)} · 공유 프로젝트</b><span>● 접속 중 ${people.length}명</span></div>
     ${rows ? `<ul class="plain tm-list">${rows}</ul>` : `<p class="muted tm-empty">${empty}</p>`}`;
 }

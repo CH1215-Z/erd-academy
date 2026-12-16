@@ -19,7 +19,7 @@ function classroom({ drop = () => false, omitPresence = false, onTrack = () => {
       let result = null;
       switch (route.request().url().split('/').pop()) {
         case 'class_info':
-        case 'join_class': result = { nick, class: '데이터 수업', token: 'mock', room: 'test' }; break;
+        case 'login': result = { nick, class: '데이터 수업', token: 'mock', room: 'test' }; break;
         case 'doc_get': result = docs.get(key) ?? null; break;
         case 'doc_set': docs.set(key, data); break;
         case 'doc_delete': docs.delete(key); break;
@@ -62,8 +62,8 @@ function classroom({ drop = () => false, omitPresence = false, onTrack = () => {
       });
     });
     await page.goto(path);
-    await page.fill('#jCode', 'TEST');
-    await page.fill('#jNick', nick);
+    await page.fill('#jName', nick);
+    await page.fill('#jPin', '1234');
     await page.click('#joinForm button');
     await expect(page.locator('.team-entry')).toBeVisible();
   };

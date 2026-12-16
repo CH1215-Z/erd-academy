@@ -594,6 +594,7 @@ function buildShell() {
   <button class="tb" id="btnGrid" title="격자 보기 / 격자에 맞추기"><span class="material-icons">grid_view</span></button>
   <button class="tb team-entry" data-cmd="team" title="함께 편집하기" aria-label="함께 편집하기"><span class="material-icons">groups</span>함께 편집하기<span id="teamCount"></span></button>
   <div class="ed-top-right">
+    ${window.ACADEMY?.home ? '<button class="tb" data-cmd="home" title="내 ERD 목록 (홈)"><span class="material-icons">home</span></button>' : ''}
     <button class="tb ai-btn" data-cmd="ai" title="AI로 그리기·고치기"><span class="material-icons">auto_awesome</span><span class="tb-txt">AI</span></button>
     <button class="tb bell-btn" data-cmd="notifs" title="알림"><span class="material-icons">notifications_none</span><i class="rb-count" id="notifCount"></i></button>
     <button class="tb" data-cmd="gallery" title="갤러리"><span class="material-icons">photo_library</span></button>
@@ -2560,7 +2561,7 @@ function panelMemos() {
 
 function panelSnapshots() {
   const snaps = snapStore.list();
-  const where = snapStore.shared ? `팀 <b>${esc(team.teamName)}</b>에 저장되어 팀원 모두가 보고 복원할 수 있습니다.` : '이 브라우저에 저장됩니다. 팀 공유 중인 다이어그램에서는 팀원과 함께 씁니다.';
+  const where = snapStore.shared ? `팀 <b>${esc(team.label())}</b>에 저장되어 팀원 모두가 보고 복원할 수 있습니다.` : '이 브라우저에 저장됩니다. 팀 공유 중인 다이어그램에서는 팀원과 함께 씁니다.';
   return `<div class="pf"><p class="muted">스냅샷은 다이어그램 전체를 그 순간 그대로 보관합니다. ${where}</p>
   <div class="row-btns"><input id="snapName" placeholder="스냅샷 이름" value="스냅샷 ${snaps.length + 1}"><button class="btn" data-act="snapsave"><span class="material-icons">photo_camera</span>저장</button></div>
   <ul class="plain">${snaps.map((x) => `<li class="snap"><span><b>${esc(x.name)}</b><br><small>${esc(x.by || '')}${x.by ? ' · ' : ''}${new Date(x.at).toLocaleString()}</small></span><span><button class="btn sm" data-act="snaprestore" data-id="${esc(x.id)}">복원</button> <button class="mini danger" data-act="snapdel" data-id="${esc(x.id)}" title="삭제"><span class="material-icons">delete_outline</span></button></span></li>`).join('') || '<li class="muted">아직 스냅샷이 없습니다.</li>'}</ul></div>`;
@@ -2609,7 +2610,7 @@ function panelComments() {
     ${cmtReply === c.id ? `<div class="cm-rep"><input id="cmtRep" placeholder="답글 (Enter로 등록)"><button class="btn sm" data-act="cmtrepsend" data-id="${esc(c.id)}">등록</button></div>` : ''}
     <div class="cm-acts"><button class="link" data-act="cmtreply" data-id="${esc(c.id)}">답글</button><button class="link" data-act="cmtresolve" data-id="${esc(c.id)}">${c.resolved ? '다시 열기' : '해결'}</button></div>
   </li>`).join('') || `<li class="muted">${cmtFilter ? '이 요소에는 댓글이 없습니다.' : '아직 댓글이 없습니다.'}</li>`}</ul>
-  <p class="muted">${cmtStore.shared ? `팀 ${esc(team.teamName)}의 팀원 모두에게 바로 보입니다.` : '이 브라우저에만 저장됩니다. 팀에 공유한 다이어그램에서는 팀원과 함께 봅니다.'}</p></div>`;
+  <p class="muted">${cmtStore.shared ? `팀 ${esc(team.label())}의 팀원 모두에게 바로 보입니다.` : '이 브라우저에만 저장됩니다. 팀에 공유한 다이어그램에서는 팀원과 함께 봅니다.'}</p></div>`;
 }
 const parseT = (k) => { const i = k.indexOf(':'); return { type: k.slice(0, i), id: k.slice(i + 1) }; };
 function colorOfNick(n) { const C = ['#ff7a70', '#ffb35c', '#f5d10c', '#5fd08c', '#4fc3d9', '#6aa7ff', '#b39cff', '#ff8fd1']; return C[[...String(n || '')].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % C.length]; }
@@ -3805,7 +3806,7 @@ function settingsDialog() {
     </section>
     <section class="st-card"><h4>공개 범위</h4>
       <div class="chips">${chip('share', 'private', '비공개', !team.shared)}${chip('share', 'team', '팀 공유', !!team.shared)}</div>
-      <p class="muted" id="stShareNote">${team.shared ? `팀 <b>${esc(team.teamName)}</b>에 공유 중입니다. 같은 팀 이름을 쓰는 사람이 열고 함께 편집합니다.` : '이 브라우저에만 저장되어 다른 사람은 볼 수 없습니다.'}${window.ACADEMY ? ' 처음 팀 이름은 수업 이름이라, 팀 공유는 수업 전체 갤러리에 올리는 것과 같습니다.' : ''}</p>
+      <p class="muted" id="stShareNote">${team.shared ? `팀 <b>${esc(team.label())}</b>에 공유 중입니다. 같은 팀 이름을 쓰는 사람이 열고 함께 편집합니다.` : '이 브라우저에만 저장되어 다른 사람은 볼 수 없습니다.'}${window.ACADEMY ? ' 팀 공유는 지금 내 조에 올리는 것과 같습니다.' : ''}</p>
     </section>
     <section class="st-card"><h4>보기</h4>
       <p class="st-l">시작 보기 모드</p>
@@ -4025,7 +4026,7 @@ function visibilityDialog() {
   const body = modal('공개 범위와 공유', `
   <div class="vis">
     <div class="vis-row"><span class="material-icons">lock</span><div><b>이 페이지(편집기)를 누가 열 수 있는지</b><p class="muted">Claude의 <b>공유</b> 메뉴에서 정합니다: 나만 보기(비공개), 조직 안에서 보기, 링크가 있는 누구나(공개). 함께 수정하려면 상대에게 <b>편집(Contributor)</b> 이상 권한을 주세요. 보기 권한만 있으면 팀 다이어그램을 읽기 전용으로 봅니다.</p></div></div>
-    <div class="vis-row"><span class="material-icons">computer</span><div><b>지금 다이어그램: ${team.shared ? `팀 <i>${esc(team.teamName)}</i>에 공유됨` : '내 브라우저에만 저장됨 (비공개)'}</b><p class="muted">${team.shared ? '같은 팀 이름을 쓰는 사람은 모두 이 다이어그램을 열고 실시간으로 함께 편집합니다. 스냅샷, 변경 이력, 댓글도 팀원과 함께 씁니다.' : '다른 사람은 볼 수 없습니다. 팀에 공유하면 같은 팀 이름을 입력한 사람이 함께 편집할 수 있습니다.'}</p></div></div>
+    <div class="vis-row"><span class="material-icons">computer</span><div><b>지금 다이어그램: ${team.shared ? `팀 <i>${esc(team.label())}</i>에 공유됨` : '내 브라우저에만 저장됨 (비공개)'}</b><p class="muted">${team.shared ? '같은 팀 이름을 쓰는 사람은 모두 이 다이어그램을 열고 실시간으로 함께 편집합니다. 스냅샷, 변경 이력, 댓글도 팀원과 함께 씁니다.' : '다른 사람은 볼 수 없습니다. 팀에 공유하면 같은 팀 이름을 입력한 사람이 함께 편집할 수 있습니다.'}</p></div></div>
     <div class="vis-row"><span class="material-icons">code</span><div><b>다른 곳에 넣기 (임베드)</b><p class="muted">내보내기의 <b>PNG 이미지</b>를 문서나 위키에 넣거나, 이 페이지 링크를 공유하세요.</p></div></div>
   </div>
   <div class="row-btns"><button class="btn" data-vis="png"><span class="material-icons">image</span>PNG로 내보내기</button><button class="btn primary" data-vis="team"><span class="material-icons">groups</span>${team.shared ? '팀 공유 설정' : '팀에 공유하기'}</button></div>`);
@@ -4059,7 +4060,7 @@ function newDiagramDialog() {
   <div class="nd-scope" role="radiogroup" aria-label="공개 범위">
     <span class="nd-lab">공개 범위</span>
     <label class="nd-opt"><input type="radio" name="ndScope" value="private"${scope === 'private' ? ' checked' : ''}><span class="material-icons">lock</span><span><b>비공개</b><small>이 브라우저에만 저장</small></span></label>
-    <label class="nd-opt${canTeam ? '' : ' off'}"${canTeam ? '' : ` title="${esc(teamWhy)}"`}><input type="radio" name="ndScope" value="team"${scope === 'team' ? ' checked' : ''}${canTeam ? '' : ' disabled'}><span class="material-icons">groups</span><span><b>${teamWord} 공유</b><small>${canTeam ? `${esc(team.teamName)} ${window.ACADEMY ? '갤러리에 올리고' : '팀원과'} 함께 편집` : esc(teamWhy)}</small></span></label>
+    <label class="nd-opt${canTeam ? '' : ' off'}"${canTeam ? '' : ` title="${esc(teamWhy)}"`}><input type="radio" name="ndScope" value="team"${scope === 'team' ? ' checked' : ''}${canTeam ? '' : ' disabled'}><span class="material-icons">groups</span><span><b>${teamWord} 공유</b><small>${canTeam ? `${esc(team.label())} ${window.ACADEMY ? '갤러리에 올리고' : '팀원과'} 함께 편집` : esc(teamWhy)}</small></span></label>
   </div>
   <p class="muted">무엇을 그릴지 고르세요. 어떤 종류든 왼쪽 맨 위 버튼으로 도구 모음을 바꿔 한 캔버스에 섞어 그릴 수 있습니다.</p>
   <div class="tpl-grid">${TEMPLATES.map((t) => `<button class="tpl" data-tpl="${t.key}"><span class="material-icons">${t.icon}</span><b>${t.label}</b><small>${t.desc}</small></button>`).join('')}</div>
@@ -4101,6 +4102,7 @@ function runCmd(cmd) {
     case 'lock': visibilityDialog(); break;
     case 'ai': aiDialog(); break;
     case 'notifs': notifMenu(); break;
+    case 'home': saveNow(); team.leaveShared?.(); window.ACADEMY?.home?.(); break;
     case 'settings': settingsDialog(); break;
     case 'gallery': gallery.open(); break;
     case 'team': teamDialog(); break;

@@ -23,6 +23,8 @@ function mapErr(error) {
   if (m.includes('bad_code')) return new BackendError('bad_code', m);
   if (m.includes('bad_admin')) return new BackendError('bad_admin', m);
   if (m.includes('nick_required')) return new BackendError('nick_required', m);
+  for (const c of ['name_required', 'bad_pin_format', 'bad_group', 'too_many_tries', 'no_class']) if (m.includes(c)) return new BackendError(c, m);
+  if (m.includes('not_owner')) return new BackendError('invalid_argument', m);
   return new BackendError('unavailable', m || 'network');
 }
 export async function rpc(fn, args) {
@@ -54,7 +56,9 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
   };
   const SMALL = 60000;
   const announce = (path, data) => {
-    const body = data != null && JSON.stringify(data).length < SMALL ? { path, data } : { path, fetch: data != null, gone: data == null };
+    // a personal ERD (teams/t40…) never rides the class-wide channel: others are only told to look, and the server refuses them
+    const personal = path.startsWith('teams/t40');
+    const body = data != null && !personal && JSON.stringify(data).length < SMALL ? { path, data } : { path, fetch: data != null, gone: data == null };
     channel.send({ type: 'broadcast', event: 'doc', payload: body }).catch(() => {});
   };
   channel.on('broadcast', { event: 'doc' }, async ({ payload }) => {

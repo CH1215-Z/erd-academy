@@ -54,6 +54,8 @@ export function createTeam(ed) {
   }
 
   const tk = () => (T.teamName ? teamKey(T.teamName) : null);
+  // '@<account>' is a student's own space on the academy site: shown as 내 ERD
+  T.label = () => (T.teamName.startsWith('@') ? '내 ERD' : T.teamName);
   const parentRef = (id) => T.db.doc(`teams/${tk()}/diagrams/${id}`);
   const itemsCol = (id) => T.db.collection(`teams/${tk()}/diagrams/${id}/items`);
   // side lists of the open team diagram (snaps, log, comments); null when nothing is shared
@@ -75,7 +77,7 @@ export function createTeam(ed) {
   function chip() {
     const el = document.getElementById('teamChipText');
     if (!el) return;
-    el.textContent = T.teamName ? `${T.teamName} · ${T.nick || '닉네임 없음'}${T.shared ? '' : ' (내 브라우저)'}` : '팀 공유';
+    el.textContent = T.teamName ? `${T.label()} · ${T.nick || '닉네임 없음'}${T.shared ? '' : ' (내 브라우저)'}` : '팀 공유';
   }
 
   // ---------------------------------------------------------------- who is here
@@ -431,6 +433,8 @@ export function createTeam(ed) {
         if (!T.shared || T.shared.id !== id) return;
         const x = p.exists ? p.data() : null;
         if (x) T.meta = { ...x };
+        // made on the academy home page: only the title exists so far
+        if (x && x.client === 'home' && x.name && !ed.getD().name) { ed.getD().name = String(x.name).slice(0, 120); ed.renderAll(); }
         if (x && typeof x.data === 'string' && x.v !== 2) {
           try { const d = JSON.parse(x.data); if (d && Array.isArray(d.tables)) { delete d.viewport; ed.setD(d); ed.renderAll(); } } catch { /* unreadable */ }
         }
@@ -504,7 +508,7 @@ export function createTeam(ed) {
     // the local copy stays as it was; we continue on the shared one, whose items go out once it has loaded
     await open(id, true, copy);
     T.meta = m;
-    ed.toast(`"${m.name}"을(를) 팀 ${T.teamName}에 공유했습니다. 같은 팀원이 열면 함께 편집할 수 있습니다.`, 3500);
+    ed.toast(`"${m.name}"을(를) ${T.label()}에 올렸습니다. 같은 팀원이 열면 함께 편집할 수 있습니다.`, 3500);
   }
 
   async function remove(id) {
@@ -549,7 +553,8 @@ export function createTeam(ed) {
     if (window.ACADEMY) for (const peer of T.peers) {
       const p = peer.presence;
       if (!p || p.team === tk() || !/^t(?:[a-f0-9]{2}){1,60}$/.test(p.team) ||
-          typeof p.team !== 'string' || typeof p.dia !== 'string' || !/^d[a-z0-9]{4,64}$/.test(p.dia)) continue;
+          typeof p.team !== 'string' || typeof p.dia !== 'string' || !/^d[a-z0-9]{4,64}$/.test(p.dia) ||
+          p.team.startsWith('t40')) continue; // someone's own ERD: not open to others
       let name = typeof p.teamName === 'string' ? p.teamName.trim().slice(0, 40) : '';
       if (teamKey(name) !== p.team) {
         name = new TextDecoder().decode(Uint8Array.from(p.team.slice(1).match(/../g), x => parseInt(x, 16)));
@@ -610,7 +615,7 @@ export function createTeam(ed) {
     const list = box.querySelector('.tm-list');
     if (list) list.scrollTop = scroll;
     box.querySelector('.tm-filters').scrollLeft = offset;
-    dlgBody.querySelector('#tmName').textContent = T.teamName;
+    dlgBody.querySelector('#tmName').textContent = T.label();
     dlgBody.querySelector('[data-tm=share]').hidden = !!T.shared;
     dlgBody.querySelector('[data-tm=leave]').hidden = !T.shared;
   }
@@ -642,7 +647,7 @@ export function createTeam(ed) {
     deleteArmed = null;
     dlgBody = ed.modal('함께 편집하기', `
       <div class="tm-head">
-        <div><small>현재 팀</small><strong id="tmName">${esc(T.teamName)}</strong></div>
+        <div><small>현재 팀</small><strong id="tmName">${esc(T.label())}</strong></div>
         <button class="btn primary" data-tm="share"><span class="material-icons">cloud_upload</span>지금 프로젝트 공유</button>
         <button class="btn" data-tm="leave" hidden>내 작업으로 돌아가기</button>
       </div>

@@ -7,8 +7,8 @@ test.beforeEach(async ({ page }) => {
     json: { token: 'mock', room: 'test', nick: '학생', class: '테스트', locked: false },
   }));
   await page.goto('./?id=mouseTest');
-  await page.fill('#jCode','TEST');
-  await page.fill('#jNick','학생');
+  await page.fill('#jName', '학생');
+  await page.fill('#jPin', '1234');
   await page.click('#joinForm button');
   await expect(page.locator('#leftbar')).toBeVisible();
   page.setDefaultTimeout(4000);

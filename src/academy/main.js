@@ -1,5 +1,5 @@
-// Academy site entry: join a class with its code and a nickname, then open the editor
-// on the class's shared storage. Teachers open #admin to lock or unlock the class.
+// Academy site entry: log in with a name, a 4-digit password and a group, pick an ERD on the
+// home page, then open the editor on the class's shared storage. Teachers open #admin.
 import './academy.css';
 import './join.css';
 import { icon, wirePreview } from './preview.js';
@@ -27,8 +27,19 @@ function screen(html) {
 const closeScreen = () => $('gate')?.remove();
 
 // ---------------------------------------------------------------- join
-function joinScreen(msg) {
+// Name + 4-digit password + group. The first login with a name makes the account.
+const groupName = (n) => `${n}조`;
+// the editor's team storage key for a team name (same rule as the editor's team feature)
+const teamKey = (name) => 't' + Array.from(new TextEncoder().encode(name.trim().toLowerCase()))
+  .map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 120);
+const personalTeam = (s) => '@' + s.account;
+
+async function joinScreen(msg) {
   const last = ls.get('erda:last') || {};
+  let groups = 6;
+  try { groups = (await rpc('class_public', {})).groups || 6; } catch { /* the server says more on login */ }
+  const opts = Array.from({ length: groups }, (_, i) => i + 1)
+    .map((n) => `<option value="${n}"${+last.group === n ? ' selected' : ''}>${groupName(n)}</option>`).join('');
   const el = screen(`
     <header><div class="wordmark"><img src="./favicon.svg" alt="">ERD 아카데미</div>
       <nav><button id="guide">${icon('book')}이용 가이드</button><a href="#admin">${icon('cap')}선생님 관리</a></nav>
@@ -36,14 +47,15 @@ function joinScreen(msg) {
     <main>
       <div class="entry">
         <h1>수업에 참여하세요<span>.</span></h1>
-        <p>${location.hash.startsWith('#diagram=') ? '수업에 참여하면 공유받은 프로젝트가 열립니다.' : '친구들과 실시간으로 다이어그램을 그려보세요.'}</p>
+        <p>${location.hash.startsWith('#diagram=') ? '로그인하면 공유받은 프로젝트가 열립니다.' : '이름과 비밀번호로 들어오면 어느 컴퓨터에서든 내 ERD를 이어서 할 수 있어요.'}</p>
         ${msg ? `<p class="gate-msg" role="alert">${esc(msg)}</p>` : ''}
         <form id="joinForm" autocomplete="off">
-          <label>수업 코드<span>${icon('hash')}<input id="jCode" required pattern=".*\\S.*" maxlength="24" placeholder="수업 코드를 입력하세요" value="${esc(last.code || '')}" autocapitalize="characters" spellcheck="false"></span></label>
-          <label>닉네임<span>${icon('user')}<input id="jNick" required pattern=".*\\S.*" maxlength="24" placeholder="수업에서 사용할 이름" value="${esc(last.nick || '')}"></span></label>
-          <button class="g-btn primary" type="submit">수업 들어가기 ${icon('arrow')}</button>
+          <label>이름<span>${icon('user')}<input id="jName" required pattern=".*\\S.*" maxlength="24" placeholder="수업에서 사용할 이름" value="${esc(last.name || '')}"></span></label>
+          <label>비밀번호 (숫자 4자리)<span>${icon('lock')}<input id="jPin" type="password" required inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" autocomplete="off"></span></label>
+          <label>조<span>${icon('group')}<select id="jGroup" required>${opts}</select></span></label>
+          <button class="g-btn primary" type="submit">들어가기 ${icon('arrow')}</button>
         </form>
-        <small>${icon('info')}회원가입 없이 참여할 수 있어요.</small>
+        <small>${icon('info')}처음이면 입력한 비밀번호로 바로 만들어져요.</small>
       </div>
     </main>
     <aside aria-label="ERD 예제">
@@ -58,22 +70,118 @@ function joinScreen(msg) {
     <dialog aria-labelledby="detailTitle"></dialog>`);
   el.classList.add('welcome');
   wirePreview(el);
+  const pin = $('jPin');
+  pin.addEventListener('input', () => { pin.value = pin.value.replace(/\D/g, '').slice(0, 4); });
   el.querySelector('#joinForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const code = $('jCode').value.trim(), nick = $('jNick').value.trim();
+    const name = $('jName').value.trim(), group = +$('jGroup').value;
     const btn = el.querySelector('button[type=submit]');
-    btn.disabled = true; btn.textContent = '확인하는 중…';
-    try {
-      const r = await rpc('join_class', { p_code: code, p_nick: nick });
-      ls.set('erda:last', { code: code.toUpperCase(), nick });
-      const s = { token: r.token, room: r.room, cls: r.class, nick: r.nick, locked: r.locked };
-      ls.set(SKEY, s);
-      start(s);
-    } catch (err) {
-      btn.disabled = false; btn.innerHTML = `수업 들어가기 ${icon('arrow')}`;
-      const m = err.code === 'bad_code' ? '수업 코드가 맞지 않습니다. 선생님께 다시 확인해 주세요.' : err.code === 'nick_required' ? '닉네임을 입력하세요.' : '서버에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.';
+    const fail = (m) => {
+      btn.disabled = false; btn.innerHTML = `들어가기 ${icon('arrow')}`;
       el.querySelector('.gate-msg')?.remove();
       el.querySelector('form').insertAdjacentHTML('beforebegin', `<p class="gate-msg" role="alert">${esc(m)}</p>`);
+      pin.value = ''; pin.focus();
+    };
+    if (!/^\d{4}$/.test(pin.value)) { fail('비밀번호는 숫자 4자리로 입력하세요.'); return; }
+    btn.disabled = true; btn.textContent = '확인하는 중…';
+    try {
+      const r = await rpc('login', { p_name: name, p_pin: pin.value, p_group: group });
+      if (r && r.error === 'bad_pin') { fail('비밀번호가 맞지 않아요. 처음 왔는데 이 메시지가 나오면 같은 이름이 이미 있으니 다른 이름(예: 홍길동2)을 쓰세요. 비밀번호를 잊었다면 선생님께 초기화를 부탁하세요.'); return; }
+      ls.set('erda:last', { name, group });
+      const s = { token: r.token, room: r.room, cls: r.class, nick: r.nick, locked: r.locked, group: r.group, account: r.account };
+      ls.set(SKEY, s);
+      if (location.hash.startsWith('#diagram=') || new URLSearchParams(location.search).has('id') || !s.account) start(s); else homeScreen(s);
+    } catch (err) {
+      fail(err.code === 'too_many_tries' ? '비밀번호를 5번 틀려서 5분 동안 들어올 수 없어요. 잠시 뒤 다시 하거나 선생님께 초기화를 부탁하세요.'
+        : err.code === 'name_required' ? '이름을 입력하세요.'
+          : err.code === 'bad_group' ? '조를 다시 골라 주세요.'
+            : err.code === 'no_class' ? '아직 열린 수업이 없어요. 선생님께 확인해 주세요.'
+              : '서버에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.');
+    }
+  });
+}
+
+// ---------------------------------------------------------------- home: my ERDs and my group's ERDs
+const when = (t) => {
+  if (!t) return '';
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? '방금 전' : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : new Date(t).toLocaleDateString('ko-KR');
+};
+const newId = () => 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+async function listErds(s, team) {
+  const rows = await rpc('doc_list', { p_token: s.token, p_parent: `teams/${teamKey(team)}/diagrams`, p_order: 'updatedAt', p_desc: true, p_limit: 200 });
+  return (rows || []).map((r) => ({ id: r.path.slice(r.path.lastIndexOf('/') + 1), ...(r.data || {}) }));
+}
+
+function openErd(s, team, id) {
+  // replaceState: no hashchange, which would reload the page once the editor has started
+  history.replaceState(null, '', `${location.pathname}${location.search}#diagram=${encodeURIComponent(id)}&team=${encodeURIComponent(team)}`);
+  start(s, team);
+}
+
+function homeScreen(s, note) {
+  const mine = personalTeam(s), grp = groupName(s.group);
+  let armed = null;
+  const el = screen(`
+    <div class="home">
+      <header class="home-top"><div class="wordmark"><img src="./favicon.svg" alt="">ERD 아카데미</div>
+        <button class="g-btn" id="hOut">${icon('logout')}로그아웃</button></header>
+      <section class="home-hero"><h1>${esc(s.nick)}</h1><p>${esc(s.cls || '')}</p><span class="home-avatar">${esc([...s.nick][0] || '?')}</span></section>
+      ${note ? `<p class="gate-msg" role="alert">${esc(note)}</p>` : ''}
+      ${s.locked ? '<p class="gate-msg">수업이 잠겨 있어 지금은 보기와 내보내기만 할 수 있어요.</p>' : ''}
+      <section class="home-sec"><h2>TEAM</h2>
+        <div class="home-teams"><button class="home-team on" data-h="team"><b>${esc([...grp][0])}</b><span>${esc(grp)}</span></button></div>
+      </section>
+      <section class="home-sec"><h2>${esc(grp)} ERD <button class="home-add" data-h="new" data-team="${esc(grp)}" title="${esc(grp)}에 새 ERD"${s.locked ? ' disabled' : ''}>${icon('plus')}</button></h2>
+        <div class="home-grid" id="hGroup"><p class="home-empty">불러오는 중…</p></div></section>
+      <section class="home-sec"><h2>MY ERD <button class="home-add" data-h="new" data-team="${esc(mine)}" title="새 ERD"${s.locked ? ' disabled' : ''}>${icon('plus')}</button></h2>
+        <div class="home-grid" id="hMine"><p class="home-empty">불러오는 중…</p></div></section>
+    </div>`);
+  el.classList.add('home-screen');
+  const card = (d, team, own) => `<div class="home-card" data-h="open" data-team="${esc(team)}" data-id="${esc(d.id)}" tabindex="0" role="button" aria-label="${esc(d.name || '이름 없는 ERD')} 열기">
+      <div class="home-thumb">${d.thumb ? `<img src="${esc(d.thumb)}" alt="">` : `${icon('table')}<span>${Number(d.tables) || 0}개 테이블</span>`}</div>
+      <div class="home-meta"><b>${esc(d.name || '이름 없는 ERD')}</b><small>${esc(d.updatedBy || d.createdBy || '')} · ${esc(when(d.updatedAt))}</small></div>
+      ${own && !s.locked ? `<button class="home-del${armed === d.id ? ' armed' : ''}" data-h="del" data-id="${esc(d.id)}" title="삭제">${armed === d.id ? '정말 삭제' : icon('trash')}</button>` : ''}
+    </div>`;
+  let lists = { mine: [], grp: [] };
+  const fill = () => {
+    el.querySelector('#hMine').innerHTML = lists.mine.map((d) => card(d, mine, true)).join('') || '<p class="home-empty">아직 내 ERD가 없어요. + 를 눌러 만들어 보세요.</p>';
+    el.querySelector('#hGroup').innerHTML = lists.grp.map((d) => card(d, grp, false)).join('') || `<p class="home-empty">${esc(grp)}에 공유된 ERD가 없어요.</p>`;
+  };
+  const load = async () => {
+    try {
+      const [m, g] = await Promise.all([listErds(s, mine), listErds(s, grp)]);
+      lists = { mine: m, grp: g }; fill();
+    } catch (e) {
+      if (e.code === 'not_member') { ls.del(SKEY); joinScreen('다시 로그인해 주세요.'); return; }
+      el.querySelectorAll('.home-empty').forEach((x) => { x.textContent = '목록을 불러오지 못했어요. 새로고침해 보세요.'; });
+    }
+  };
+  load();
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('.home-card')) e.target.click(); });
+  el.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-h]');
+    if (e.target.closest('#hOut')) { ls.del(SKEY); location.hash = ''; location.reload(); return; }
+    if (!b) return;
+    const h = b.dataset.h;
+    if (h !== 'del' && armed) { armed = null; fill(); }
+    if (h === 'open') openErd(s, b.dataset.team, b.dataset.id);
+    else if (h === 'new') {
+      const name = await ask('새 ERD 이름');
+      if (!name) return;
+      const id = newId(), team = b.dataset.team, now = Date.now();
+      try {
+        await rpc('doc_set', { p_token: s.token, p_path: `teams/${teamKey(team)}/diagrams/${id}`,
+          p_data: { createdBy: s.nick, name: name.slice(0, 120), tables: 0, shapes: 0, updatedBy: s.nick, updatedAt: now, client: 'home', v: 2 } });
+        openErd(s, team, id);
+      } catch { alertOnce('만들지 못했어요. 잠시 뒤 다시 시도하세요.'); }
+    } else if (h === 'del') {
+      e.stopPropagation();
+      if (armed !== b.dataset.id) { armed = b.dataset.id; fill(); return; }
+      armed = null;
+      try { await rpc('my_erd_delete', { p_token: s.token, p_id: b.dataset.id }); lists.mine = lists.mine.filter((d) => d.id !== b.dataset.id); fill(); }
+      catch { alertOnce('삭제하지 못했어요. 잠시 뒤 다시 시도하세요.'); }
     }
   });
 }
@@ -97,7 +205,8 @@ function adminScreen() {
       <div class="adm-box">
         <h2>${esc(st.class)}</h2>
         <div class="adm-stats"><span><b>${st.active}</b>지금 접속(10분)</span><span><b>${st.members}</b>참여 기록</span><span><b>${st.docs}</b>저장 항목</span></div>
-        <p class="adm-state ${st.locked ? 'on' : ''}">${st.locked ? '🔒 잠김: 모두 읽기 전용입니다. 내보내기만 할 수 있습니다.' : '✏️ 열림: 수업 코드로 들어와 함께 편집할 수 있습니다.'}</p>
+        <div class="adm-groups"><label>조 개수 <input id="aGroups" type="number" min="1" max="30" value="${st.groups || 6}"></label><button class="g-btn" data-a="groups">저장</button></div>
+        <p class="adm-state ${st.locked ? 'on' : ''}">${st.locked ? '🔒 잠김: 모두 읽기 전용입니다. 내보내기만 할 수 있습니다.' : '✏️ 열림: 학생이 이름과 비밀번호로 들어와 함께 편집할 수 있습니다.'}</p>
         ${note ? `<p class="gate-msg ok">${esc(note)}</p>` : ''}
         <div class="adm-btns">
           ${st.locked ? '<button class="g-btn primary" data-a="unlock">잠금 풀기</button>' : '<button class="g-btn danger" data-a="lock">수업 종료 (지금 잠그기)</button>'}
@@ -105,10 +214,16 @@ function adminScreen() {
           <button class="g-btn" data-a="kick">모든 참여자 내보내기</button>
           <button class="g-btn" data-a="refresh">새로고침</button>
         </div>
+        <details class="adm-acc"><summary>학생 계정 ${(st.accounts || []).length}명</summary>
+          <table><thead><tr><th>조</th><th>이름</th><th>마지막 로그인</th><th></th></tr></thead><tbody>
+          ${(st.accounts || []).map((a) => `<tr><td>${esc(a.group)}조</td><td>${esc(a.name)}</td><td>${a.last ? esc(new Date(a.last).toLocaleString('ko-KR')) : '-'}</td><td>${a.reset ? '<small>초기화됨</small>' : `<button class="g-btn" data-a="reset" data-name="${esc(a.name)}">비밀번호 초기화</button>`}</td></tr>`).join('') || '<tr><td colspan="4">아직 없음</td></tr>'}
+          </tbody></table>
+          <p class="gate-foot">초기화하면 그 학생이 다음에 로그인할 때 입력한 4자리가 새 비밀번호가 됩니다.</p>
+        </details>
         <p class="gate-foot">잠그면 서버가 모든 저장을 거부하므로 화면을 우회해도 고칠 수 없습니다. 코드를 바꾸면 새로 들어오는 사람만 막고, "모든 참여자 내보내기"는 이미 들어온 사람도 다시 코드를 입력하게 합니다.</p>
       </div>`;
   };
-  const err = (e) => { out.innerHTML = `<p class="gate-msg">${e.code === 'bad_admin' ? '수업 코드나 비밀번호가 맞지 않습니다.' : e.code === 'bad_code_format' ? '코드는 영문 대문자·숫자·하이픈 4~24자로 정하세요.' : '서버에 연결하지 못했습니다.'}</p>`; };
+  const err = (e) => { out.innerHTML = `<p class="gate-msg">${e.code === 'bad_admin' ? '수업 코드나 비밀번호가 맞지 않습니다.' : e.code === 'bad_code_format' ? '코드는 영문 대문자·숫자·하이픈 4~24자로 정하세요.' : e.code === 'bad_group' ? '조 개수는 1~30 사이로 정하세요.' : '서버에 연결하지 못했습니다.'}</p>`; };
   el.querySelector('#admForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     code = $('aCode').value.trim(); pw = $('aPw').value;
@@ -122,6 +237,8 @@ function adminScreen() {
       if (a === 'lock') show(await rpc('admin_set_lock', { p_code: code, p_password: pw, p_locked: true }), '수업을 잠갔습니다. 열려 있는 화면도 30초 안에 읽기 전용으로 바뀝니다.');
       else if (a === 'unlock') show(await rpc('admin_set_lock', { p_code: code, p_password: pw, p_locked: false }), '잠금을 풀었습니다.');
       else if (a === 'refresh') show(await rpc('admin_status', { p_code: code, p_password: pw }));
+      else if (a === 'groups') show(await rpc('admin_set_groups', { p_code: code, p_password: pw, p_groups: +out.querySelector('#aGroups').value }), '조 개수를 바꿨습니다.');
+      else if (a === 'reset') show(await rpc('admin_reset_pin', { p_code: code, p_password: pw, p_name: b.dataset.name }), `${b.dataset.name}의 비밀번호를 초기화했습니다.`);
       else if (a === 'code') {
         const nc = await ask('새 수업 코드 (영문 대문자·숫자 4~24자)');
         if (!nc) return;
@@ -131,7 +248,7 @@ function adminScreen() {
         show(await rpc('admin_status', { p_code: code, p_password: pw }), `수업 코드를 ${code}(으)로 바꿨습니다.`);
       } else if (a === 'kick') {
         if ((await ask('모든 참여자를 내보내려면 "내보내기"라고 입력하세요')) !== '내보내기') return;
-        show(await rpc('admin_kick_all', { p_code: code, p_password: pw }), '모든 참여자를 내보냈습니다. 다시 들어오려면 수업 코드가 필요합니다.');
+        show(await rpc('admin_kick_all', { p_code: code, p_password: pw }), '모든 참여자를 내보냈습니다. 학생은 이름과 비밀번호로 다시 로그인해야 합니다.');
       }
     } catch (x) { err(x); }
   });
@@ -172,19 +289,23 @@ function setLocked(on, cls) {
 
 // ---------------------------------------------------------------- start the editor
 let started = false;
-async function start(s) {
+async function start(s, team) {
   if (started) { location.reload(); return; }
   started = true;
   closeScreen();
-  // the editor's own team feature works inside the class: nickname from joining, the class as the default team
+  // the editor's own team feature works inside the class: the login name, and as the team the
+  // ERD being opened (my own '@…' space or a group), otherwise the student's group
   try {
     localStorage.setItem('erd:nick', s.nick);
-    if (!localStorage.getItem('erd:team')) localStorage.setItem('erd:team', s.cls);
+    const fromLink = new URLSearchParams(location.hash.slice(1)).get('team');
+    localStorage.setItem('erd:team', team || fromLink || (s.group ? groupName(s.group) : s.cls));
   } catch { /* private mode */ }
-  const kicked = () => { ls.del(SKEY); alertOnce('선생님이 참여자를 정리했습니다. 수업 코드로 다시 들어오세요.'); setTimeout(() => location.reload(), 2500); };
+  const kicked = () => { ls.del(SKEY); alertOnce('선생님이 참여자를 정리했습니다. 다시 로그인해 주세요.'); setTimeout(() => location.reload(), 2500); };
   const be = createBackend({ token: s.token, roomKey: s.room, onKicked: kicked, onLockedWrite: () => setLocked(true, s.cls) });
   window.claude = { use: async (n) => (n === 'db' ? be.db : n === 'room' ? be.room : n === 'downloads' ? be.downloads : null) };
-  window.ACADEMY = { cls: s.cls, nick: s.nick, leave: () => { ls.del(SKEY); location.reload(); } };
+  window.ACADEMY = { cls: s.cls, nick: s.nick, personal: s.account ? personalTeam(s) : null,
+    leave: () => { ls.del(SKEY); location.hash = ''; location.reload(); },
+    home: s.account ? () => { location.hash = 'home'; location.reload(); } : null };
   await import('../editor.js');
   setLocked(s.locked, s.cls);
   setInterval(async () => {
@@ -200,13 +321,22 @@ async function boot() {
   if (!s || !s.token) { joinScreen(); return; }
   try {
     const r = await rpc('class_info', { p_token: s.token });
-    start({ ...s, locked: r.locked, cls: r.class, nick: r.nick, room: r.room });
+    // a session from the old class-code entry has no account: log in again
+    if (r.account === null) { ls.del(SKEY); joinScreen('로그인 방식이 바뀌었어요. 이름, 비밀번호 4자리, 조로 들어와 주세요.'); return; }
+    const cur = { ...s, locked: r.locked, cls: r.class, nick: r.nick, room: r.room, group: r.group ?? s.group, account: r.account ?? s.account };
+    ls.set(SKEY, cur);
+    // an ERD link or a diagram in this browser (?id=) opens the editor; otherwise the home page
+    if (location.hash.startsWith('#diagram=') || new URLSearchParams(location.search).has('id') || !cur.account) start(cur);
+    else { if (location.hash === '#home') history.replaceState(null, '', location.pathname + location.search); homeScreen(cur); }
   } catch (e) {
-    if (e.code === 'not_member') { ls.del(SKEY); joinScreen('수업 참여 정보가 만료되었습니다. 수업 코드로 다시 들어오세요.'); }
+    if (e.code === 'not_member') { ls.del(SKEY); joinScreen('로그인 정보가 만료되었습니다. 다시 로그인해 주세요.'); }
     else joinScreen('서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.');
   }
 }
-window.addEventListener('hashchange', () => { if (!started) boot(); else if (location.hash === '#admin' || location.hash.startsWith('#diagram=')) { location.reload(); } });
+window.addEventListener('hashchange', () => {
+  if (!started) { if (location.hash === '#admin' || location.hash === '' || location.hash === '#home') boot(); }
+  else if (location.hash === '#admin' || location.hash === '#home' || location.hash.startsWith('#diagram=')) location.reload();
+});
 boot();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js').catch(() => {});

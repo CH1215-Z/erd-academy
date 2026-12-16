@@ -1,0 +1,290 @@
+import { test, expect } from '@playwright/test';
+
+// Exercise the same mouse paths on development and Pages without touching a class.
+test.beforeEach(async ({ page }) => {
+  await page.routeWebSocket('**/*.supabase.co/**', () => {});
+  await page.route('**/*.supabase.co/**', route => route.fulfill({
+    json: { token: 'mock', room: 'test', nick: '학생', class: '테스트', locked: false },
+  }));
+  await page.goto('./?id=mouseTest');
+  await page.fill('#jCode','TEST');
+  await page.fill('#jNick','학생');
+  await page.click('#joinForm button');
+  await expect(page.locator('#leftbar')).toBeVisible();
+  page.setDefaultTimeout(4000);
+});
+
+async function entity(page, name, x = 220, y = 200) {
+  await page.click('#leftbar [data-tool=table]');
+  await page.mouse.click(x,y);
+  await page.fill('.inline-edit',name);
+  await page.keyboard.press('Enter');
+  await page.fill('.inline-edit',name);
+  await page.keyboard.press('Enter');
+  return page.locator('.erd-table').filter({has:page.locator('.t-phy',{hasText:new RegExp('^'+name+'$')})});
+}
+async function field(page,name,key = false) {
+  await page.click(key ? '[data-tt=addpk]' : '[data-tt=addcol]');
+  await page.fill('.inline-edit',name);
+  await page.keyboard.press('Enter');
+  await page.fill('.inline-edit',name);
+  await page.keyboard.press('Shift+Enter');
+}
+async function drag(page,x,y,a,b) {
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.move(a,b,{steps:12});
+  await page.mouse.up();
+}
+async function dragTo(page, handle, row, offset = 0) {
+  const start = await handle.boundingBox(), end = await row.boundingBox();
+  await drag(page,start.x+start.width/2,start.y+start.height/2,end.x+end.width/2,end.y+end.height/2+offset);
+}
+
+test('click left tools, pan, range, frame, memo and view switches', async ({page}) => {
+  const left = page.locator('#leftbar');
+  await expect(left.locator('button')).toHaveCount(22);
+  for (const key of ['shapes','seq','flow','uml']) {
+    const b = left.locator('[data-sub='+key+']');
+    await b.click();
+    await expect(page.locator('.tool-column')).toHaveCount(1);
+    await b.click();
+    await expect(page.locator('.tool-column')).toHaveCount(0);
+  }
+  await entity(page,'members');
+  await entity(page,'orders',630,300);
+  await left.locator('[data-tool=range]').click();
+  await drag(page,120,120,920,430);
+  await expect(page.locator('.erd-table.sel')).toHaveCount(2);
+  await left.locator('[data-tool=hand]').click();
+  const t = page.locator('.erd-table').first();
+  const before = await t.boundingBox();
+  await drag(page,120,480,180,510);
+  expect((await t.boundingBox()).x).toBe(before.x+60);
+  await left.locator('[data-tool=select]').click();
+  await page.mouse.click(120,520);
+  await t.locator('.t-head').click();
+  await expect(page.locator('.erd-table.sel')).toHaveCount(1);
+  for(const view of ['logical','physical','both']){
+    await left.locator('[data-view='+view+']').click();
+    await expect(t.locator('.t-head [data-f]')).toHaveCount(view==='both'?2:1);
+    await expect(t.locator('[data-f="t.'+(view==='physical'?'physical':'logical')+'"]')).toBeVisible();
+  }
+  await left.locator('[data-tool=container]').click();
+  await drag(page,190,170,980,480);
+  await expect(page.locator('.k-group')).toHaveCount(1);
+  await left.locator('[data-tool=memo]').click();
+  await page.mouse.click(280,560);
+  await expect(page.locator('.erd-memo')).toBeVisible();
+  await expect(page.locator('.memo-edit')).toBeFocused();
+});
+
+test('click all seven relation tools and switch both identification buttons', async ({page}) => {
+  const p = await entity(page,'parent');
+  await field(page,'id',true);
+  const c = await entity(page,'child',740,320);
+  const tools = page.locator('#leftbar [data-tool^="rel:"]');
+  await expect(tools).toHaveCount(7);
+  for(let i=0;i<7;i++) {
+    await tools.nth(i).click();
+    await p.locator('.t-head').click();
+    await c.locator('.t-head').click();
+    await page.click('.rel-pop [data-ident="0"]');
+    await expect(c).toContainText('parent_id');
+    await expect(page.locator('.rel')).toHaveCount(1);
+    await page.click('#leftbar [data-ident="1"]');
+    await expect(c.locator('tr.pk')).toHaveCount(1);
+    await page.click('#leftbar [data-ident="0"]');
+    await expect(c.locator('tr.pk')).toHaveCount(0);
+    await page.keyboard.press('Delete');
+    await expect(page.locator('.rel')).toHaveCount(0);
+  }
+  await p.locator('.t-head').click();
+  await dragTo(page,page.locator('[data-tlink]'),c.locator('.t-head'));
+  await page.click('.rel-pop [data-ident="1"]');
+  await expect(c.locator('tr.pk')).toHaveCount(1);
+});
+
+test('all table and row buttons with real data changes', async ({page}) => {
+  const t = await entity(page,'users');
+  await field(page,'id',true);
+  await field(page,'name');
+  await field(page,'email');
+  const names = t.locator('td[data-f=physical]');
+  await names.nth(1).click();
+  await page.click('[data-rt=down]');
+  await expect(names).toHaveText(['id','email','name']);
+  await page.click('[data-rt=up]');
+  await expect(names).toHaveText(['id','name','email']);
+  await page.click('[data-rt=key]');
+  await expect(t.locator('.pk')).toHaveCount(2);
+  await page.click('[data-rt=key]');
+  await expect(names).toHaveText(['id','email','name']);
+  await names.nth(1).click();
+  await page.click('[data-rt=insert]');
+  await page.fill('.inline-edit','extra');
+  await page.keyboard.press('Shift+Enter');
+  await page.click('[data-rt=info]');
+  await page.fill('.erd-details [name=physical]','addr');
+  await page.click('.erd-details [type=submit]');
+  await expect(names).toHaveText(['id','email','addr','name']);
+  await page.click('[data-rt=del]');
+  await expect(names).toHaveText(['id','email','name']);
+
+  await page.click('[data-tt=info]');
+  await page.fill('.erd-details [name=logical]','회원');
+  await page.click('.erd-details [type=submit]');
+  await expect(t.locator('.t-log')).toHaveText('회원');
+  await page.click('[data-tt=color]');
+  await page.click('.tt-pop [data-color=blue]');
+  await expect(t).toHaveCSS('background-color','rgb(28, 79, 134)');
+  await page.click('[data-tt=dup]');
+  await expect(page.locator('.erd-table')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await t.locator('.t-head').click();
+  await page.click('[data-tt=dup]');
+  await page.mouse.click(700,450);
+  await expect(page.locator('.inline-edit')).toHaveValue('Copy Of 회원');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.erd-table.sel')).toContainText('users_copy');
+  await page.click('[data-tt=del]');
+  await expect(page.locator('.erd-table')).toHaveCount(1);
+  await expect(names).toHaveText(['id','email','name']);
+});
+
+test('row grip across multiple positions, undo, redo and reload',async ({page})=>{
+  const t = await entity(page,'members');
+  await field(page,'id',true);
+  for (const name of ['name','email','phone','address']) await field(page,name);
+  const names = t.locator('td[data-f=physical]');
+  const move = async (from,to,offset) => {
+    await names.nth(from).click();
+    await dragTo(page,page.locator('.row-grip'),names.nth(to),offset);
+  };
+  await move(4,1,0);
+  await expect(names).toHaveText(['id','address','name','email','phone']);
+  await move(1,2,3);
+  await expect(names).toHaveText(['id','name','address','email','phone']);
+  await page.keyboard.press('Control+z');
+  await expect(names).toHaveText(['id','address','name','email','phone']);
+  await page.keyboard.press('Control+Shift+z');
+  await expect(names).toHaveText(['id','name','address','email','phone']);
+  await move(2,4,0);
+  await expect(names).toHaveText(['id','name','email','phone','address']);
+  await move(1,3,0);
+  const expected = ['id','email','phone','name','address'];
+  await expect(names).toHaveText(expected);
+  await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('erd:d:mouseTest'))?.tables[0]?.columns.map(c=>c.physical))).toEqual(expected);
+  await page.reload();
+  await expect(names).toHaveText(expected);
+});
+
+async function place(page, tool, x=400, y=230) {
+  await page.click('#subbar [data-tool="'+tool+'"]');
+  await page.mouse.click(x,y);
+  if (await page.locator('.shape-edit').count()) await page.keyboard.press('Escape');
+}
+
+for (const [bar,kinds] of Object.entries({
+  shapes: 'rect rounded ellipse diamond cloud cube arrowR callout star pentagon trapezoid bracket brace folder server text',
+  flow: 'terminator io document subprocess database preparation manual swimlane',
+  uml: 'class interface package component actor initial final',
+  seq: 'lifeline activation note angular frame:ref divider frame:alt frame:opt frame:loop frame:par separator'
+})) test('expanded toolbar placement '+bar,async ({page})=>{
+  test.setTimeout(65000);
+  await page.click('[data-sub='+bar+']');
+  for(const kind of kinds.split(' ')){
+    await place(page,kind.includes(':') || kind==='separator' ? kind : 'shape:'+kind);
+    const shape = page.locator('.erd-shape');
+    await expect(shape).toHaveCount(1);
+    const box = await shape.boundingBox();
+    expect(Math.abs(box.x-400)).toBeLessThan(12);
+    expect(Math.abs(box.y-230)).toBeLessThan(12);
+    if(kind==='separator') await expect(shape).toContainText('[else]');
+    if(kind.startsWith('frame:')) await expect(shape.locator('.fr-tab')).toHaveText(kind.slice(6));
+    await page.keyboard.press('Control+z');
+    await expect(shape).toHaveCount(0);
+  }
+});
+
+test('expanded toolbar connectors and UML endpoints',async ({page})=>{
+  await page.click('[data-sub=shapes]');
+  await page.click('[data-sub=uml]');
+  await place(page,'shape:rect');
+  await place(page,'shape:rect',760,450);
+  for(const kind of ['arrow','flow','inheritance','realization','association','aggregation','composition','dependency']){
+    await page.click('#subbar [data-tool="link:'+kind+'"]');
+    await page.mouse.click(440,260);
+    await page.mouse.click(800,480);
+    await expect(page.locator('.lnk')).toHaveCount(1);
+    await page.keyboard.press('Control+z');
+    await expect(page.locator('.lnk')).toHaveCount(0);
+  }
+});
+
+test('expanded toolbar sequence messages and numbering',async ({page})=>{
+  await page.click('[data-sub=seq]');
+  await place(page,'shape:lifeline');
+  await place(page,'shape:lifeline',730,230);
+  for(const [kind,x,y,to] of [['sync',465,350,795],['reply',795,450,465]]){
+    await page.click('#subbar [data-tool="msg:'+kind+'"]');
+    await page.mouse.click(x,y);
+    await page.mouse.click(to,y);
+  }
+  await expect(page.locator('.msg text')).toHaveText(['','']);
+  await page.click('#subbar [data-cmd=seqNumbers]');
+  await expect(page.locator('.msg text')).toHaveText(['1','2']);
+});
+
+test('key collisions and section ordering',async ({page})=>{
+  const a=await entity(page,'a');
+  await field(page,'Key',true);
+  const b=await entity(page,'b',690,300);
+  await field(page,'Key',true);
+  await field(page,'Key2',true);
+  await field(page,'Field');
+  await page.locator('#leftbar [data-tool^="rel:"]').first().click();
+  await a.locator('.t-head').click();
+  await b.locator('.t-head').click();
+  await page.click('.rel-pop [data-ident="0"]');
+  const names=b.locator('td[data-f=physical]');
+  await expect(names).toHaveText(['Key','Key2','Field','Key3']);
+  await page.click('#leftbar [data-ident="1"]');
+  await expect(names).toHaveText(['Key','Key2','Key3','Field']);
+  await page.click('#leftbar [data-ident="0"]');
+  await expect(names).toHaveText(['Key','Key2','Field','Key3']);
+});
+
+test('layout presets, SQL import and both previews', async ({page})=>{
+  await page.click('[data-cmd=import]');
+  await page.fill('#imIn','CREATE TABLE UX_DEMO (id INT NOT NULL, PRIMARY KEY (id)); CREATE TABLE demo2 (id INT PRIMARY KEY);');
+  await page.click('#imGo');
+  await expect(page.locator('.erd-table')).toHaveCount(2);
+  await page.click('[data-cmd=export]');
+  await expect(page.locator('#exOut')).toHaveValue(/UX_DEMO/i);
+  await page.click('[data-tab=ts]');
+  await expect(page.locator('#exTs')).toHaveValue(/export interface/i);
+  await page.keyboard.press('Escape');
+  for(const mode of ['grid','shuffle','circle','spiral','group','diag','scatter','hflow','vflow']){
+    await page.click('[data-cmd=arrange]');
+    await page.click('[data-lay='+mode+']');
+    const [a,b]=await page.locator('.erd-table').evaluateAll(nodes=>nodes.map(el=>[el.offsetLeft,el.offsetTop]));
+    expect(a).not.toEqual(b);
+    if(mode==='vflow') expect(a[0]).toEqual(b[0]);
+    if(mode==='hflow') expect(a[1]).toEqual(b[1]);
+  }
+});
+
+test('direct text entry and separate undo for label and shape', async ({page})=>{
+  await page.click('[data-sub=shapes]');
+  await page.click('#subbar [data-tool="shape:rect"]');
+  await page.mouse.click(360,320);
+  await expect(page.locator('.shape-edit')).toBeFocused();
+  await page.keyboard.insertText('학생 등록');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.k-rect')).toContainText('학생 등록');
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.k-rect .sh-text')).not.toContainText('학생 등록');
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.k-rect')).toHaveCount(0);
+});

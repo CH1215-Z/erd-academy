@@ -236,3 +236,32 @@ test('drag previews, immediate handoff and lost final update', async ({browser,p
   }
   await other.close();
 });
+
+test('drag a column by its grip, sync its order and reopen the shared original', async ({page,browser}) => {
+  const enter = classroom();
+  const peer = await browser.newPage();
+  await enter(page,'학생A');
+  await enter(peer,'학생B');
+  await page.click('.team-entry');
+  await page.click('[data-tm=share]');
+  await page.click('[data-tm=resume]');
+  await peer.click('.team-entry');
+  await peer.click('[data-tm=open]');
+  const names = p => p.locator('.erd-table[data-id=student] td[data-f=physical]');
+  await expect(names(peer)).toHaveText(['id','name','grade']);
+  await names(page).last().click();
+  const handle = await page.locator('.row-grip').boundingBox();
+  const dest = await names(page).nth(1).boundingBox();
+  await page.mouse.move(handle.x+handle.width/2,handle.y+handle.height/2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x-50,handle.y);
+  await page.mouse.move(dest.x+10,dest.y+dest.height/2,{steps:10});
+  await expect(page.locator('tr.drop-before')).toContainText('name');
+  await page.mouse.up();
+  const result = ['id','grade','name'];
+  await expect(names(page)).toHaveText(result);
+  await expect(names(peer)).toHaveText(result);
+  await peer.reload();
+  await expect(names(peer)).toHaveText(result);
+  await peer.close();
+});

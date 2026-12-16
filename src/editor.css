@@ -702,3 +702,6 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 .erd-details label > :not([type=checkbox]) { margin: 0; width: 100%; padding: 7px; }
 .erd-details input[type=checkbox] { width: 16px; height: 16px; }
 .erd-details .row-btns { justify-content: flex-end; margin-top: 14px; }
+.t-cols tr.drop-before td { box-shadow: inset 0 3px #55dfee; }
+.t-cols tr.drop-after td { box-shadow: inset 0 -3px #55dfee; }
+.erd-shape.k-elseLine .sh-text { inset: 0 10px auto; justify-content: flex-start; font-size: 12px; }

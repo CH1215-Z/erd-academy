@@ -165,6 +165,7 @@ test('extended tools create editable shapes and sequence separators', async ({pa
       await page.click('[data-tool="shape:'+k+'"]');
       await page.mouse.click(450,280);
       await expect(page.locator('.erd-shape')).toHaveCount(1);
+      if (await page.locator('.shape-edit').count()) await page.keyboard.press('Escape');
       await page.keyboard.press('Control+z');
       await expect(page.locator('.erd-shape')).toHaveCount(0);
     }
@@ -172,7 +173,7 @@ test('extended tools create editable shapes and sequence separators', async ({pa
   await page.click('[data-tool="frame:opt"]');
   await page.mouse.click(550,240);
   await page.click('[data-tool=separator]');
-  await page.mouse.click(550,310);
+  await page.mouse.click(610,310);
   await expect(page.locator('.fr-op')).toHaveCount(1);
   await page.keyboard.press('Control+z');
   await expect(page.locator('.fr-op')).toHaveCount(0);

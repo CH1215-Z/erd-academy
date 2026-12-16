@@ -21,6 +21,7 @@ export const KINDS = {
   manual: { label: '수동 입력', w: 150, h: 70, group: 'flow' },
   initial: { label: '시작 상태', w: 28, h: 28, group: 'uml' },
   final: { label: '종료 상태', w: 32, h: 32, group: 'uml' },
+  elseLine: { label: 'else 구분선', w: 320, h: 30, group: 'seq', fill: 'none' },
   divider: { label: '구분선', w: 320, h: 32, group: 'seq', fill: 'none' },
   angular: { label: '각진 상자', w: 150, h: 60, group: 'seq' },
   // flowchart
@@ -49,9 +50,9 @@ export const KINDS = {
   activation: { label: '활성 구간', w: 14, h: 90, group: 'seq' },
   frame: { label: '프레임(loop/alt)', w: 320, h: 180, group: 'seq', fill: 'none' },
   // general shapes / architecture
-  rect: { label: '사각형', w: 130, h: 70, group: 'shapes' },
-  rounded: { label: '둥근 사각형', w: 130, h: 70, group: 'shapes' },
-  ellipse: { label: '타원', w: 130, h: 70, group: 'shapes' },
+  rect: { label: '사각형', w: 160, h: 100, fill: 'blue', group: 'shapes' },
+  rounded: { label: '둥근 사각형', w: 160, h: 100, fill: 'blue', group: 'shapes' },
+  ellipse: { label: '타원', w: 140, h: 100, fill: 'green', group: 'shapes' },
   triangle: { label: '삼각형', w: 110, h: 90, group: 'shapes' },
   hexagon: { label: '육각형', w: 130, h: 70, group: 'shapes' },
   cylinder: { label: '원통', w: 100, h: 90, group: 'shapes' },
@@ -109,8 +110,8 @@ export const LINK_PRESETS = {
   dashed: { label: '점선 화살표', route: 'straight', dash: true, start: 'none', end: 'arrow' },
   both: { label: '양방향', route: 'straight', dash: false, start: 'arrow', end: 'arrow' },
   association: { label: '연관', route: 'straight', dash: false, start: 'none', end: 'open' },
-  inheritance: { label: '상속(일반화)', route: 'elbow', dash: false, start: 'none', end: 'triangle' },
-  realization: { label: '실체화(구현)', route: 'elbow', dash: true, start: 'none', end: 'triangle' },
+  inheritance: { label: '상속(일반화)', route: 'straight', dash: false, start: 'none', end: 'triangle' },
+  realization: { label: '실체화(구현)', route: 'straight', dash: true, start: 'none', end: 'triangle' },
   dependency: { label: '의존', route: 'straight', dash: true, start: 'none', end: 'open' },
   aggregation: { label: '집합', route: 'straight', dash: false, start: 'diamond', end: 'none' },
   composition: { label: '합성', route: 'straight', dash: false, start: 'diamondFilled', end: 'none' },
@@ -128,6 +129,7 @@ export function newShape(kind, x, y, id) {
   if (kind === 'class') { s.text = 'ClassName'; s.attrs = '- id: Long\n- name: String'; s.methods = '+ getName(): String'; }
   if (kind === 'interface') { s.text = 'InterfaceName'; s.attrs = ''; s.methods = '+ run(): void'; }
   if (kind === 'enum') { s.text = 'Status'; s.attrs = 'READY\nDONE'; s.methods = ''; }
+  if (kind === 'elseLine') s.text = '[else]';
   if (kind === 'frame') s.text = 'loop';
   if (['activation','bracket','brace','initial','final','divider'].includes(kind)) s.text = '';
   if (kind === 'text') s.text = '텍스트';
@@ -153,9 +155,10 @@ function outline(s, w, h) {
   switch (s.kind) {
     case 'bracket': return `<path d="M${w-1},1 H2 V${h-1} H${w-1}" stroke="${ink}" stroke-width="2" fill="none"/>`;
     case 'brace': return `<path transform="scale(${w/40} ${h/100})" d="M39 1 Q21 1 21 14 V38 Q21 50 1 50 Q21 50 21 62 V86 Q21 99 39 99" stroke="${ink}" stroke-width="2" vector-effect="non-scaling-stroke" fill="none"/>`;
-    case 'divider': return `<path d="M0,${h/2} H${w}" stroke="${ink}" stroke-width="1.6" stroke-dasharray="6 4"/>`;
+    case 'divider': return `<path d="M0,${h/2-3} H${w} M0,${h/2+3} H${w}" stroke="${ink}" stroke-width="1.6"/>`;
+    case 'elseLine': return `<path d="M0,${h/2} H${w}" stroke="${ink}" stroke-width="1.6" stroke-dasharray="6 4"/>`;
     case 'manual': return `<path d="M1,${h*.25} L${w-1},1 V${h-1} H1 Z" ${a}/>`;
-    case 'angular': return `<path d="M1,1 H${w-sk} L${w-1},${h/2} L${w-sk},${h-1} H1 Z" ${a}/>`;
+    case 'angular': return `<path d="M${sk},1 H${w-sk} L${w-1},${h/2} L${w-sk},${h-1} H${sk} L1,${h/2} Z" ${a}/>`;
     case 'initial': case 'final': {
       const r = Math.max(2, Math.min(w,h)/2-1);
       const center = `cx="${w/2}" cy="${h/2}"`;
@@ -184,7 +187,7 @@ function outline(s, w, h) {
       const tw = Math.min(w - 2, Math.max(60, String(s.text || '').length * 8 + 26));
       const fs = s.stroke === 'default' || !s.stroke ? '#a6adbb' : stroke;
       const seps = frameOps({ ...s, h }).map((o) => `<path class="fr-sep" d="M1,${o.y} H${w - 1}" fill="none" stroke="${fs}" stroke-width="1.4" stroke-dasharray="7 5"/>`).join('');
-      return `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" fill="${s.fill === 'none' ? 'rgba(255,255,255,0.02)' : fill}" stroke="${fs}" stroke-width="1.6"/><path d="M1,1 H${tw} V16 L${tw - 9},25 H1 Z" fill="#3a3f4a" stroke="${fs}" stroke-width="1.4"/>${seps}`;
+      return `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" fill="${s.fill === 'none' ? 'rgba(255,255,255,0.02)' : fill}" stroke="${fs}" stroke-width="1.6" ${s.text === 'ref' ? '' : 'stroke-dasharray="7 5"'}/><path d="M1,1 H${tw} V16 L${tw - 9},25 H1 Z" fill="#3a3f4a" stroke="${fs}" stroke-width="1.4"/>${seps}`;
     }
     case 'circle': { const r = Math.min(w, h) / 2 - 1; return `<circle cx="${w / 2}" cy="${h / 2}" r="${r}" ${a}/>`; }
     case 'diamond': return `<polygon points="${w / 2},1 ${w - 1},${h / 2} ${w / 2},${h - 1} 1,${h / 2}" ${a}/>`;
@@ -345,8 +348,8 @@ export function linkIcon(preset) {
 
 export function msgIcon(kind) {
   if (kind === 'self') return `<svg viewBox="0 0 22 20" width="22" height="20"><path d="M3 5 H17 V14 H5" fill="none" stroke="#fff" stroke-width="1.5"/>${marker('arrow', [4, 14], [-1, 0], '#fff', 0.6)}</svg>`;
-  const dash = kind === 'reply' ? ' stroke-dasharray="3 2"' : '';
-  return `<svg viewBox="0 0 22 20" width="22" height="20"><path d="M2 10 H20" stroke="#fff" stroke-width="1.5"${dash}/>${marker(kind === 'sync' ? 'arrow' : 'open', [20, 10], [1, 0], '#fff', 0.6)}</svg>`;
+  if (kind === 'reply') return `<svg viewBox="0 0 22 20" width="22" height="20"><path d="M20 10 H2" stroke="#fff" stroke-width="1.5" stroke-dasharray="3 2"/>${marker('arrow', [2, 10], [-1, 0], '#fff', 0.6)}</svg>`;
+  return `<svg viewBox="0 0 22 20" width="22" height="20"><path d="M2 10 H20" stroke="#fff" stroke-width="1.5"/>${marker(kind === 'sync' ? 'arrow' : 'open', [20, 10], [1, 0], '#fff', 0.6)}</svg>`;
 }
 
 // ---- geometry
@@ -485,8 +488,8 @@ export function msgSvg(m, rects, shapesById, { selected = false, bg = '#282828',
   const pts = g.pts, n = pts.length;
   const P = pts.map((p) => p.map((v) => v.toFixed(1)).join(',')).join(' ');
   const dash = m.kind === 'reply' ? ' stroke-dasharray="6 4"' : '';
-  const head = m.kind === 'async' || m.kind === 'reply' ? 'open' : 'arrow';
-  const text = (num ? `${num}. ` : '') + (m.label || '');
+  const head = m.kind === 'async' ? 'open' : 'arrow';
+  const text = num ? (m.label ? `${num}. ${m.label}` : String(num)) : (m.label || '');
   return `<g class="msg${selected ? ' sel' : ''}" data-msg="${esc(m.id)}">
 <polyline class="hit" points="${P}" fill="none" stroke="transparent" stroke-width="12"/>
 <polyline class="ln" points="${P}" fill="none" stroke="${color}" stroke-width="${selected ? 2.2 : 1.6}"${dash}/>

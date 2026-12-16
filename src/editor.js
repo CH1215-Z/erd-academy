@@ -107,6 +107,7 @@ const objById = (type, id) => (type === 'table' ? tableById(id) : type === 'memo
 function ensureShape(d) {
   d.tables ||= []; d.relations ||= []; d.memos ||= []; d.domains ||= [];
   d.shapes ||= []; d.links ||= []; d.msgs ||= [];
+  d.seqNumbers ??= d.msgs.length > 0;
   if (!d.kind) {
     const groups = {};
     for (const x of d.shapes) { const g = KINDS[x.kind]?.group; if (g) groups[g] = (groups[g] || 0) + 1; }
@@ -381,7 +382,10 @@ function updateUndoButtons() {
 
 // ------------------------------------------------------------------ model rules
 function fkName(parent, pc, child, used) {
-  let base = pc.physical === 'id' || /^Key[0-9]*$/.test(pc.physical)
+  if (/^Key[0-9]*$/.test(pc.physical) && child.columns.some(c => c.physical === pc.physical)) {
+    return nextName(child.columns, 'Key');
+  }
+  const base = pc.physical === 'id'
     ? `${parent.physical}_${pc.physical}` : pc.physical;
   let name = base, i = 2;
   while (child.columns.some((c) => c.physical === name && (c.pk || used.has(c.id)))) name = `${base}_${i++}`;
@@ -415,9 +419,18 @@ function changeIdentification(r, on) {
     return;
   }
   mutate('관계 유형 변경', () => {
-    if (!on) for (const c of child.columns) if (inherited.has(c.id)) c.pk = false;
+    for (const c of child.columns.filter(c => inherited.has(c.id))) setColumnKey(child, c, on);
     r.identifying = on;
   });
+}
+
+// A promoted field follows the other keys. Demotion appends it to the regular fields.
+function setColumnKey(t, c, pk) {
+  c.pk = pk;
+  if (pk) c.nn = true;
+  t.columns.splice(t.columns.indexOf(c), 1);
+  const index = pk ? t.columns.findLastIndex(x => x.pk) + 1 : t.columns.length;
+  t.columns.splice(index, 0, c);
 }
 
 function requiredKey(t, c) {
@@ -454,15 +467,13 @@ function normalize() {
           cc = child.columns.find((c) => c.physical === name && !used.has(c.id) && !pairs.some((p) => p.child === c.id) && !(c.pk && pc.id === c.id));
           if (!cc) {
             cc = { id: uid('c'), physical: name, logical: pc.logical, type: pc.type, domainId: pc.domainId || '', pk: false, nn: true, uq: false, ai: false, def: '', comment: '' };
-            let at = -1;
-            child.columns.forEach((c, i) => { if (c.pk) at = i; });
-            child.columns.splice(at + 1, 0, cc);
+            child.columns.push(cc);
           }
           changed = true;
         }
         if (cc.type !== pc.type || (cc.domainId || '') !== (pc.domainId || '')) { cc.type = pc.type; cc.domainId = pc.domainId || ''; changed = true; }
         if (cc.ai) cc.ai = false;
-        if (r.identifying && !self && !cc.pk) { cc.pk = true; cc.nn = true; changed = true; }
+        if (r.identifying && !self && !cc.pk) { setColumnKey(child, cc, true); changed = true; }
         pairs.push({ parent: pc.id, child: cc.id });
       }
       // drop child columns whose parent key disappeared
@@ -663,13 +674,16 @@ function subTools(k) {
       + '<button class="lt more-btn" data-cmd="moreShapes" title="도형 더 보기"><span class="material-icons">add_box</span></button>';
   }
   if (k === 'seq') {
-    const frames = ['alt', 'opt', 'loop', 'par', 'ref'].map(f => `<button class="lt frame-tool" data-tool="frame:${f}" title="${f} 프레임 추가">${f}</button>`).join('');
-    return ['lifeline', 'actorline', 'activation'].map(sh).join('') + Object.keys(MSG_KINDS).map(mg).join('')
-      + '<button class="lt" data-cmd="seqNumbers" title="메시지 자동 번호"><span class="material-icons">format_list_numbered</span></button>' + sh('note') + sh('angular') + sh('divider') + sep + frames
-      + '<button class="lt frame-tool" data-tool="separator" title="프레임 안에 else 구분선 추가">else</button>';
+    const frames = ['alt', 'opt', 'loop', 'par'].map(f => `<button class="lt frame-tool" data-tool="frame:${f}" title="${f} 프레임 추가">${f}</button>`).join('');
+    return sh('lifeline') + sh('activation') + mg('sync') + mg('reply')
+      + '<button class="lt" data-cmd="seqNumbers" title="메시지 자동 번호"><span class="material-icons">format_list_numbered</span></button>' + sh('note') + sh('angular') + '<button class="lt frame-tool" data-tool="frame:ref" title="참조 프레임 추가">ref</button>' + sh('divider') + frames
+      + '<button class="lt frame-tool" data-tool="separator" title="else 구분선 추가">else</button>' + sep + sh('actorline') + mg('async') + mg('self');
   }
-  const palette = PALETTES[k];
-  return palette.kinds.map(sh).join('') + sep + palette.links.map(ln).join('');
+  if (k === 'uml') return ['class','interface','package','component','actor','initial','final'].map(sh).join('')
+    + ['inheritance','realization','association','aggregation','composition','dependency'].map(ln).join('')
+    + sep + ['enum','note','usecase'].map(sh).join('');
+  return ['terminator','io','document','subprocess','database','preparation','manual','swimlane'].map(sh).join('')
+    + sep + ['process','decision','connector'].map(sh).join('') + PALETTES.flow.links.map(ln).join('');
 }
 function toggleSub(k) {
   if (openBars.has(k)) openBars.delete(k);
@@ -946,13 +960,14 @@ function setTool(t) {
   pendingFrom = null;
   $('palMenu')?.classList.remove('open');
   if (t === 'container') setHint('드래그해서 영역을 지정하세요. 영역을 옮기면 안의 테이블과 도형도 함께 이동합니다.');
-  else if (t === 'separator') setHint('프레임에서 else 구분선을 넣을 곳을 클릭하세요.');
+  else if (t === 'separator') setHint('캔버스나 프레임 안에 else 구분선을 놓으세요.');
   else if (t.startsWith('frame:')) setHint(`${t.slice(6)} 프레임을 놓을 위치를 클릭하세요.`);
   else if (t.startsWith('shape:')) setHint(`${KINDS[t.slice(6)].label}: 캔버스를 클릭해 놓으세요.`);
   else if (t.startsWith('link:')) setHint(`${LINK_PRESETS[t.slice(5)].label}: 시작 도형을 클릭하세요.`);
   else if (t === 'msg:self') setHint('자기 호출: 참여자의 세로선을 원하는 높이에서 클릭하세요.');
   else if (t.startsWith('msg:')) setHint(`${MSG_KINDS[t.slice(4)]}: 보내는 참여자의 세로선을 원하는 높이에서 클릭하세요.`);
   else if (t.startsWith('rel:')) setHint(`${CARDS[t.slice(4)].label}: 부모 테이블을 클릭하세요. 자식 테이블을 클릭하면 식별/비식별을 고릅니다.`);
+  else if (t.startsWith('duplicate:')) setHint('복제할 위치를 클릭하세요. Esc로 취소할 수 있어요.');
   else if (t === 'table') setHint('캔버스를 클릭해 새 테이블을 놓으세요.');
   else if (t === 'memo') setHint('캔버스를 클릭해 메모를 놓으세요.');
   else setHint('');
@@ -1011,12 +1026,11 @@ function addTable(x, y) {
 function addMemo(x, y) {
   const id = uid('m');
   mutate('Add memo', () => {
-    D.memos.push({ id, x: snapV(x), y: snapV(y), w: 200, h: 110, color: 'yellow', text: 'Memo' });
+    D.memos.push({ id, x: snapV(x), y: snapV(y), w: 100, h: 100, color: 'yellow', text: '' });
     sel = { type: 'memo', ids: [id] };
   });
-  openPanelMobile();
   setTool('select');
-  focusPanelField('[data-k="m.text"]');
+  inlineMemo(id);
 }
 
 function addShape(kind, x, y, { link, bounds, fragment } = {}) {
@@ -1024,11 +1038,12 @@ function addShape(kind, x, y, { link, bounds, fragment } = {}) {
   let s0;
   mutate('Add shape', () => {
     s0 = newShape(kind, x, y, id);
-    s0.x = snapV(s0.x); s0.y = snapV(s0.y);
+    s0.x = snapV(link ? s0.x : x); s0.y = snapV(link ? s0.y : y);
+    if (!link && !bounds && !fragment && !isClassLike(s0) && !isContainer(s0) && !['actor','actorline','icon','elseLine'].includes(kind)) s0.text = '';
     if (bounds) Object.assign(s0, bounds);
     if (fragment) {
       s0.text = fragment;
-      if (fragment === 'alt' || fragment === 'par') s0.ops = [{ y: 90, text: fragment === 'alt' ? 'else' : '' }];
+      s0.ops = [];
     }
     if (kind === 'activation') {
       // drop an activation bar onto the lifeline under the pointer
@@ -1045,6 +1060,7 @@ function addShape(kind, x, y, { link, bounds, fragment } = {}) {
     sel = { type: 'shape', ids: [id] };
   });
   setTool('select');
+  if (!link && s0.text === '' && !['initial','final','activation','brace','bracket','divider'].includes(kind)) inlineShape(id, 'text');
   return s0;
 }
 
@@ -1070,7 +1086,7 @@ function createMsg(from, to, y, kind) {
   const id = uid('g');
   const a = shapeById(from);
   mutate('Add message', () => {
-    D.msgs.push({ id, from, to: kind === 'self' ? from : to, kind, y: Math.round(y - a.y), label: kind === 'reply' ? '응답' : '메시지()', color: 'default' });
+    D.msgs.push({ id, from, to: kind === 'self' ? from : to, kind, y: Math.round(y - a.y), label: '', color: 'default' });
     sel = { type: 'msg', ids: [id] };
   });
 }
@@ -1102,7 +1118,8 @@ function renderTableTools() {
     if (trEl && selCol.f) trEl.querySelector(`[data-f="${selCol.f}"]`)?.classList.add('cellsel');
     html += `<div class="row-grip" data-grip="${esc(selCol.c)}" style="left:${r.x - 22}px;top:${y - 10}px" title="끌어서 순서 바꾸기 · 다른 테이블로 끌면 관계 만들기">${TT_ICON('drag_indicator')}</div>
 <div class="tt-bar tt-row" style="left:${r.x + r.w + 14}px;top:${y - 10}px">
-<button class="tt-b" data-rt="key" title="기본키 설정 / 해제" aria-pressed="${!!t.columns[i]?.pk}">${TT_ICON('vpn_key')}</button><button class="tt-b" data-rt="insert" title="아래에 컬럼 삽입">${TT_ICON('add')}</button><button class="tt-b" data-rt="info" title="컬럼 속성">${TT_ICON('info')}</button><button class="tt-b" data-rt="del" title="컬럼 삭제">${TT_ICON('delete')}</button>${i > 0 ? `<button class="tt-b" data-rt="up" title="위로">${TT_ICON('arrow_upward')}</button>` : ''}${i < t.columns.length - 1 ? `<button class="tt-b" data-rt="down" title="아래로">${TT_ICON('arrow_downward')}</button>` : ''}</div>`;
+<button class="tt-b" data-rt="info" title="컬럼 속성">${TT_ICON('info')}</button><button class="tt-b" data-rt="del" title="컬럼 삭제">${TT_ICON('delete')}</button><button class="tt-b" data-rt="key" title="${t.columns[i].pk ? '기본키 해제' : '기본키 설정'}" aria-pressed="${!!t.columns[i].pk}">${TT_ICON(t.columns[i].pk ? 'arrow_downward' : 'arrow_upward')}</button>
+<button class="tt-b" data-rt="insert" title="아래에 컬럼 삽입">${TT_ICON('add')}</button>${i > 0 ? `<button class="tt-b" data-rt="up" title="행 위로 이동 (Alt+↑)">${TT_ICON('keyboard_arrow_up')}</button>` : ''}${i < t.columns.length - 1 ? `<button class="tt-b" data-rt="down" title="행 아래로 이동 (Alt+↓)">${TT_ICON('keyboard_arrow_down')}</button>` : ''}</div>`;
   }
   box.innerHTML = html;
 }
@@ -1173,7 +1190,7 @@ function nextName(items, prefix) {
 }
 function blankField(t, pk) {
   const name = nextName(t.columns, pk ? 'Key' : 'Field');
-  return { id: uid('c'), logical: name, physical: name, type: '', domainId: '', pk, nn: true, uq: false, ai: false, def: '', comment: '' };
+  return { id: uid('c'), logical: name, physical: name, type: '', domainId: '', pk, nn: pk, uq: false, ai: false, def: '', comment: '' };
 }
 function addColumnInline(t, pk) {
   const c = blankField(t, pk);
@@ -1265,7 +1282,7 @@ function tableTool(act, btn) {
   switch (act) {
     case 'addpk': addColumnInline(t, true); break;
     case 'addcol': addColumnInline(t, false); break;
-    case 'dup': duplicateTable(t); break;
+    case 'dup': setTool('duplicate:' + t.id); break;
     case 'color': colorPop(btn, t); break;
     case 'info': editDetails(t); break;
     case 'del': deleteSelection(); break;
@@ -1283,7 +1300,7 @@ function rowTool(act) {
       toast('식별 관계의 외래키입니다. 먼저 비식별 관계로 변경하세요.');
       return;
     }
-    mutate('기본키 변경', () => { c.pk = !c.pk; if (c.pk) c.nn = true; });
+    mutate('기본키 변경', () => setColumnKey(t, c, !c.pk));
   }
   else if (act === 'insert') insertColumnAfter(t.id, selCol.c);
   else if (act === 'info') editDetails(t, t.columns[i]);
@@ -1342,16 +1359,28 @@ function gripMove(e, w) {
   if (zone) return;
   const tEl = under?.closest?.('.erd-table');
   const target = tEl && tEl.dataset.id !== d.t.id ? tEl.dataset.id : null;
-  if (inside && !d.rel) {
-    // reorder: find the row slot under the pointer
-    const ids = d.t.columns.map((c) => c.id);
-    let to = ids.length - 1;
-    for (let i = 0; i < ids.length; i++) if (w.y < src.y + (src.rows[ids[i]] ?? 0)) { to = i; break; }
+  d.mark?.classList.remove('drop-before', 'drop-after');
+  if (inside && !target) {
+    // Drop onto a row to take its index, in either direction. Allow the pointer
+    // to leave and return to the table without getting stuck in relation mode.
+    if (d.rel) {
+      relZones(false);
+      $('nodes').querySelectorAll('.rel-src,.rel-tgt').forEach(el => el.classList.remove('rel-src', 'rel-tgt'));
+      tempLink = null;
+      drawRels();
+      d.rel = false;
+      d.target = null;
+    }
+    const ids = d.t.columns.map(c => c.id);
+    const from = ids.indexOf(d.cid);
+    const y = w.y - src.y;
+    let to = 0;
+    for (let i = 1; i < ids.length; i++) {
+      if (Math.abs(src.rows[ids[i]] - y) < Math.abs(src.rows[ids[to]] - y)) to = i;
+    }
     d.to = to;
-    const ref = ids[to];
-    const y = src.y + (src.rows[ref] ?? src.h) + (to > ids.indexOf(d.cid) ? 10 : -10);
-    tempLink = { x1: src.x, y1: y, x2: src.x + src.w, y2: y };
-    drawRels();
+    d.mark = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(d.t.id)}"] tr[data-col="${CSS.escape(ids[to])}"]`);
+    if (from !== to) d.mark?.classList.add(to > from ? 'drop-after' : 'drop-before');
     return;
   }
   d.rel = true; d.to = null;
@@ -1363,12 +1392,14 @@ function gripMove(e, w) {
   drawRels();
 }
 function gripUp(e, d) {
+  d.mark?.classList.remove('drop-before', 'drop-after');
   tempLink = null;
   const under = document.elementFromPoint(e.clientX, e.clientY);
   const zone = under?.closest?.('[data-zone]');
   const tEl = under?.closest?.('.erd-table');
   relZones(false);
   $('nodes').querySelectorAll('.rel-src,.rel-tgt').forEach((x) => x.classList.remove('rel-src', 'rel-tgt'));
+  if (e.type === 'pointercancel' || readOnlyNow()) { drawRels(); return; }
   if (!d.rel) { if (d.to != null) moveColumn(d.t, d.cid, d.to); else drawRels(); return; }
   const target = zone ? d.target : tEl && tEl.dataset.id !== d.t.id ? tEl.dataset.id : null;
   if (!target) { drawRels(); return; }
@@ -1486,6 +1517,12 @@ function onPointerDown(e) {
     else select(null, []);
     return;
   }
+  if (tool.startsWith('duplicate:')) {
+    const source = tableById(tool.slice(10));
+    setTool('select');
+    if (source) duplicateTable(source, w);
+    return;
+  }
   if (tool === 'container' || tool === 'range') {
     drag = { kind: 'marquee', container: tool === 'container', sx: w.x, sy: w.y };
     canvas.setPointerCapture(e.pointerId);
@@ -1493,7 +1530,7 @@ function onPointerDown(e) {
   }
   if (tool === 'separator') {
     const frame = D.shapes.findLast(s => s.kind === 'frame' && w.x >= s.x && w.x <= s.x+s.w && w.y >= s.y && w.y <= s.y+s.h);
-    if (!frame) { toast('프레임 안쪽을 선택하세요.'); return; }
+    if (!frame) { addShape('elseLine', w.x, w.y); return; }
     const y = Math.max(FR_OP_MIN, Math.min(frame.h - 12, snapV(w.y - frame.y)));
     const ops = frameOps(frame);
     if (ops.some(o => Math.abs(o.y - y) < 16)) { toast('다른 구분선에서 조금 더 떨어진 곳을 선택하세요.'); return; }
@@ -1567,7 +1604,7 @@ function onPointerDown(e) {
     else { const f = pendingFrom; pendingFrom = null; createMsg(f.id, ll.id, f.y, kind); setTool('select'); }
     return;
   }
-  if (tool.startsWith('shape:')) { addShape(tool.slice(6), w.x, w.y); return; }
+  if (tool.startsWith('shape:')) { e.preventDefault(); addShape(tool.slice(6), w.x, w.y); return; }
   if (port && sEl) {
     const from = sEl.dataset.shape;
     const r = rects[from];
@@ -1636,7 +1673,7 @@ function onPointerDown(e) {
   if (lnEl) { select('link', [lnEl.dataset.link]); return; }
   if (rEl) { select('rel', [rEl.dataset.rel]); return; }
   if (tool === 'table') { addTable(w.x, w.y); return; }
-  if (tool === 'memo') { addMemo(w.x, w.y); return; }
+  if (tool === 'memo') { e.preventDefault(); addMemo(w.x, w.y); return; }
   if (e.shiftKey) {
     drag = { kind: 'marquee', sx: w.x, sy: w.y };
     canvas.setPointerCapture(e.pointerId);
@@ -2781,8 +2818,8 @@ function applyField(el) {
     const c = t.columns.find((x) => x.id === el.dataset.col);
     if (!c) return;
     const f = k.slice(2);
-    c[f] = val;
-    if (f === 'pk' && val) c.nn = true;
+    if (f === 'pk') setColumnKey(t, c, val);
+    else c[f] = val;
     if (f === 'domainId' && val) { const d = D.domains.find((x) => x.id === val); if (d) { c.type = d.type; if (!c.def && d.def) c.def = d.def; } }
   }
 }
@@ -2970,16 +3007,22 @@ function addColumn() {
   focusPanelField(`[data-k="c.logical"][data-col="${id}"]`);
 }
 
-function duplicateTable(t) {
+function duplicateTable(t, point) {
   const id = uid('t');
   mutate('Duplicate table', () => {
     const copy = JSON.parse(JSON.stringify(t));
-    copy.id = id; copy.x += 40; copy.y += 40;
-    copy.physical = `${t.physical}_copy`;
-    copy.logical = `${t.logical} 복사`;
+    copy.id = id;
+    copy.x = point ? snapV(point.x) : t.x + 40;
+    copy.y = point ? snapV(point.y) : t.y + 40;
+    copy.physical = nextName(D.tables, `${t.physical}_copy`);
+    copy.logical = `Copy Of ${t.logical}`;
     copy.columns.forEach((c) => { c.id = uid('c'); });
     D.tables.push(copy);
     sel = { type: 'table', ids: [id] };
+  });
+  if (point) requestAnimationFrame(() => {
+    const cell = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(id)}"] [data-f^="t."]`);
+    if (cell) inlineEdit(id, cell);
   });
 }
 
@@ -3645,6 +3688,8 @@ function layoutTables(mode) {
         t.x = Math.round(ox + 900 + rad * Math.cos(a) - r.w / 2); t.y = Math.round(oy + 700 + rad * Math.sin(a) * 0.8 - r.h / 2);
         a += i ? Math.max(0.5, (Math.max(r.w, r.h) + G) / Math.max(260, rad)) : 0.0001;
       });
+    } else if (!rels.length && (mode === 'hflow' || mode === 'vflow')) {
+      gridAt(byLevel, ox, oy, mode === 'hflow' ? byLevel.length : 1);
     } else if (mode === 'hflow' || mode === 'vflow' || mode === 'diag') {
       const levels = [];
       for (const t of byLevel) (levels[level.get(t.id)] ||= []).push(t);

@@ -274,9 +274,8 @@ function commit(before, label = 'Edit') {
   if (panelView === 'history') renderPanel();
 }
 
-function mutate(label, fn, { panel = true } = {}) {
+function mutate(label, fn, { panel = true, before = snap() } = {}) {
   if (editLock) { lockedToast(); return; }
-  const before = snap();
   fn();
   normalize();
   commit(before, label);
@@ -1755,7 +1754,9 @@ function onPointerDown(e) {
       if (rowEl && wasSole && selCol?.c === rowEl.dataset.col) clickCell = e.target.closest('[data-f]');
       selCol = rowEl ? { t: id, c: rowEl.dataset.col, f: e.target.closest('[data-f]')?.dataset.f || rowCells(rowEl)[0]?.dataset.f } : null;
     }
-    if (!(sel.type === type && sel.ids.includes(id)) || e.shiftKey) select(type, [id], e.shiftKey);
+    const already = sel.type === type && sel.ids.includes(id);
+    // Shift on something already selected may be the start of a straight drag: unselect it only on a plain click
+    if (!already) select(type, [id], e.shiftKey);
     else if (type === 'table') renderTableTools();
     let items = sel.ids.map((i) => objById(sel.type, i)).filter(Boolean);
     if (sel.type === 'shape') {
@@ -1775,7 +1776,7 @@ function onPointerDown(e) {
     }
     const elOf = (o) => (o.columns ? $('nodes').querySelector(`[data-id="${CSS.escape(o.id)}"]`)
       : o.kind ? $('nodes').querySelector(`[data-shape="${CSS.escape(o.id)}"]`) : $('nodes').querySelector(`[data-memo="${CSS.escape(o.id)}"]`));
-    drag = { kind: 'move', items: items.map((o) => ({ o, x0: previews.get(o.id)?.x ?? o.x, y0: previews.get(o.id)?.y ?? o.y, el: elOf(o) })), sx: w.x, sy: w.y, before: snap(), moved: false, clickCell, tid: id };
+    drag = { kind: 'move', items: items.map((o) => ({ o, x0: previews.get(o.id)?.x ?? o.x, y0: previews.get(o.id)?.y ?? o.y, el: elOf(o) })), sx: w.x, sy: w.y, before: snap(), moved: false, clickCell, tid: id, type, unpick: e.shiftKey && already ? id : null };
     canvas.setPointerCapture(e.pointerId);
     return;
   }
@@ -1798,6 +1799,46 @@ function onPointerDown(e) {
   if (sel.type) select(null, []);
   drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: viewport.x, vy: viewport.y };
   canvas.setPointerCapture(e.pointerId); canvas.classList.add('panning');
+}
+
+// Moving tables, memos and shapes, with the modifier keys of office drawing tools:
+// Shift keeps the move straight across or straight down, Alt flips snapping to the 10px grid,
+// Ctrl (Cmd on a Mac) held when dropping leaves the originals and drops copies instead.
+function moveDragged(e) {
+  if (!drag.w) return;
+  let dx = drag.w.x - drag.sx, dy = drag.w.y - drag.sy;
+  if (!drag.moved && Math.hypot(dx, dy) < 2) return;
+  drag.moved = true;
+  if (e.shiftKey) { if (Math.abs(dx) >= Math.abs(dy)) dy = 0; else dx = 0; }
+  const grid = !!D.settings.snap !== !!e.altKey;
+  const fit = (v) => (grid ? Math.round(v / 10) * 10 : Math.round(v));
+  $('canvas').classList.toggle('drag-copy', !!(e.ctrlKey || e.metaKey) && copyableDrag(drag));
+  for (const it of drag.items) {
+    previews.delete(it.o.id);
+    // an axis the drag does not move (Shift) stays exactly where it was
+    it.o.x = dx ? fit(it.x0 + dx) : it.x0; it.o.y = dy ? fit(it.y0 + dy) : it.y0;
+    const cv = D.settings.canvas;
+    if (cv) {
+      const r = rects[it.o.id] || { w: it.o.w || 0, h: it.o.h || 0 };
+      it.o.x = Math.max(0, Math.min(cv.w - (r.w || 0), it.o.x));
+      it.o.y = Math.max(0, Math.min(cv.h - (r.h || 0), it.o.y));
+    }
+    if (it.el) { it.el.style.left = it.o.x + 'px'; it.el.style.top = it.o.y + 'px'; }
+    if (rects[it.o.id]) { rects[it.o.id].x = it.o.x; rects[it.o.id].y = it.o.y; }
+  }
+  team.live?.(drag.items.map((it) => [it.o.id, it.o.x, it.o.y]));
+  drawRels();
+  renderTableTools();
+  renderMinimap();
+}
+
+const copyableDrag = (d) => ['table', 'memo', 'shape'].includes(d.type) && !readOnlyNow();
+// the originals go back where they were and copies land where the drag ended, as one undo step
+function dropCopies(d) {
+  const it = d.items.find((x) => sel.ids.includes(x.o.id)) || d.items[0];
+  const dx = it.o.x - it.x0, dy = it.o.y - it.y0;
+  for (const x of d.items) { x.o.x = x.x0; x.o.y = x.y0; }
+  pasteClip(copySelectionQuiet(), { dx, dy, before: d.before, label: 'Copy by drag', note: (n) => `${n}개를 복사했어요.` });
 }
 
 function lifelineAt(w) {
@@ -1834,25 +1875,8 @@ function onPointerMove(e) {
   }
   const w = toWorld(e);
   if (drag.kind === 'move') {
-    const dx = w.x - drag.sx, dy = w.y - drag.sy;
-    if (!drag.moved && Math.hypot(dx, dy) < 2) return;
-    drag.moved = true;
-    for (const it of drag.items) {
-      previews.delete(it.o.id);
-      it.o.x = snapV(it.x0 + dx); it.o.y = snapV(it.y0 + dy);
-      const cv = D.settings.canvas;
-      if (cv) {
-        const r = rects[it.o.id] || { w: it.o.w || 0, h: it.o.h || 0 };
-        it.o.x = Math.max(0, Math.min(cv.w - (r.w || 0), it.o.x));
-        it.o.y = Math.max(0, Math.min(cv.h - (r.h || 0), it.o.y));
-      }
-      if (it.el) { it.el.style.left = it.o.x + 'px'; it.el.style.top = it.o.y + 'px'; }
-      if (rects[it.o.id]) { rects[it.o.id].x = it.o.x; rects[it.o.id].y = it.o.y; }
-    }
-    team.live?.(drag.items.map((it) => [it.o.id, it.o.x, it.o.y]));
-    drawRels();
-    renderTableTools();
-    renderMinimap();
+    drag.w = w;
+    moveDragged(e);
   } else if (drag.kind === 'frop') {
     const o = drag.o, op = o.ops[drag.i];
     if (op) {
@@ -1913,7 +1937,10 @@ function onPointerUp(e) {
   if (d.kind === 'pinch') { drag = null; return; }
   $('canvas').classList.remove('panning');
   if (d.kind === 'pan') { saveView(); return; }
-  if (d.kind === 'move' && d.moved) { commit(d.before, 'Move'); renderMinimap(); }
+  $('canvas').classList.remove('drag-copy');
+  if (d.kind === 'move' && d.moved && (e.ctrlKey || e.metaKey) && copyableDrag(d)) { dropCopies(d); renderMinimap(); }
+  else if (d.kind === 'move' && d.moved) { commit(d.before, 'Move'); renderMinimap(); }
+  if (d.kind === 'move' && !d.moved && d.unpick) select(d.type, [d.unpick], true);
   if (d.kind === 'move' && !d.moved && d.clickCell && d.clickCell.isConnected) inlineEdit(d.tid, d.clickCell);
   if (d.kind === 'grip') gripUp(e, d);
   if (d.kind === 'tlink') tlinkUp(e, d);
@@ -3230,18 +3257,18 @@ function uniquePhysical(name) {
   while (has(n)) n = `${name}_copy${++i}`;
   return n;
 }
-function pasteClip(clip) {
+function pasteClip(clip, { dx, dy, before, label = 'Paste', note = (n) => `${n}개를 붙여 넣었어요.` } = {}) {
   if (!clip) return false;
-  pasteCount++;
-  const off = 30 * pasteCount;
+  let ox, oy;
+  if (dx === undefined) { pasteCount++; ox = oy = 30 * pasteCount; } else { ox = dx; oy = dy; }
   const map = {};
   const newT = [], newM = [], newS = [];
-  mutate('Paste', () => {
+  mutate(label, () => {
     for (const d of clip.domains || []) if (!D.domains.some((x) => x.id === d.id)) D.domains.push(JSON.parse(JSON.stringify(d)));
     for (const t0 of clip.tables || []) {
       const t = JSON.parse(JSON.stringify(t0));
       map[t.id] = t.id = uid('t');
-      t.x += off; t.y += off;
+      t.x += ox; t.y += oy;
       const ph = uniquePhysical(t.physical);
       if (ph !== t.physical) { t.physical = ph; t.logical = `${t.logical} 복사`; }
       t.columns.forEach((c) => { map[c.id] = c.id = uid('c'); });
@@ -3256,20 +3283,20 @@ function pasteClip(clip) {
     }
     for (const m0 of clip.memos || []) {
       const m = JSON.parse(JSON.stringify(m0));
-      m.id = uid('m'); m.x += off; m.y += off;
+      m.id = uid('m'); m.x += ox; m.y += oy;
       D.memos.push(m); newM.push(m.id);
     }
     for (const s0 of clip.shapes || []) {
       const x = JSON.parse(JSON.stringify(s0));
-      map[x.id] = x.id = uid('s'); x.x += off; x.y += off;
+      map[x.id] = x.id = uid('s'); x.x += ox; x.y += oy;
       D.shapes.push(x); newS.push(x.id);
     }
     for (const l0 of clip.links || []) if (map[l0.from] && map[l0.to]) D.links.push({ ...JSON.parse(JSON.stringify(l0)), id: uid('l'), from: map[l0.from], to: map[l0.to] });
     for (const m0 of clip.msgs || []) if (map[m0.from] && map[m0.to]) D.msgs.push({ ...JSON.parse(JSON.stringify(m0)), id: uid('g'), from: map[m0.from], to: map[m0.to] });
     sel = newT.length ? { type: 'table', ids: newT } : newS.length ? { type: 'shape', ids: newS } : newM.length ? { type: 'memo', ids: newM } : { type: null, ids: [] };
-  });
+  }, before ? { before } : {});
   const n = newT.length + newM.length + newS.length;
-  toast(`${n}개를 붙여 넣었어요.`);
+  toast(note(n));
   return true;
 }
 function pasteText(text) {
@@ -4110,6 +4137,14 @@ function wire() {
   const canvas = $('canvas');
   canvas.addEventListener('pointerdown', onPointerDown);
   canvas.addEventListener('pointermove', onPointerMove);
+  // pressing or letting go of Shift, Alt or Ctrl mid-drag takes effect without moving the mouse
+  const dragKeys = (e) => {
+    if (drag?.kind !== 'move' || !['Shift', 'Alt', 'Control', 'Meta'].includes(e.key)) return;
+    if (e.key === 'Alt') e.preventDefault(); // keep the browser menu from taking the keyboard
+    moveDragged(e);
+  };
+  window.addEventListener('keydown', dragKeys, true);
+  window.addEventListener('keyup', dragKeys, true);
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', onPointerUp);
   canvas.addEventListener('dblclick', onDblClick);

@@ -34,6 +34,7 @@ let viewport = { zoom: 1, x: 40, y: 40 };
 let sel = { type: null, ids: [] };
 let tool = 'select';
 let identMode = false;
+let editLock = false; // view-only switch for this tab; not saved, so a reload unlocks
 let pendingParent = null;
 let pendingFrom = null; // link / message tools: { id, y }
 let tempLink = null;
@@ -260,6 +261,7 @@ function commit(before, label = 'Edit') {
 }
 
 function mutate(label, fn, { panel = true } = {}) {
+  if (editLock) { lockedToast(); return; }
   const before = snap();
   fn();
   normalize();
@@ -279,6 +281,7 @@ function jump(from, to) {
   ensureShape(D);
 }
 function undo() {
+  if (editLock) { lockedToast(); return; }
   const e = undoStack.pop();
   if (!e) return;
   redoStack.push(e);
@@ -287,6 +290,7 @@ function undo() {
   afterHistoryJump();
 }
 function redo() {
+  if (editLock) { lockedToast(); return; }
   const e = redoStack.pop();
   if (!e) return;
   undoStack.push(e);
@@ -581,7 +585,9 @@ function buildShell() {
     <button class="tb bell-btn" data-cmd="notifs" title="알림"><span class="material-icons">notifications_none</span><i class="rb-count" id="notifCount"></i></button>
     <button class="tb" data-cmd="gallery" title="갤러리"><span class="material-icons">photo_library</span></button>
     <button class="tb" data-cmd="new" title="새 다이어그램"><span class="material-icons">note_add</span></button>
-    <button class="tb" data-cmd="lock" title="공개 범위와 공유"><span class="material-icons">lock_open</span></button>
+    <button class="tb" data-cmd="copy" title="이 다이어그램 복제"><span class="material-icons">content_copy</span></button>
+    <button class="tb" data-cmd="editlock" id="btnEditLock" title="편집 잠그기 (보기 전용)" aria-pressed="false"><span class="material-icons">lock_open</span></button>
+    <button class="tb" data-cmd="lock" title="공개 범위와 공유"><span class="material-icons">share</span></button>
 
     <button class="tb" data-cmd="settings" title="설정"><span class="material-icons">settings</span></button>
     <button class="tb" data-cmd="search" title="테이블 찾기"><span class="material-icons">search</span></button>
@@ -590,6 +596,8 @@ function buildShell() {
   <div class="ed-menu" id="edMenu">
     <button data-cmd="gallery"><span class="material-icons">photo_library</span>갤러리</button>
     <button data-cmd="new"><span class="material-icons">note_add</span>새 다이어그램</button>
+    <button data-cmd="copy"><span class="material-icons">content_copy</span>이 다이어그램 복제</button>
+    <button data-cmd="editlock"><span class="material-icons">lock</span>편집 잠금 켜기/끄기</button>
     <button data-cmd="settings"><span class="material-icons">settings</span>설정</button>
     <button data-cmd="panel"><span class="material-icons">tune</span>속성 패널</button>
     <button data-cmd="search"><span class="material-icons">search</span>테이블 찾기</button>
@@ -1189,7 +1197,8 @@ function cellKeys(e) {
   if (k === 'Delete' || k === 'Backspace') { const t = soleTable(); const c = selCol.c; selCol = null; deleteColumn(t, c); return true; }
   return false;
 }
-function readOnlyNow() { return !!team.readOnly || document.body.classList.contains('class-locked'); }
+function readOnlyNow() { return editLock || !!team.readOnly || document.body.classList.contains('class-locked'); }
+const lockedToast = () => toast('편집이 잠겨 있어요. 위의 자물쇠를 눌러 풀 수 있어요.');
 
 function deleteColumn(t, cid) {
   const col = t.columns.find(c => c.id === cid);
@@ -2617,6 +2626,37 @@ function wireNotifMenu(m) {
 }
 setInterval(() => { if (!notifReady && team.teamCol?.('notifs')) startNotifs(); }, 2000);
 
+// ------------------------------------------------------------------ view-only lock and copying this diagram
+function setEditLock(on) {
+  if (on && inline) closeInline(true);
+  editLock = on;
+  document.body.classList.toggle('edit-locked', on);
+  const b = $('btnEditLock');
+  if (b) {
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+    b.title = on ? '편집 잠금 풀기' : '편집 잠그기 (보기 전용)';
+    b.querySelector('.material-icons').textContent = on ? 'lock' : 'lock_open';
+  }
+  if (on) setTool('select');
+  renderCanvas();
+  renderPanel();
+  toast(on ? '편집을 잠갔어요. 보기, 선택, 내보내기만 할 수 있어요.' : '편집 잠금을 풀었어요.');
+}
+
+function copyDiagram() {
+  saveNow();
+  const id = newDiagramId();
+  const copy = JSON.parse(snap());
+  copy.id = id;
+  copy.name = `${D.name || '다이어그램'} (사본)`;
+  localStorage.setItem(`erd:d:${id}`, JSON.stringify({ ...copy, viewport }));
+  const list = JSON.parse(localStorage.getItem('erd:list') || '[]').filter((x) => x.id !== id);
+  list.unshift({ id, name: copy.name, tables: copy.tables.length, updated: Date.now() });
+  localStorage.setItem('erd:list', JSON.stringify(list.slice(0, 100)));
+  location.assign(`${location.pathname}?id=${id}`);
+}
+
 // ------------------------------------------------------------------ copy a team diagram into this browser
 function copyFromTeam(items) {
   // Keep the previous private project, including its independent history and comments.
@@ -2874,6 +2914,7 @@ function renderPanel() {
   }
   $('panelTitle').textContent = title;
   $('panelBody').innerHTML = html;
+  if (editLock) $('panelBody').querySelectorAll('input, select, textarea, button[data-act]:not([data-act=goto]):not([data-act=selrel])').forEach((el) => { el.disabled = true; });
   document.querySelectorAll('[data-panel]').forEach((b) => b.classList.toggle('on', b.dataset.panel === panelView));
 }
 
@@ -3255,6 +3296,20 @@ function missingDefaults() {
   if (isOracle()) for (const x of list) { x.type = oracleType(x.type); x.def = oracleDef(x.def); }
   return list;
 }
+// Diagrams saved in this browser that have domains, for the domain dialog's import.
+function domainSources() {
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem('erd:list') || '[]'); } catch { /* storage off */ }
+  const out = [];
+  for (const x of list) {
+    if (!x || x.id === D.id) continue;
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(`erd:d:${x.id}`) || 'null'); } catch { d = null; }
+    const domains = Array.isArray(d?.domains) ? d.domains.filter((v) => v && v.name) : [];
+    if (domains.length) out.push({ id: x.id, name: d.name || x.name || '이름 없음', domains });
+  }
+  return out;
+}
 function domainDialog() {
   let body0 = null;
   const draw = () => {
@@ -3268,7 +3323,13 @@ function domainDialog() {
       <span class="used">${usage(d.id)}</span><button class="mini danger" data-del="${esc(d.id)}" title="도메인 삭제"><span class="material-icons">delete_outline</span></button></div>`).join('') || '<p class="muted">아직 도메인이 없습니다.</p>'}
     </div>
     <datalist id="typeList2">${typeList().map((x) => `<option value="${x}">`).join('')}</datalist>
-    <div class="row-btns"><button class="btn" data-add><span class="material-icons">add</span>도메인 추가</button>${missingDefaults().length ? `<button class="btn" data-defaults title="${esc(missingDefaults().map((x) => `${x.name} ${x.type}`).join(', '))}"><span class="material-icons">playlist_add</span>기본 도메인 넣기 (${missingDefaults().length}개)</button>` : ''}<button class="btn primary" data-close>닫기</button></div>`;
+    <div class="row-btns"><button class="btn" data-add><span class="material-icons">add</span>도메인 추가</button><button class="btn" data-imp-open><span class="material-icons">move_to_inbox</span>다른 다이어그램에서 가져오기</button>${missingDefaults().length ? `<button class="btn" data-defaults title="${esc(missingDefaults().map((x) => `${x.name} ${x.type}`).join(', '))}"><span class="material-icons">playlist_add</span>기본 도메인 넣기 (${missingDefaults().length}개)</button>` : ''}<button class="btn primary" data-close>닫기</button></div>`;
+  };
+  const pickerHtml = () => {
+    const src = domainSources();
+    return src.length
+      ? `<div class="opts dom-imp"><label>가져올 다이어그램 <select id="domSrc">${src.map((x) => `<option value="${esc(x.id)}">${esc(x.name)} (도메인 ${x.domains.length}개)</option>`).join('')}</select></label><button class="btn primary" data-imp>가져오기</button></div><p class="muted">이름이 같은 도메인은 건너뜁니다.</p>`
+      : '<p class="muted dom-imp">이 브라우저에 도메인이 있는 다른 다이어그램이 없습니다.</p>';
   };
   const body = modal('도메인', draw(), { wide: true, sheet: true });
   body0 = body;
@@ -3292,6 +3353,30 @@ function domainDialog() {
     renderCanvas();
   });
   body.addEventListener('click', (e) => {
+    if (e.target.closest('[data-imp-open]')) {
+      body.querySelector('.dom-imp-box')?.remove();
+      body.insertAdjacentHTML('beforeend', `<div class="dom-imp-box">${pickerHtml()}</div>`);
+      return;
+    }
+    if (e.target.closest('[data-imp]')) {
+      const src = domainSources().find((x) => x.id === body.querySelector('#domSrc')?.value);
+      if (!src) return;
+      if (editLock) { lockedToast(); return; }
+      const b = snap();
+      const have = new Set(D.domains.map((d) => (d.name || '').trim().toLowerCase()));
+      const add = [];
+      for (const d of src.domains) {
+        const key = (d.name || '').trim().toLowerCase();
+        if (!key || have.has(key)) continue;
+        have.add(key);
+        add.push({ id: uid('d'), name: d.name, type: d.type || '', def: d.def || '', comment: d.comment || '' });
+      }
+      D.domains.push(...add);
+      commit(b, 'Import domains');
+      body.innerHTML = draw();
+      toast(add.length ? `${src.name}에서 도메인 ${add.length}개를 가져왔어요.${src.domains.length > add.length ? ` 이름이 같은 ${src.domains.length - add.length}개는 건너뛰었어요.` : ''}` : '새로 가져올 도메인이 없어요. 이름이 모두 이미 있습니다.');
+      return;
+    }
     if (e.target.closest('[data-defaults]')) {
       const b = snap();
       const ids = new Set(D.domains.map((d) => d.id));
@@ -3898,12 +3983,8 @@ function runCmd(cmd) {
   $('edMenu').classList.remove('open');
   switch (cmd) {
     case 'new': newDiagramDialog(); break;
-    case 'copy': {
-      const id = newDiagramId();
-      localStorage.setItem(`erd:d:${id}`, JSON.stringify({ ...JSON.parse(snap()), id, name: `Copy of ${D.name}`, viewport }));
-      location.href = `/d/?id=${id}`;
-      break;
-    }
+    case 'copy': copyDiagram(); break;
+    case 'editlock': setEditLock(!editLock); break;
     case 'lock': visibilityDialog(); break;
     case 'ai': aiDialog(); break;
     case 'notifs': notifMenu(); break;

@@ -101,7 +101,68 @@ function rowCenterY(rects, tableId, colId) {
   return y != null ? r.y + y : r.y + r.h / 2;
 }
 
-export function relationPath(d, rel, rects, idx = 0) {
+// Allocate ports per table edge, including connections to different neighbours.
+// The end segments stay perpendicular to the edge so the symbols remain legible.
+function connectionPorts(relations, rects) {
+  const ports = new Map(), edges = new Map();
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+  function port(id, box, dx, dy, preferred) {
+    const origin = dx ? box.y : box.x, size = dx ? box.h : box.w;
+    const pad = Math.min(10, size / 4);
+    const lo = origin + pad, hi = origin + size - pad;
+    const key = JSON.stringify([id,dx,dy]);
+    if (!edges.has(key)) edges.set(key, []);
+    const item = { box, dx, dy, lo, hi, preferred, at: clamp(preferred, lo, hi) };
+    edges.get(key).push(item);
+    return item;
+  }
+  for (const r of relations) {
+    const a = rects[r.from], b = rects[r.to];
+    if (!a || !b || r.from === r.to) continue;
+    const ax = a.x+a.w/2, ay = a.y+a.h/2, bx = b.x+b.w/2, by = b.y+b.h/2;
+    const dx = bx >= ax ? 1 : -1, dy = by >= ay ? 1 : -1;
+    const gx = Math.abs(bx-ax)-(a.w+b.w)/2, gy = Math.abs(by-ay)-(a.h+b.h)/2;
+    const near = (center, size, other) => center + clamp(other-center, -Math.max(0,size/2-40), Math.max(0,size/2-40));
+    let start, end;
+    if (gx >= 50 && gy >= 50) {
+      start = port(r.from,a,dx,0,near(ay,a.h,by));
+      end = port(r.to,b,0,-dy,near(bx,b.w,ax));
+    } else if (gx >= 0 && gx >= gy) {
+      const common = (Math.max(a.y,b.y)+Math.min(a.y+a.h,b.y+b.h))/2;
+      start = port(r.from,a,dx,0,gy <= -20 ? common : by);
+      end = port(r.to,b,-dx,0,gy <= -20 ? common : ay);
+    } else if (gy >= 0) {
+      const common = (Math.max(a.x,b.x)+Math.min(a.x+a.w,b.x+b.w))/2;
+      start = port(r.from,a,0,dy,gx <= -80 ? common : near(ax,a.w,bx));
+      end = port(r.to,b,0,-dy,gx <= -80 ? common : near(bx,b.w,ax));
+    } else {
+      start = port(r.from,a,1,0,ay);
+      end = port(r.to,b,1,0,by);
+    }
+    ports.set(r, [start,end]);
+  }
+  for (const group of edges.values()) {
+    if (group.length < 2) continue;
+    group.sort((a,b) => a.preferred-b.preferred);
+    const {lo,hi} = group[0];
+    const step = Math.min(16,(hi-lo)/(group.length-1));
+    let last = lo-step;
+    for (const p of group) { p.at = Math.max(p.at,last+step); last = p.at; }
+    let next = hi+step;
+    for (let i=group.length-1;i>=0;i--) {
+      group[i].at = Math.min(group[i].at,next-step);
+      next = group[i].at;
+    }
+  }
+  return ports;
+}
+
+function pointOnEdge({box,dx,dy,at}, distance=0) {
+  return dx ? [box.x+(dx>0 ? box.w : 0)+dx*distance,at]
+    : [at,box.y+(dy>0 ? box.h : 0)+dy*distance];
+}
+
+export function relationPath(d, rel, rects, idx = 0, ports = connectionPorts(d.relations || [rel], rects)) {
   const a = rects[rel.from];
   const b = rects[rel.to];
   if (!a || !b) return null;
@@ -115,42 +176,21 @@ export function relationPath(d, rel, rects, idx = 0) {
     const out = x + 40 + idx * 8;
     return { pts: [[x, y1], [out, y1], [out, y2], [x, y2]], pDir: [1, 0], cDir: [1, 0] };
   }
-  const gap = 36;
-  if (a.x + a.w + gap <= b.x || b.x + b.w + gap <= a.x) {
-    const aLeft = a.x > b.x;
-    const sx = aLeft ? a.x : a.x + a.w;
-    const ex = aLeft ? b.x + b.w : b.x;
-    let sy = rowCenterY(rects, rel.from, pcol);
-    let ey = rowCenterY(rects, rel.to, ccol);
-    sy = Math.min(Math.max(sy, a.y + 12), a.y + a.h - 6);
-    ey = Math.min(Math.max(ey, b.y + 12), b.y + b.h - 6);
-    const mx = (sx + ex) / 2;
-    const pts = Math.abs(sy - ey) < 2 ? [[sx, sy], [ex, sy]] : [[sx, sy], [mx, sy], [mx, ey], [ex, ey]];
-    if (Math.abs(sy - ey) < 2) ey = sy;
-    return { pts, pDir: [aLeft ? -1 : 1, 0], cDir: [aLeft ? 1 : -1, 0] };
+  const [p,c] = ports.get(rel) || connectionPorts([rel], rects).get(rel);
+  const start = pointOnEdge(p), end = pointOnEdge(c);
+  const pDir = [p.dx,p.dy], cDir = [c.dx,c.dy];
+  if (p.dx === 1 && c.dx === 1) {
+    const x = Math.max(start[0],end[0])+36+idx*12;
+    return {pts:[start,[x,start[1]],[x,end[1]],end],pDir,cDir};
   }
-  const aTop = a.y + a.h <= b.y;
-  const bTop = b.y + b.h <= a.y;
-  if (aTop || bTop) {
-    const overlapL = Math.max(a.x, b.x);
-    const overlapR = Math.min(a.x + a.w, b.x + b.w);
-    let sx, ex;
-    if (overlapR - overlapL > 20) {
-      sx = ex = (overlapL + overlapR) / 2 + ((idx % 3) - 1) * 14;
-    } else {
-      sx = a.x + a.w / 2;
-      ex = b.x + b.w / 2;
-    }
-    const sy = aTop ? a.y + a.h : a.y;
-    const ey = aTop ? b.y : b.y + b.h;
-    const my = (sy + ey) / 2;
-    const pts = Math.abs(sx - ex) < 1 ? [[sx, sy], [ex, ey]] : [[sx, sy], [sx, my], [ex, my], [ex, ey]];
-    return { pts, pDir: [0, aTop ? 1 : -1], cDir: [0, aTop ? -1 : 1] };
+  let ps = 22, cs = 22;
+  if (p.dx === -c.dx && p.dy === -c.dy) {
+    const along = Math.abs(start[p.dx ? 0 : 1]-end[p.dx ? 0 : 1]);
+    const across = Math.abs(p.at-c.at);
+    if (across < 1) return {pts:[start,end],pDir,cDir};
+    ps = cs = Math.min(along/2, Math.max(22,(along-across)/2));
   }
-  // overlapping boxes: go around the right side
-  const x = Math.max(a.x + a.w, b.x + b.w) + 30;
-  const sy = a.y + 15, ey = b.y + 15;
-  return { pts: [[a.x + a.w, sy], [x, sy], [x, ey], [b.x + b.w, ey]], pDir: [1, 0], cDir: [1, 0] };
+  return {pts:[start,pointOnEdge(p,ps),pointOnEdge(c,cs),end],pDir,cDir};
 }
 
 function markerSvg(kind, p, u, color, canvasBg) {
@@ -182,8 +222,8 @@ function markerSvg(kind, p, u, color, canvasBg) {
   return `<g stroke="${color}" stroke-width="1.6" stroke-dasharray="none">${s}</g>`;
 }
 
-export function relationSvg(d, rel, rects, { selected = false, idx = 0, canvasBg = '#282828' } = {}) {
-  const g = relationPath(d, rel, rects, idx);
+export function relationSvg(d, rel, rects, { selected = false, idx = 0, ports, canvasBg = '#282828' } = {}) {
+  const g = relationPath(d, rel, rects, idx, ports);
   if (!g) return '';
   const color = rel.identifying ? REL_COLORS.identifying : REL_COLORS.non;
   const card = CARDS[rel.card] || CARDS['z-n'];
@@ -231,11 +271,12 @@ export function measure(world) {
 export function drawRelations(d, svg, rects, selectedRel, canvasBg) {
   let maxX = 0, maxY = 0;
   for (const r of Object.values(rects)) { maxX = Math.max(maxX, r.x + r.w); maxY = Math.max(maxY, r.y + r.h); }
+  const ports = connectionPorts(d.relations, rects);
   const pairCount = {};
   svg.innerHTML = d.relations.map((r) => {
     const key = [r.from, r.to].sort().join('|');
     pairCount[key] = (pairCount[key] || 0) + 1;
-    return relationSvg(d, r, rects, { selected: r.id === selectedRel, idx: pairCount[key] - 1, canvasBg });
+    return relationSvg(d, r, rects, { selected: r.id === selectedRel, idx: pairCount[key] - 1, ports, canvasBg });
   }).join('');
   svg.setAttribute('width', maxX + 400);
   svg.setAttribute('height', maxY + 400);

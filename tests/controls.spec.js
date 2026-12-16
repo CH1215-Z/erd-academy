@@ -288,3 +288,62 @@ test('direct text entry and separate undo for label and shape', async ({page})=>
   await page.keyboard.press('Control+z');
   await expect(page.locator('.k-rect')).toHaveCount(0);
 });
+
+test('both relationship choices for all seven tools, parallel foreign keys and diagonal routing',async ({page})=>{
+  test.setTimeout(60000);
+  const p = await entity(page,'student',210,140);
+  await field(page,'Key',true);
+  const c = await entity(page,'enrollment',420,480);
+  await field(page,'Key',true);
+  await field(page,'Key2',true);
+  await field(page,'Field');
+  const tools=page.locator('#leftbar [data-tool^="rel:"]');
+  const connect=async(from,i,ident)=>{
+    await tools.nth(i).click();
+    await from.locator('.t-head').click();
+    await c.locator('.t-head').click();
+    const menu=page.locator('.rel-pop');
+    const [left,right]=await menu.locator('button').evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().toJSON()));
+    expect(left.right).toBeLessThan(right.left);
+    expect(left.y).toEqual(right.y);
+    await menu.locator('[data-ident="'+ident+'"]').click();
+  };
+  const names=c.locator('td[data-f=physical]');
+  const lines=page.locator('.rel polyline.hit');
+  const paths=()=>lines.evaluateAll(nodes=>nodes.map(n=>Array.from(n.points,p=>[p.x,p.y])));
+  for(let i=0;i<7;i++) for(const ident of [0,1]){
+    await connect(p,i,ident);
+    await expect(names).toHaveText(ident ? ['Key','Key2','Key3','Field'] : ['Key','Key2','Field','Key3']);
+    await expect(c.locator('tr.pk')).toHaveCount(ident?3:2);
+    await expect(page.locator('.fk-hl')).toHaveCount(2);
+    expect(await page.locator('.rel polyline:not(.hit)').getAttribute('stroke-dasharray')).toBe(ident?null:'5 3');
+    const [path]=await paths();
+    expect(path.some(([x,y],j)=>j && x!==path[j-1][0] && y!==path[j-1][1])).toBeTruthy();
+    await page.keyboard.press('Delete');
+    await expect(names).toHaveText(['Key','Key2','Field']);
+  }
+  await connect(p,0,0);
+  await connect(p,1,0);
+  await expect(names).toHaveText(['Key','Key2','Field','Key3','Key4']);
+  const other=await entity(page,'teacher',590,140);
+  await field(page,'Key',true);
+  await connect(other,3,1);
+  await expect(names).toHaveText(['Key','Key2','Key5','Field','Key3','Key4']);
+  const points=await paths();
+  expect(new Set(points.map(ps=>ps.at(-1).join(','))).size).toBe(3);
+  await page.keyboard.press('Delete');
+  await expect(names).toHaveText(['Key','Key2','Field','Key3','Key4']);
+  const before=await paths();
+  await drag(page,240,148,240,250);
+  expect(await paths()).not.toEqual(before);
+  // Pick the first line itself, even with a second one next to it.
+  const point = await lines.first().evaluate(el=>{
+    const pt = el.getPointAtLength(el.getTotalLength()/2).matrixTransform(el.getScreenCTM());
+    return [pt.x,pt.y];
+  });
+  await page.mouse.click(...point);
+  await expect(c.locator('tr.fk-hl td[data-f=physical]')).toHaveText('Key3');
+  await page.keyboard.press('Delete');
+  await expect(names).toHaveText(['Key','Key2','Field','Key4']);
+  await expect(lines).toHaveCount(1);
+});

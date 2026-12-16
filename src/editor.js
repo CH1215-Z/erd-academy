@@ -993,7 +993,7 @@ function select(type, ids, additive = false) {
   team.selection?.(sel);
   renderTableTools();
   // connectors only change colour, so the element under the pointer survives for a double-click
-  if (prevType === 'rel' || sel.type === 'rel') drawRels();
+  if (prevType === 'rel' || sel.type === 'rel') { drawRels(); applyHover(); }
   else {
     const ls = selectedSet('link'), gs = selectedSet('msg');
     $('rels').querySelectorAll('.lnk').forEach((el) => el.classList.toggle('sel', ls.has(el.dataset.link)));
@@ -1321,10 +1321,12 @@ function applyHover() {
   const nodes = $('nodes');
   nodes.querySelectorAll('.fk-hl').forEach((x) => x.classList.remove('fk-hl', 'fk-hl-p', 'fk-hl-c'));
   $('rels').querySelectorAll('.rel.hl').forEach((x) => x.classList.remove('hl'));
-  if (!hoverKey) return;
+  if (!hoverKey && sel.type !== 'rel') return;
   const [tid, cid] = hoverKey.split('\n');
   const row = (t, c) => nodes.querySelector(`.erd-table[data-id="${CSS.escape(t)}"] tr[data-col="${CSS.escape(c)}"]`);
-  for (const { r, p } of fkLinks(tid, cid)) {
+  const selected = sel.type === 'rel' && D.relations.find(r => r.id === sel.ids[0]);
+  const matches = selected ? selected.cols.map(p => ({r:selected,p})) : fkLinks(tid,cid);
+  for (const { r, p } of matches) {
     row(r.from, p.parent)?.classList.add('fk-hl', 'fk-hl-p');
     row(r.to, p.child)?.classList.add('fk-hl', 'fk-hl-c');
     $('rels').querySelector(`.rel[data-rel="${CSS.escape(r.id)}"]`)?.classList.add('hl');
@@ -1453,8 +1455,10 @@ function relPop(o) {
   pop.innerHTML = `<div class="rp-h">${esc(p.logical || p.physical)} → ${esc(c.logical || c.physical)}</div>
 <button role="menuitem" data-ident="1"${blocked ? ' disabled title="순환 참조는 비식별 관계로만 만들 수 있어요"' : ''}><b>식별 관계</b><small>외래키가 자식의 기본키가 됨 · 실선</small></button>
 <button role="menuitem" data-ident="0"><b>비식별 관계</b><small>외래키가 일반 컬럼으로 들어감 · 점선</small></button>`;
-  Object.assign(pop.style, { left: Math.min(o.x + 6, innerWidth - 250) + 'px', top: Math.min(o.y + 6, innerHeight - 150) + 'px' });
   document.body.appendChild(pop);
+  const position = (center, size, limit) => Math.max(8, Math.min(center - size / 2, limit - size - 8)) + 'px';
+  pop.style.left = position(o.x, pop.offsetWidth, innerWidth);
+  pop.style.top = position(o.y, pop.offsetHeight, innerHeight);
   const close = () => { pop.remove(); document.removeEventListener('keydown', onKey, true); };
   const onKey = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
   document.addEventListener('keydown', onKey, true);
@@ -1463,6 +1467,7 @@ function relPop(o) {
     const b = ev.target.closest('[data-ident]');
     if (!b || b.disabled) return;
     close();
+    if (readOnlyNow() || !tableById(o.parent)?.columns.some(c => c.pk) || !tableById(o.child)) return;
     const ident = b.dataset.ident === '1' && !blocked;
     if (!blocked) { identMode = ident; updateToolButtons(); } // the next relation offers the same choice first
     const id = uid('r');

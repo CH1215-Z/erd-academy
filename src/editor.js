@@ -101,6 +101,8 @@ gallery = createGallery({
   modal: (t, h, o) => modal(t, h, o),
   closeModal: () => closeModal(),
   currentId: () => (team.shared ? null : DIAGRAM_ID),
+  toast: (m, ms) => toast(m, ms),
+  deleteLocal: (id) => deleteLocal(id),
   openLocal: (id) => {
     if (id === DIAGRAM_ID) { if (team.shared) team.leave(); return; }
     if (team.shared) team.leave();
@@ -146,7 +148,9 @@ function load() {
 }
 
 let saveTimer;
+let deletedSelf = false; // this diagram was just deleted: never write it back
 function saveNow() {
+  if (deletedSelf) return;
   try {
     localStorage.setItem(KEY, JSON.stringify({ ...D, viewport }));
     if (team.shared) { setSaved(team.status()); return; }
@@ -155,10 +159,20 @@ function saveNow() {
     localStorage.setItem('erd:list', JSON.stringify(list.slice(0, 100)));
     setSaved('이 브라우저에 저장됨');
   } catch (e) {
-    setSaved('Could not save (storage full?)');
+    setSaved('저장하지 못했어요 (저장 공간 부족)');
   }
 }
-function save() { clearTimeout(saveTimer); setSaved('Saving…'); saveTimer = setTimeout(saveNow, 300); if (team.shared && !team.applying) team.queuePush(); }
+// where the canvas is looking is kept quietly: no "saving" status, and the diagram's
+// last-edited time in the gallery stays as it was
+let viewTimer;
+function saveView() {
+  clearTimeout(viewTimer);
+  viewTimer = setTimeout(() => {
+    if (deletedSelf) return;
+    try { localStorage.setItem(KEY, JSON.stringify({ ...D, viewport })); } catch { /* storage full: the view is not worth a warning */ }
+  }, 400);
+}
+function save() { clearTimeout(saveTimer); setSaved('저장 중…'); saveTimer = setTimeout(saveNow, 300); if (team.shared && !team.applying) team.queuePush(); }
 function setSaved(t) { const el = document.getElementById('savedState'); if (el) el.textContent = t; }
 
 // ------------------------------------------------------------------ snapshots, change log, comments
@@ -940,7 +954,7 @@ function centerOn(wx, wy) {
   viewport.x = va.left + va.width / 2 - wx * viewport.zoom;
   viewport.y = va.top + va.height / 2 - wy * viewport.zoom;
   applyTransform();
-  save();
+  saveView();
 }
 
 function zoomAt(factor, cx, cy) {
@@ -950,7 +964,7 @@ function zoomAt(factor, cx, cy) {
   viewport.y = cy - (cy - viewport.y) * k;
   viewport.zoom = z;
   applyTransform();
-  save();
+  saveView();
 }
 
 function zoomCenter(f) { const va = visibleArea(); zoomAt(f, va.left + va.width / 2, va.top + va.height / 2); }
@@ -963,7 +977,7 @@ function fit() {
   viewport.x = va.left + (va.width - (b.maxX - b.minX) * z) / 2 - b.minX * z;
   viewport.y = va.top + (va.height - (b.maxY - b.minY) * z) / 2 - b.minY * z;
   applyTransform();
-  save();
+  saveView();
 }
 
 // ------------------------------------------------------------------ pointer interaction
@@ -1886,7 +1900,7 @@ function onPointerUp(e) {
   drag = pointers.size ? drag : null;
   if (d.kind === 'pinch') { drag = null; return; }
   $('canvas').classList.remove('panning');
-  if (d.kind === 'pan') { save(); return; }
+  if (d.kind === 'pan') { saveView(); return; }
   if (d.kind === 'move' && d.moved) { commit(d.before, 'Move'); renderMinimap(); }
   if (d.kind === 'move' && !d.moved && d.clickCell && d.clickCell.isConnected) inlineEdit(d.tid, d.clickCell);
   if (d.kind === 'grip') gripUp(e, d);
@@ -2282,7 +2296,7 @@ function onWheel(e) {
   } else {
     viewport.x -= e.deltaX; viewport.y -= e.deltaY;
     applyTransform();
-    save();
+    saveView();
   }
 }
 
@@ -2642,6 +2656,22 @@ function setEditLock(on) {
   renderCanvas();
   renderPanel();
   toast(on ? '편집을 잠갔어요. 보기, 선택, 내보내기만 할 수 있어요.' : '편집 잠금을 풀었어요.');
+}
+
+// remove a diagram kept in this browser, with its snapshots, history, comments and chat.
+// Deleting the open one moves on to the most recent other diagram, or a fresh one.
+function deleteLocal(id) {
+  for (const k of ['d', 'snap', 'log', 'cmt', 'chat']) localStorage.removeItem(`erd:${k}:${id}`);
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem('erd:list') || '[]'); } catch { list = []; }
+  list = list.filter((x) => x && x.id !== id);
+  localStorage.setItem('erd:list', JSON.stringify(list));
+  if (id !== DIAGRAM_ID) return false;
+  deletedSelf = true;
+  clearTimeout(saveTimer);
+  const next = list.find((x) => localStorage.getItem(`erd:d:${x.id}`));
+  location.replace(`${window.ACADEMY ? location.pathname : '/d/'}?id=${encodeURIComponent(next ? next.id : newDiagramId())}`);
+  return true;
 }
 
 function copyDiagram() {
@@ -3756,6 +3786,7 @@ function settingsDialog() {
   <p class="muted">이 다이어그램 id: <span class="mono">${esc(DIAGRAM_ID)}</span></p>
   <div class="row-btns">
     ${getSample(DIAGRAM_ID) ? '<button class="btn" id="stReset"><span class="material-icons">restart_alt</span>예제로 되돌리기</button>' : ''}
+    ${team.shared ? '' : '<button class="btn danger" id="stDelete"><span class="material-icons">delete_outline</span>이 브라우저에서 삭제</button>'}
     <button class="btn" data-close><span class="material-icons">close</span>취소</button>
     <button class="btn primary" id="stSave"><span class="material-icons">check</span>저장</button>
   </div>`, { wide: true });
@@ -3808,12 +3839,11 @@ function settingsDialog() {
     commit(before, 'Reset to example');
     closeModal(); fit();
   });
-  body.querySelector('#stDelete')?.addEventListener('click', () => {
-    if (!confirm('Delete this diagram and its snapshots from this browser? This cannot be undone.')) return;
-    localStorage.removeItem(KEY); localStorage.removeItem(SNAP_KEY); localStorage.removeItem(LOG_KEY); localStorage.removeItem(CMT_KEY);
-    const list = JSON.parse(localStorage.getItem('erd:list') || '[]').filter((x) => x.id !== DIAGRAM_ID);
-    localStorage.setItem('erd:list', JSON.stringify(list));
-    location.href = '/library';
+  // two clicks: the first one asks, the second one deletes (it cannot be undone)
+  body.querySelector('#stDelete')?.addEventListener('click', (e) => {
+    const b = e.currentTarget;
+    if (!b.classList.contains('armed')) { b.classList.add('armed'); b.innerHTML = '<span class="material-icons">delete_forever</span>정말 삭제 (되돌릴 수 없음)'; return; }
+    deleteLocal(DIAGRAM_ID);
   });
 }
 

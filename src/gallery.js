@@ -83,6 +83,7 @@ export function createGallery(ed) {
   const state = { q: '', tags: [], src: 'all', sort: 'recent' };
   let body = null;
   let items = [];
+  let armed = null; // local diagram whose delete button was pressed once
 
   const isOpen = () => body && body.isConnected;
 
@@ -110,6 +111,7 @@ export function createGallery(ed) {
         <div class="gl-acts">
           ${it.cur ? '<span class="muted">지금 보는 중</span>' : `<button class="btn primary" data-gl="open">${it.src === 'team' ? '같이 편집' : '열기'}</button>`}
           ${it.src === 'team' ? '<button class="btn" data-gl="copy" title="내 브라우저에 사본 만들기">내 작업으로 복사</button>' : ''}
+          ${it.src === 'local' ? `<button class="btn danger gl-del${armed === it.id ? ' armed' : ''}" data-gl="del" title="이 브라우저에서 삭제" aria-label="이 브라우저에서 삭제">${armed === it.id ? '정말 삭제' : '<span class="material-icons">delete_outline</span>'}</button>` : ''}
         </div>
       </div></li>`;
   }
@@ -172,6 +174,14 @@ export function createGallery(ed) {
       if (src === 'team') ed.team.openDiagram(id);
       else ed.openLocal(id);
     } else if (kind === 'copy') ed.team.copyToMine(id);
+    else if (kind === 'del' && src === 'local') {
+      if (armed !== id) { armed = id; fill(); return; }
+      armed = null;
+      const it = items.find((x) => x.id === id && x.src === 'local');
+      if (ed.deleteLocal(id)) return; // the open diagram: the page moves on
+      load(); fill();
+      ed.toast(`'${it ? it.name : '다이어그램'}'을(를) 이 브라우저에서 삭제했어요.`);
+    }
   }
 
   function open() {
@@ -196,6 +206,7 @@ export function createGallery(ed) {
       const b = e.target.closest('[data-gl]');
       if (!b) return;
       const k = b.dataset.gl;
+      if (k !== 'del' && armed) { armed = null; if (k !== 'open') fill(); }
       if (k === 'src') { state.src = b.dataset.v; fill(); }
       else if (k === 'tag') toggleTag(b.dataset.tag);
       else if (k === 'clear') { state.tags = []; fill(); }

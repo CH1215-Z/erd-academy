@@ -374,5 +374,16 @@ export function importSql(sql) {
       warnings.push(st.slice(0, 60));
     }
   }
-  return { tables, fks, warnings };
+  return { tables, fks, warnings, dialect: guessDialect(sql) };
+}
+
+// which database the script was written for, from tell-tale words; '' when unsure
+export function guessDialect(sql) {
+  const s = stripComments(sql);
+  if (/\bVARCHAR2\b|\bNUMBER\s*\(|\bCLOB\b|\bNVARCHAR2\b|\bSYSDATE\b|CASCADE\s+CONSTRAINTS/i.test(s)) return 'oracle';
+  if (/\bAUTO_INCREMENT\b|\bENGINE\s*=|`/i.test(s)) return 'mysql';
+  if (/\b(BIG)?SERIAL\b|::\w|\bBYTEA\b|\bTIMESTAMPTZ\b/i.test(s)) return 'postgresql';
+  if (/\bIDENTITY\s*\(|\bNVARCHAR\b|^\s*GO\s*$|\[\w+\]/im.test(s)) return 'mssql';
+  if (/\bAUTOINCREMENT\b/i.test(s)) return 'sqlite';
+  return '';
 }

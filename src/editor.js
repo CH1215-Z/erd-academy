@@ -3563,12 +3563,13 @@ function exportDialog(tab = 'sql') {
 
 function importDialog() {
   const body = modal('가져오기', `
-  <p class="muted">CREATE TABLE 문(MySQL, PostgreSQL, Oracle, SQL Server, SQLite)을 붙여 넣거나 .sql / .json 백업 파일을 여세요. 외래키는 관계가 되고, 컬럼 주석은 논리명이 됩니다.</p>
+  <p class="muted">CREATE TABLE 문(MySQL, PostgreSQL, Oracle, SQL Server, SQLite)을 붙여 넣거나 .sql / .json 백업 파일을 여세요. 외래키는 관계가 되고, 주석(COMMENT)은 설명 칸에 들어갑니다. 논리명은 물리명과 같게 시작해요.</p>
   <textarea id="imIn" class="code" spellcheck="false" placeholder="CREATE TABLE member (\n  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  name VARCHAR(50) NOT NULL COMMENT '이름'\n);"></textarea>
   <div class="opts">
     <label class="btn file"><span class="material-icons">folder_open</span>파일 열기<input type="file" id="imFile" accept=".sql,.txt,.json,.ddl" hidden></label>
     <label class="chk"><input type="radio" name="immode" value="merge" checked> 지금 다이어그램에 추가</label>
     <label class="chk"><input type="radio" name="immode" value="replace"> 지금 다이어그램을 바꾸기</label>
+    <label class="chk"><input type="checkbox" id="imLogical"${commentAsLogical() ? ' checked' : ''}> 주석을 논리명으로 쓰기</label>
   </div>
   <div class="row-btns"><button class="btn" data-close>취소</button><button class="btn primary" id="imGo"><span class="material-icons">move_to_inbox</span>가져오기</button></div>`, { wide: true, sheet: true });
   body.querySelector('#imFile').addEventListener('change', async (e) => {
@@ -3579,6 +3580,7 @@ function importDialog() {
     const text = body.querySelector('#imIn').value.trim();
     if (!text) { toast('먼저 SQL을 붙여 넣으세요.'); return; }
     const mode = body.querySelector('input[name=immode]:checked').value;
+    try { localStorage.setItem('erd:importLogical', body.querySelector('#imLogical').checked ? '1' : '0'); } catch { /* storage off */ }
     if (text.startsWith('{')) {
       try {
         const j = JSON.parse(text);
@@ -3620,10 +3622,21 @@ function mergeDiagram(d) {
   for (const m of d.memos || []) D.memos.push({ ...m, id: uid('m'), y: m.y + offY });
 }
 
+// comments become the logical name only when asked; by default the logical name starts as the physical one
+function commentAsLogical() {
+  try { return localStorage.getItem('erd:importLogical') === '1'; } catch { return false; }
+}
+// rough rendered height of a table before it is drawn, for laying imports out without overlap
+const importHeight = (n) => 44 + Math.max(1, n) * 22;
+
 function applyImport(res, mode) {
+  const wasEmpty = mode === 'replace' || !D.tables.length;
   if (mode === 'replace') { D.tables = []; D.relations = []; D.memos = []; }
+  if (wasEmpty && res.dialect) D.settings.dialect = res.dialect;
+  const asLogical = commentAsLogical();
   let startY = mode === 'replace' ? 40 : Object.values(rects).reduce((m, r) => Math.max(m, r.y + r.h), 0) + 80;
   const created = {};
+  const kept = new Set();
   const perRow = Math.max(3, Math.ceil(Math.sqrt(res.tables.length)));
   res.tables.forEach((it, i) => {
     let name = it.physical;
@@ -3633,11 +3646,11 @@ function applyImport(res, mode) {
       D.relations = D.relations.filter((r) => r.from !== existing.id && r.to !== existing.id);
     }
     const t = {
-      id: uid('t'), logical: it.logical || name, physical: name, comment: it.comment || '', color: 'default',
-      x: 40 + (i % perRow) * 340, y: startY + Math.floor(i / perRow) * 260,
-      columns: it.columns.map((c) => ({ id: uid('c'), domainId: '', ...c })),
+      id: uid('t'), logical: (asLogical && it.logical) || name, physical: name, comment: it.comment || '', color: 'default',
+      x: 40 + (i % perRow) * 380, y: startY + Math.floor(i / perRow) * 260,
+      columns: it.columns.map((c) => ({ id: uid('c'), domainId: '', ...c, logical: (asLogical && c.logical) || c.physical })),
     };
-    if (existing && mode === 'merge') { t.x = existing.x; t.y = existing.y; t.color = existing.color; }
+    if (existing && mode === 'merge') { t.x = existing.x; t.y = existing.y; t.color = existing.color; kept.add(t); }
     D.tables.push(t);
     created[name.toLowerCase()] = t;
   });
@@ -3655,6 +3668,26 @@ function applyImport(res, mode) {
     D.relations.push({ id: uid('r'), from: parent.id, to: child.id, card, identifying, cols: pcols.map((pc, i) => ({ parent: pc.id, child: ccols[i].id })) });
   }
   normalize();
+  packImported(res.tables.map((it) => created[it.physical.toLowerCase()]).filter((t) => t && !kept.has(t)), perRow, startY);
+}
+
+// lay freshly imported tables out on a grid by their drawn size, so long tables never cover the next row
+function packImported(list, perRow, startY) {
+  if (!list.length || !$('canvas')) return;
+  renderCanvas();
+  const size = (t) => rects[t.id] || { w: 300, h: importHeight(t.columns.length) };
+  const colW = [], rowH = [];
+  list.forEach((t, i) => {
+    const { w, h } = size(t);
+    colW[i % perRow] = Math.max(colW[i % perRow] || 0, w);
+    rowH[Math.floor(i / perRow)] = Math.max(rowH[Math.floor(i / perRow)] || 0, h);
+  });
+  const GAP = 60;
+  list.forEach((t, i) => {
+    const c = i % perRow, r = Math.floor(i / perRow);
+    t.x = 40 + colW.slice(0, c).reduce((a, b) => a + b + GAP, 0);
+    t.y = startY + rowH.slice(0, r).reduce((a, b) => a + b + GAP, 0);
+  });
 }
 
 // a small JPEG (cover-cropped to 320x200) for gallery cards

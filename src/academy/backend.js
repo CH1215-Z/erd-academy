@@ -37,7 +37,7 @@ const snapDoc = (path, data) => ({ id: idOf(path), ref: { path }, exists: data !
 
 export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
   const myKey = Math.random().toString(36).slice(2, 10);
-  const channel = sb.channel(`erd-${roomKey}`, { config: { broadcast: { self: false, ack: false }, presence: { key: myKey } } });
+  const channel = sb.channel(`erd-${roomKey}`, { config: { broadcast: { self: false, ack: false }, presence: { key: myKey, enabled: true } } });
   const docSubs = new Map(); // path -> Set(fn(data))
   const colSubs = new Map(); // parent -> Set(handler)
   const call = async (fn, args) => {
@@ -183,38 +183,96 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
   // ---------------------------------------------------------------- room
   const peerFns = []; const topicFns = {};
   let mine = {}; let joined = false;
+  // Presence tracks membership only. Keep recent broadcast snapshots while
+  // Realtime rebuilds presence_state, including after a background tab rejoins.
+  const recent = new Map();
   const peers = () => {
-    const st = channel.presenceState();
-    const out = [];
-    for (const [key, metas] of Object.entries(st)) {
-      const m = metas[metas.length - 1] || {};
-      out.push({ peer: key, isMe: key === myKey, sameTab: key === myKey, kind: 'viewer', presence: key === myKey ? mine : (m.p || {}) });
+    const now = performance.now();
+    const state = new Map();
+    for (const [key, metas] of Object.entries(channel.presenceState())) {
+      const p = metas.at(-1)?.p;
+      if (p?.nick) state.set(key, p);
     }
-    if (!out.some((p) => p.isMe)) out.push({ peer: myKey, isMe: true, sameTab: true, kind: 'viewer', presence: mine });
-    return out;
+    for (const [key, entry] of recent) {
+      if (now-entry.at < 18000) state.set(key, entry.p);
+      else recent.delete(key);
+    }
+    state.set(myKey, mine);
+    return [...state].map(([peer, presence]) => ({
+      peer, presence, kind: 'viewer', sameTab: peer === myKey, isMe: peer === myKey,
+    }));
   };
   const firePeers = () => { const list = peers(); for (const f of peerFns) f({ peers: list }); };
+  const broadcast = (topic, data) => {
+    if (joined) channel.send({ type: 'broadcast', event: 'ev', payload: { topic, data, from: myKey } }).catch(() => {});
+  };
+  let trackTimer;
+  function trackMember() {
+    clearTimeout(trackTimer);
+    if (!joined || !mine.nick) return;
+    const { team, teamName, nick, dia } = mine;
+    channel.track({ p: { team, teamName, nick, dia } }).then(status => {
+      if (joined && status !== 'ok') trackTimer = setTimeout(trackMember, 3000);
+    }).catch(() => { if (joined) trackTimer = setTimeout(trackMember, 3000); });
+  }
+  // Request one snapshot from existing tabs on join, even if presence sync is empty.
+  let requestingPeers = true;
+  const announcePeer = () => {
+    if (!joined || !mine.nick) return;
+    broadcast('peer', requestingPeers ? { ...mine, requestPeers:true } : mine);
+    requestingPeers = false;
+  };
+  const resume = () => {
+    if (document.hidden) return;
+    if (!sb.realtime.isConnected()) sb.realtime.connect();
+    if (joined) { trackMember(); announcePeer(); }
+  };
+  window.addEventListener('online', resume);
+  document.addEventListener('visibilitychange', resume);
+  const heartbeat = setInterval(() => {
+    announcePeer();
+    if ([...recent.values()].some(entry => performance.now()-entry.at >= 18000)) firePeers();
+  }, 6000);
   channel.on('presence', { event: 'sync' }, firePeers);
   channel.on('broadcast', { event: 'ev' }, ({ payload }) => {
     if (!payload || typeof payload.topic !== 'string') return;
-    for (const f of topicFns[payload.topic] || []) f({ data: payload.data, from: payload.from });
+    const {topic, data, from} = payload;
+    if (from === myKey || typeof from !== 'string') return;
+    if (topic === 'peer') {
+      if (typeof data?.nick !== 'string' || !data.nick) return;
+      const previous = recent.get(from);
+      recent.set(from, {p:data, at:performance.now()});
+      if (data.requestPeers && !previous?.p.requestPeers) announcePeer();
+      if (!previous || JSON.stringify(previous.p) !== JSON.stringify(data)) firePeers();
+      return;
+    }
+    if (topic === 'cur' || topic === 'mv') {
+      const entry = recent.get(from);
+      if (entry && data?.t === entry.p.team && data.d === entry.p.dia) {
+        entry.at = performance.now();
+        entry.p.cur = data.cur;
+      }
+    }
+    if (Object.hasOwn(topicFns,topic)) for (const f of topicFns[topic]) f({ data, from });
   });
-  let trackTimer = null;
   const room = {
     presence: async (p) => {
-      mine = { ...(p || {}) };
+      const changed = ['team','teamName','nick','dia'].some(key => mine[key] !== p[key]);
+      mine = { ...p };
       firePeers();
-      if (!joined) return;
-      clearTimeout(trackTimer);
-      trackTimer = setTimeout(() => channel.track({ p: mine }).catch(() => {}), 60);
+      announcePeer();
+      if (changed) trackMember();
     },
     onPeers: (f) => { peerFns.push(f); setTimeout(() => f({ peers: peers() }), 0); return () => {}; },
-    emit: async (topic, data) => { channel.send({ type: 'broadcast', event: 'ev', payload: { topic, data, from: myKey } }).catch(() => {}); },
+    emit: async (topic, data) => {
+      if (topic === 'cur' || topic === 'mv') mine.cur = data.cur;
+      broadcast(topic, data);
+    },
     on: (topic, f) => { (topicFns[topic] ||= []).push(f); return () => {}; },
   };
   channel.subscribe((status) => {
     joined = status === 'SUBSCRIBED';
-    if (joined) channel.track({ p: mine }).catch(() => {});
+    if (joined) { requestingPeers = true; trackMember(); announcePeer(); }
     catchUp();
   });
 
@@ -233,6 +291,9 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
     document.removeEventListener('visibilitychange', visible);
     window.removeEventListener('online', catchUp);
     clearTimeout(trackTimer);
+    clearInterval(heartbeat);
+    window.removeEventListener('online', resume);
+    document.removeEventListener('visibilitychange', resume);
     return sb.removeChannel(channel);
   } };
 }

@@ -1,6 +1,6 @@
 // Draws a diagram: tables and memos as HTML, relations as SVG with crow's-foot ends.
 
-export const THEMES = {
+const originalThemes = {
   default: { head: '#191919', body: '#2c2c2c', pk: '#432b17', mini: '#141414' },
   green: { head: '#146d46', body: '#26392f', pk: '#40aa7c', mini: '#1fb36f' },
   blue: { head: '#1c4f86', body: '#25313d', pk: '#3a7fc4', mini: '#1d7fd1' },
@@ -8,6 +8,25 @@ export const THEMES = {
   yellow: { head: '#867614', body: '#38352a', pk: '#b8a321', mini: '#c9c217' },
   red: { head: '#8f1f1f', body: '#3a2a2a', pk: '#c0392b', mini: '#c21d0b' },
 };
+
+const palette = [
+  ['default','기본'], ['blue','파랑'], ['cyan','청록','#00a5bc'], ['green','초록'], ['yellow','노랑'],
+  ['gold','금색','#dc9d02'], ['ochre','황토','#ac5005'], ['red','빨강'], ['magenta','자홍','#cb0085'],
+  ['violet','제비꽃','#8800da'], ['coral','산호','#fe6877'], ['orange','주황','#ea3f20'], ['brick','벽돌','#b54733'],
+  ['sand','모래','#e49563'], ['copper','구리','#cc7450'], ['brown','갈색','#753d20'], ['mustard','겨자','#cec267'], ['sky','하늘','#81c6f2'],
+  ['olive','올리브','#787606'], ['mint','민트','#62dd98'], ['emerald','에메랄드','#009537'], ['forest','숲','#006828'],
+  ['aqua','물빛','#5be3dc'], ['turquoise','옥색','#00c8af'], ['petrol','진청록','#008079'], ['steel','회청','#6398d4'], ['denim','청색','#126ab3'],
+  ['navy','남색','#174577'], ['lavender','라벤더','#9f67d1'], ['purple','보라'], ['plum','자두','#542885'],
+  ['pink','분홍','#cc51ae'], ['berry','산딸기','#a92356'], ['wine','와인','#791740'], ['gray','회색','#888888'], ['charcoal','먹색','#424242'],
+];
+export const THEMES = Object.fromEntries(palette.map(([key,label,mini]) => {
+  if (originalThemes[key]) return [key, { label, ...originalThemes[key] }];
+  const rgb = mini.slice(1).match(/../g).map(hex => parseInt(hex,16));
+  const mix = (base, ratio) => '#' + rgb.map(n =>
+    Math.round(base + (n-base)*ratio).toString(16).padStart(2,'0')).join('');
+  const brightness = rgb[0]*0.299 + rgb[1]*0.587 + rgb[2]*0.114;
+  return [key, { label, mini, head: mix(0,Math.min(1,98/brightness)), body: mix(38,0.16), pk: mix(80,0.62) }];
+}));
 
 export const MEMO_COLORS = {
   yellow: '#fff6a8', pink: '#ffd1dc', blue: '#cfe8ff', green: '#d4f5d0', gray: '#e6e6e6',
@@ -139,11 +158,19 @@ function connectionPorts(relations, rects) {
       start = port(r.from,a,1,0,ay);
       end = port(r.to,b,1,0,by);
     }
+    // Clamping often puts multiple neighbours at the same corner. Order their
+    // exits by direction, reversing duplicate lanes around a right-angle turn.
+    const [x1,y1] = pointOnEdge(start), [x2,y2] = pointOnEdge(end);
+    const slope = (u,v) => u / Math.max(1,Math.abs(v));
+    start.angle = start.dx ? slope(y2-y1,x2-x1) : slope(x2-x1,y2-y1);
+    end.angle = end.dx ? slope(y1-y2,x1-x2) : slope(x1-x2,y1-y2);
+    start.lane = ports.size;
+    end.lane = start.dx && end.dy ? -dx*dy*start.lane : start.lane;
     ports.set(r, [start,end]);
   }
   for (const group of edges.values()) {
     if (group.length < 2) continue;
-    group.sort((a,b) => a.preferred-b.preferred);
+    group.sort((a,b) => a.preferred-b.preferred || a.angle-b.angle || a.lane-b.lane);
     const {lo,hi} = group[0];
     const step = Math.min(16,(hi-lo)/(group.length-1));
     let last = lo-step;
@@ -189,6 +216,11 @@ export function relationPath(d, rel, rects, idx = 0, ports = connectionPorts(d.r
     const across = Math.abs(p.at-c.at);
     if (across < 1) return {pts:[start,end],pDir,cDir};
     ps = cs = Math.min(along/2, Math.max(22,(along-across)/2));
+  } else {
+    const width = Math.abs(start[0]-end[0]), height = Math.abs(start[1]-end[1]);
+    const diagonal = Math.min(width,height)-22;
+    ps = width-diagonal;
+    cs = height-diagonal;
   }
   return {pts:[start,pointOnEdge(p,ps),pointOnEdge(c,cs),end],pDir,cDir};
 }

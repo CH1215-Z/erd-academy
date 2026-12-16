@@ -2,14 +2,14 @@ import { test, expect } from '@playwright/test';
 
 // Simulate the classroom RPC store and Supabase Realtime for isolated browser contexts.
 // No test traffic reaches a real class.
-function classroom({ drop = () => false } = {}) {
+function classroom({ drop = () => false, omitPresence = false, onTrack = () => {} } = {}) {
   const docs = new Map();
   const peers = new Map();
   let revision = 0;
   function sync() {
     const state = {};
     for (const { key, meta } of peers.values()) if (meta) state[key] = { metas: [meta] };
-    for (const { send } of peers.values()) send('presence_state', state);
+    for (const { send } of peers.values()) send('presence_state', omitPresence ? {} : state);
   }
   return async (page, nick, path = '/?id=schoolSample00001') => {
     await page.route('**/*.supabase.co/**', route => {
@@ -53,6 +53,7 @@ function classroom({ drop = () => false } = {}) {
         if (event === 'phx_join') peers.set(socket, { key: data.config.presence.key, send });
         send('phx_reply', { status: 'ok', response: {} }, ref);
         if (event === 'presence') {
+          onTrack();
           peers.get(socket).meta = { ...data.payload, phx_ref: String(++revision) };
           sync();
         }
@@ -264,4 +265,41 @@ test('drag a column by its grip, sync its order and reopen the shared original',
   await peer.reload();
   await expect(names(peer)).toHaveText(result);
   await peer.close();
+});
+
+test('missing presence state keeps peers, cursors and moving tables visible',async ({page,browser})=>{
+  let tracks = 0;
+  const enter = classroom({omitPresence:true,onTrack:()=>tracks++});
+  const other=await browser.newPage();
+  await enter(page,'학생A'); await enter(other,'학생B');
+  await page.click('.team-entry'); await page.click('[data-tm=share]'); await page.click('[data-tm=resume]');
+  await other.click('.team-entry'); await other.click('[data-tm=open]');
+  await expect(page.locator('#teamCount')).toHaveText('2');
+  await expect(other.locator('#teamCount')).toHaveText('2');
+  await other.click('.team-entry');
+  await expect(other.locator('.tm-active')).toContainText('학생A');
+  await other.click('[data-tm=resume]');
+  const before = tracks;
+  const cursor = other.locator('.rcur');
+  await page.mouse.move(260,310);
+  await expect(cursor).toHaveText('학생A');
+  const first = await cursor.boundingBox();
+  await page.mouse.move(500,310,{steps:15});
+  await expect.poll(async()=> (await cursor.boundingBox()).x).toBeGreaterThan(first.x+100);
+  await page.mouse.move(1,1);
+  await page.mouse.move(515,315);
+  await expect(cursor).toHaveCount(1);
+  const table='.erd-table[data-id=student]';
+  const {x,y}=await page.locator(table+' .t-head').boundingBox();
+  const left=p=>p.locator(table).evaluate(el=>el.style.left);
+  await page.mouse.move(x+10,y+10); await page.mouse.down();
+  for(const dx of [50,100,150]){
+    await page.mouse.move(x+dx,y+10);
+    const expected = await left(page);
+    await expect.poll(()=>left(other),{timeout:1000,intervals:[15,30,60]}).toBe(expected);
+    await expect(cursor).toHaveCount(1);
+  }
+  await page.mouse.up();
+  expect(tracks).toBe(before);
+  await other.close();
 });

@@ -66,7 +66,7 @@ const team = createTeam({
   items: () => itemsOf(D),
   shareChanged: () => resetStores(),
   copyFromTeam: (items) => copyFromTeam(items),
-  busy: () => !!(drag && ['move', 'resize', 'sresize', 'srot', 'msgmove', 'frop', 'tlink'].includes(drag.kind)),
+  busy: () => !!(drag && ['move', 'resize', 'sresize', 'srot', 'msgmove', 'frop', 'tlink', 'grip'].includes(drag.kind)),
   applyItems: (list) => applyRemoteItems(list),
   loadedTeam: (order) => {
     // put items in the order they were created on the team copy, then fit the view
@@ -79,7 +79,19 @@ const team = createTeam({
   applyLive: (list) => applyLive(list),
   hasPreviews: () => previews.size > 0,
   clearPreviews: () => { previews.clear(); clearTimeout(previewTimeout); previewTimeout = null; },
-  renderRemote: (peers) => { remotePeers = peers; renderRemote(); },
+  updateCursor: (id,cur) => {
+    const p = remotePeers.find(p => p.peer === id);
+    if (p) { p.cur = cur; paintCursor(p); }
+  },
+  renderRemote: (peers) => {
+    for (const old of remotePeers) {
+      const next = peers.find(p => p.peer === old.peer && p.nick === old.nick);
+      if (next) next.node = old.node;
+      else old.node?.remove();
+    }
+    remotePeers = peers;
+    renderRemote();
+  },
 });
 let remotePeers = [];
 gallery = createGallery({
@@ -326,7 +338,7 @@ function applyLive(list) {
   drawRels();
   renderMinimap();
   renderRemote();
-  if (previews.has(soleTable()?.id)) renderTableTools();
+  if (drag?.kind !== 'grip' && previews.has(soleTable()?.id)) renderTableTools();
   // A disconnected sender may never commit. Restore the saved location.
   if (!previewTimeout) previewTimeout = setTimeout(expirePreviews, 3000);
 }
@@ -341,16 +353,28 @@ function expirePreviews() {
 }
 
 // teammates' pointers and selections
+function paintCursor(p) {
+  const layer = $('pointers');
+  if (!layer) return;
+  if (!p.cur) { p.node?.remove(); p.node = null; return; }
+  if (!p.node?.isConnected) {
+    const el = document.createElement('div');
+    el.className = 'rcur';
+    el.innerHTML = `<svg width="18" height="20" viewBox="0 0 18 20"><path d="M1 1 L1 16 L5 12 L8 19 L11 18 L8 11 L14 11 Z" fill="${p.color}" stroke="#fff" stroke-width="1.2"/></svg><span style="background:${p.color}">${esc(p.nick)}</span>`;
+    layer.appendChild(el);
+    p.node = el;
+  }
+  const sx = viewport.x + p.cur[0]*viewport.zoom, sy = viewport.y + p.cur[1]*viewport.zoom;
+  p.node.style.transform = `translate3d(${sx}px,${sy}px,0)`;
+}
+
 function renderRemote() {
   const layer = $('cursors');
   if (!layer) return;
   document.querySelectorAll('.rsel').forEach((el) => { el.classList.remove('rsel'); el.style.removeProperty('--rc'); });
   let html = '';
   for (const p of remotePeers) {
-    if (p.cur) {
-      const sx = viewport.x + p.cur[0] * viewport.zoom, sy = viewport.y + p.cur[1] * viewport.zoom;
-      html += `<div class="rcur" style="left:${sx}px;top:${sy}px"><svg width="18" height="20" viewBox="0 0 18 20"><path d="M1 1 L1 16 L5 12 L8 19 L11 18 L8 11 L14 11 Z" fill="${p.color}" stroke="#fff" stroke-width="1.2"/></svg><span style="background:${p.color}">${esc(p.nick)}</span></div>`;
-    }
+    paintCursor(p);
     if (p.edit?.tid && typeof p.edit.tid === 'string') {
       const table = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(p.edit.tid)}"]`);
       const r = rects[p.edit.tid];
@@ -574,7 +598,7 @@ function buildShell() {
 
 <div class="ed-canvas" id="canvas" tabindex="0" aria-label="다이어그램 캔버스">
   <div class="world" id="world"><svg class="rels" id="rels"></svg><div class="nodes" id="nodes"></div><div class="cbadges" id="cbadges"></div><div class="ttools" id="ttools"></div><div class="marquee" id="marquee"></div></div>
-  <div class="cursors" id="cursors" aria-hidden="true"></div>
+  <div class="cursors" id="cursors" aria-hidden="true"></div><div class="cursors" id="pointers" aria-hidden="true"></div>
   <div class="hint" id="hint"></div>
   <div class="minimap" id="minimap"><canvas id="mini" width="152" height="100"></canvas></div>
   <div class="zoom-label" id="zoomLabel">100%</div>
@@ -1105,9 +1129,9 @@ function renderTableTools() {
   $('nodes').querySelectorAll('.cellsel').forEach((x) => x.classList.remove('cellsel'));
   if (!t || !r || readOnlyNow() || tool !== 'select') { box.innerHTML = ''; return; }
   if (selCol && (selCol.t !== t.id || !t.columns.some((c) => c.id === selCol.c))) selCol = null;
-  let html = `<div class="tt-bar tt-l" style="left:${r.x}px;top:${r.y - 26}px">
+  let html = `<div class="tt-bar tt-l" style="left:${r.x}px;top:${r.y - 22}px">
 <button class="tt-b tt-pk" data-tt="addpk" title="기본키 컬럼 추가">${TT_ICON('add')}</button><button class="tt-b tt-col" data-tt="addcol" title="컬럼 추가">${TT_ICON('add')}</button></div>
-<div class="tt-bar tt-r" style="left:${r.x + r.w}px;top:${r.y - 26}px">
+<div class="tt-bar tt-r" style="left:${r.x + r.w}px;top:${r.y - 22}px">
 <button class="tt-b" data-tt="dup" title="테이블 복제">${TT_ICON('content_copy')}</button><button class="tt-b" data-tt="color" title="색상">${TT_ICON('palette')}</button><button class="tt-b" data-tt="info" title="속성">${TT_ICON('info')}</button><button class="tt-b" data-tt="del" title="테이블 삭제">${TT_ICON('delete')}</button></div>
 <div class="tlink" data-tlink="${esc(t.id)}" style="left:${r.x + r.w - 9}px;top:${r.y + Math.min(r.h / 2, 60) - 9}px" title="끌어서 다른 테이블에 놓으면 관계 만들기 (이 테이블이 부모)">${TT_ICON('link')}</div>`;
   if (selCol && r.rows[selCol.c] != null) {
@@ -1207,17 +1231,26 @@ function colorPop(btn, t) {
   document.querySelector('.tt-pop')?.remove();
   const pop = document.createElement('div');
   pop.className = 'tt-pop';
-  pop.innerHTML = Object.entries(THEMES).map(([k, v]) => `<button data-color="${k}" style="background:${v.head}" class="${t.color === k ? 'on' : ''}" title="${k}"></button>`).join('');
+  pop.innerHTML = colorSwatches(t.color ?? 'default', 'table');
   const r = btn.getBoundingClientRect();
-  Object.assign(pop.style, { left: r.left + 'px', top: r.bottom + 4 + 'px' });
   document.body.appendChild(pop);
-  pop.addEventListener('pointerdown', (e) => e.stopPropagation());
-  pop.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-color]');
-    if (b) mutate('Change colour', () => { t.color = b.dataset.color; });
+  pop.style.left = Math.max(4, Math.min(r.right + 4, innerWidth - 4) - pop.offsetWidth) + 'px';
+  pop.style.top = Math.max(4, Math.min(r.bottom - pop.offsetHeight / 2, innerHeight - pop.offsetHeight - 4)) + 'px';
+  const close = () => {
     pop.remove();
+    document.removeEventListener('pointerdown', outside, true);
+    document.removeEventListener('keydown', key, true);
+  };
+  const outside = e => { if (!pop.contains(e.target)) close(); };
+  const key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  document.addEventListener('pointerdown', outside, true);
+  document.addEventListener('keydown', key, true);
+  pop.addEventListener('click', e => {
+    const b = e.target.closest('[data-color]');
+    const table = tableById(t.id);
+    if (b && table && !readOnlyNow()) mutate('Change colour', () => { table.color = b.dataset.color; });
+    close();
   });
-  setTimeout(() => document.addEventListener('pointerdown', () => pop.remove(), { once: true }));
 }
 function editDetails(t, column) {
   const original = { ...(column || t) };
@@ -1351,6 +1384,50 @@ function relZones(show) {
   }
   return z;
 }
+// Move only the rendered rows. The model and hit testing stay in the original order
+// until release, so reversing direction, cancelling and undo all use the same indices.
+function previewGrip(d, src, ids, from, to, y) {
+  if (!d.preview) {
+    const table = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(d.t.id)}"]`);
+    const rows = [...table.querySelectorAll('tr[data-col]')];
+    const controls = [...$('ttools').querySelectorAll('.row-grip,.tt-row')];
+    d.preview = { table, rows, moving: [rows[from], ...controls] };
+    table.classList.add('sorting');
+    d.preview.moving.forEach(el => el.classList.add('drag-preview'));
+  }
+  const { rows, moving } = d.preview;
+  const centers = ids.map(id => src.rows[id]);
+  const dy = Math.max(centers[0], Math.min(y, centers.at(-1))) - centers[from];
+  moving.forEach(el => el.style.transform = `translateY(${dy}px)`);
+  if (d.to === to) return;
+  d.to = to;
+  const edge = to > from ? 1 : -1;
+  d.preview.table.style.setProperty('--drop-line', (centers[to] + edge * rows[to].offsetHeight / 2) + 'px');
+  rows.forEach((row, i) => {
+    row.classList.toggle('drop-before', i === to && to < from);
+    row.classList.toggle('drop-after', i === to && to > from);
+    if (i === from) return;
+    const slot = i >= to && i < from ? i+1 : i <= to && i > from ? i-1 : i;
+    row.style.transform = slot === i ? '' : `translateY(${centers[slot]-centers[i]}px)`;
+  });
+}
+function clearGrip(d) {
+  if (!d.preview) return;
+  const { rows, moving } = d.preview;
+  d.preview.table.classList.remove('sorting');
+  d.preview.table.style.removeProperty('--drop-line');
+  for (const el of [...rows, ...moving]) {
+    el.classList.remove('drop-before', 'drop-after', 'drag-preview');
+    el.style.transform = '';
+  }
+  d.preview = null;
+}
+function cancelGrip() {
+  const d = drag;
+  drag = null;
+  gripUp({ type: 'pointercancel' }, d);
+  team.settled?.();
+}
 function gripMove(e, w) {
   const d = drag;
   const src = rects[d.t.id];
@@ -1361,7 +1438,6 @@ function gripMove(e, w) {
   if (zone) return;
   const tEl = under?.closest?.('.erd-table');
   const target = tEl && tEl.dataset.id !== d.t.id ? tEl.dataset.id : null;
-  d.mark?.classList.remove('drop-before', 'drop-after');
   if (inside && !target) {
     // Drop onto a row to take its index, in either direction. Allow the pointer
     // to leave and return to the table without getting stuck in relation mode.
@@ -1380,11 +1456,10 @@ function gripMove(e, w) {
     for (let i = 1; i < ids.length; i++) {
       if (Math.abs(src.rows[ids[i]] - y) < Math.abs(src.rows[ids[to]] - y)) to = i;
     }
-    d.to = to;
-    d.mark = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(d.t.id)}"] tr[data-col="${CSS.escape(ids[to])}"]`);
-    if (from !== to) d.mark?.classList.add(to > from ? 'drop-after' : 'drop-before');
+    previewGrip(d, src, ids, from, to, y);
     return;
   }
+  clearGrip(d);
   d.rel = true; d.to = null;
   $('nodes').querySelectorAll('.erd-table.rel-tgt').forEach((x) => x.classList.remove('rel-tgt'));
   $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(d.t.id)}"]`)?.classList.add('rel-src');
@@ -1394,9 +1469,9 @@ function gripMove(e, w) {
   drawRels();
 }
 function gripUp(e, d) {
-  d.mark?.classList.remove('drop-before', 'drop-after');
+  clearGrip(d);
   tempLink = null;
-  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const under = e.type === 'pointercancel' ? null : document.elementFromPoint(e.clientX, e.clientY);
   const zone = under?.closest?.('[data-zone]');
   const tEl = under?.closest?.('.erd-table');
   relZones(false);
@@ -1492,6 +1567,7 @@ function onPointerDown(e) {
   lastDownTarget = e.target;
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pointers.size === 2) {
+    if (drag?.kind === 'grip') cancelGrip();
     const [a, b] = [...pointers.values()];
     drag = { kind: 'pinch', dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: viewport.zoom };
     return;
@@ -1696,7 +1772,7 @@ function lifelineAt(w) {
 }
 
 function onPointerMove(e) {
-  if (team.shared && e.pointerType !== 'touch') { const w0 = toWorld(e); team.cursor(w0.x, w0.y); }
+  if (team.shared && e.pointerType !== 'touch') { const w0 = toWorld(e); team.cursor(w0.x, w0.y, drag?.kind === 'move' && drag.moved); }
   if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (!drag) {
     const src = rects[pendingParent || pendingFrom?.id];
@@ -1738,10 +1814,10 @@ function onPointerMove(e) {
       if (it.el) { it.el.style.left = it.o.x + 'px'; it.el.style.top = it.o.y + 'px'; }
       if (rects[it.o.id]) { rects[it.o.id].x = it.o.x; rects[it.o.id].y = it.o.y; }
     }
+    team.live?.(drag.items.map((it) => [it.o.id, it.o.x, it.o.y]));
     drawRels();
     renderTableTools();
     renderMinimap();
-    team.live?.(drag.items.map((it) => [it.o.id, it.o.x, it.o.y]));
   } else if (drag.kind === 'frop') {
     const o = drag.o, op = o.ops[drag.i];
     if (op) {
@@ -2225,7 +2301,9 @@ function toOracle(d) {
 }
 
 function colorSwatches(current, kind) {
-  const set = kind === 'memo' ? MEMO_COLORS : Object.fromEntries(Object.entries(THEMES).map(([k, v]) => [k, v.head]));
+  if (kind === 'table') return `<div class="table-swatches">${Object.entries(THEMES).map(([k,v]) =>
+    `<button data-kind="table" data-color="${k}" title="${v.label}" aria-pressed="${k === current}" style="background:${v.mini}"></button>`).join('')}</div>`;
+  const set = MEMO_COLORS;
   return `<div class="swatches">${Object.entries(set).map(([k, v]) => `<button class="sw${k === current ? ' on' : ''}" data-color="${k}" data-kind="${kind}" title="${k}" style="background:${v}"></button>`).join('')}</div>`;
 }
 
@@ -3915,6 +3993,11 @@ function wire() {
   wirePanel();
 
   document.addEventListener('keydown', (e) => {
+    if (drag?.kind === 'grip') {
+      if (e.key === 'Escape') cancelGrip();
+      e.preventDefault();
+      return;
+    }
     const typing = e.target.closest('input, textarea, select, [contenteditable]');
     const mod = e.ctrlKey || e.metaKey;
     if (readOnlyNow() && !typing && !['Escape', 'h', 's', 'g', 'q', 'w', 'e', ' ', '+', '-', '='].includes(e.key)) return;

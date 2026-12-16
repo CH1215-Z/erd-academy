@@ -347,3 +347,53 @@ test('both relationship choices for all seven tools, parallel foreign keys and d
   await expect(names).toHaveText(['Key','Key2','Field','Key4']);
   await expect(lines).toHaveCount(1);
 });
+
+test('live row preview follows pointer, shifts neighbours and cancels',async ({page})=>{
+  const t = await entity(page,'members');
+  for(const name of ['first','middle','last']) await field(page,name);
+  const names = t.locator('td[data-f=physical]');
+  await names.nth(1).click();
+  const grip = page.locator('.row-grip');
+  const slots = await names.evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().toJSON()));
+  const h = await grip.boundingBox();
+  const start = h.y+h.height/2, x=h.x+h.width/2;
+  await page.mouse.move(x,start);
+  await page.mouse.down();
+  await page.mouse.move(x,start-5);
+  const preview = t.locator('tr.drag-preview');
+  await expect(preview).toContainText('middle');
+  const lineColor = () => t.evaluate(el=>getComputedStyle(el,'::after').backgroundColor);
+  expect(await lineColor()).toBe('rgb(255, 115, 115)');
+  for(const dir of [-1,1]) {
+    const dest = slots[1+dir];
+    await page.mouse.move(x,dest.y+dest.height/2);
+    expect(await lineColor()).toBe('rgb(85, 223, 238)');
+    expect(Math.abs((await grip.boundingBox()).y+10-dest.y-dest.height/2)).toBeLessThan(1);
+    expect(Math.abs((await preview.boundingBox()).y-dest.y)).toBeLessThan(1);
+    await expect.poll(async()=>Math.abs((await names.nth(1+dir).boundingBox()).y-slots[1].y)).toBeLessThan(1);
+  }
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await expect(preview).toHaveCount(0);
+  await expect(names).toHaveText(['first','middle','last']);
+  expect((await grip.boundingBox()).y).toBe(h.y);
+});
+test('table colour grid, compact buttons and undo',async ({page})=>{
+  const t = await entity(page,'members');
+  expect((await page.locator('.tt-r').boundingBox()).width).toBe(83);
+  await page.click('[data-tt=color]');
+  const colors = page.locator('.tt-pop button');
+  await expect(colors).toHaveCount(36);
+  expect(await colors.evaluateAll(btns=>new Set(btns.map(b=>b.offsetTop)).size)).toBe(4);
+  await page.click('.tt-pop [data-color=plum]');
+  await expect(t).toHaveCSS('background-color','rgb(84, 40, 133)');
+  await page.keyboard.press('Control+z');
+  await expect(t).toHaveCSS('background-color','rgb(25, 25, 25)');
+  await page.keyboard.press('Control+Shift+z');
+  await page.click('[data-tt=color]');
+  await expect(page.locator('.tt-pop [data-color=plum]')).toHaveAttribute('aria-pressed','true');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.tt-pop')).toHaveCount(0);
+  await page.reload();
+  await expect(t).toHaveCSS('background-color','rgb(84, 40, 133)');
+});

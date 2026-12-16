@@ -56,14 +56,14 @@ body.editor-page { overflow: hidden; height: 100vh; background: #282828; --pw: c
 
 /* tables on the canvas */
 .erd-table {
-  position: absolute; background: var(--th); padding: 0 3px 3px; color: #fff; font-size: 15px; line-height: 18px;
+  position: absolute; background: var(--th); padding: 0 3px 3px; color: #fff; font-size: 14px; line-height: 18px;
   white-space: nowrap; user-select: none; cursor: move; min-width: 162px;
 }
-.erd-table.sel { outline: 2px solid #8b7cf6; outline-offset: 1px; }
+.erd-table.sel { outline: 2px solid #fff; }
 .erd-table.pending { outline: 2px dashed #ffffff; outline-offset: 2px; }
-.t-head { display: flex; justify-content: space-between; gap: 30px; height: 28px; line-height: 28px; padding: 0 2px; }
+.t-head { display: flex; justify-content: space-between; gap: 30px; height: 26px; line-height: 26px; padding: 0 2px; }
 .t-head .t-phy { color: #ffffffd9; }
-.t-cols { min-width: 100%; border-collapse: separate; border-spacing: 2px; margin: -2px -2px 0; }
+.t-cols { font-size: 13px; line-height: 18px; min-width: 100%; border-collapse: separate; border-spacing: 2px; margin: -2px -2px 0; }
 .t-cols td { background: var(--tb); padding: 0 5px; height: 18px; }
 .t-cols tr.pk td { background: var(--tp); }
 .t-cols td.k { width: 26px; padding: 0 3px; text-align: center; }
@@ -373,7 +373,7 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 
 /* teammates: live cursors and what they have selected */
 .cursors { position: absolute; left: 0; top: 0; pointer-events: none; }
-.rcur { position: absolute; transition: left .08s linear, top .08s linear; }
+.rcur { position: absolute; left: 0; top: 0; transition: transform 45ms linear; }
 .rcur svg { display: block; }
 .rcur span { position: absolute; left: 14px; top: 16px; white-space: nowrap; font: 600 12px var(--font); color: #fff; padding: 2px 7px; border-radius: 10px; }
 .rsel { outline: 2px solid var(--rc) !important; outline-offset: 4px; }
@@ -479,7 +479,6 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 .tt-bar { position: absolute; display: flex; gap: 3px; white-space: nowrap; }
 .tt-r { transform: translateX(-100%); }
 .tt-b { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: #e9e9e9; color: #222; display: grid; place-items: center; cursor: pointer; }
-.tt-b .material-icons { font-size: 17px; }
 .tt-b:hover { background: #fff; }
 .tt-pk { background: #f5d10c; } .tt-pk:hover { background: #ffe14a; }
 .tt-col { background: #17b4f0; color: #fff; } .tt-col:hover { background: #47c8f8; }
@@ -494,9 +493,16 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 .t-cols tr.fk-hl-c td.k::before { content: 'adjust'; color: #ff6b6b; }
 .world .rels .rel.hl :not(.hit) { stroke: #ff3b3b !important; }
 .erd-table.rel-src, .erd-table.rel-tgt { outline: 2px dashed #5fe0e6; outline-offset: 2px; }
-.tt-pop { position: fixed; z-index: 1000; display: flex; gap: 4px; padding: 6px; background: #3a3a3a; border-radius: 6px; box-shadow: 0 4px 14px #0008; }
-.tt-pop button { width: 22px; height: 22px; border: 2px solid transparent; border-radius: 4px; cursor: pointer; }
-.tt-pop button.on { border-color: #fff; }
+.tt-r, .tt-l { gap: 1px; }
+.tt-r .tt-b, .tt-l .tt-b, .tt-row .tt-b { width: 20px; height: 20px; border-radius: 3px; }
+.tt-r .tt-b { background: #515151; color: white; }
+.tt-r .tt-b:hover { background: #777; }
+.tt-l .tt-col { color: #191919; }
+.tt-b .material-icons { font-size: 16px; }
+.tt-pop { position: fixed; z-index: 1000; padding: 2px; border: 1px solid white; background: #171717; box-shadow: 0 4px 14px #0008; }
+.table-swatches { display: grid; grid-template-columns: repeat(9,18px); gap: 1px; width: max-content; background: #262626; }
+.table-swatches button { padding: 0; height: 18px; border: 0; border-radius: 0; cursor: pointer; }
+.table-swatches button:is(:hover,[aria-pressed=true]) { box-shadow: inset 0 0 0 2px white, inset 0 0 0 3px #222; }
 .relzones { position: absolute; right: 70px; bottom: 70px; display: flex; gap: 20px; z-index: 50; }
 .relzones .rz { width: min(230px, 34vw); height: 150px; border-radius: 14px; background: #000000d9; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; font-size: 22px; text-align: center; border: 2px solid transparent; }
 .relzones .rz small { font-size: 12px; color: #aaa; }
@@ -705,6 +711,16 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 .erd-details label > :not([type=checkbox]) { margin: 0; width: 100%; padding: 7px; }
 .erd-details input[type=checkbox] { width: 16px; height: 16px; }
 .erd-details .row-btns { justify-content: flex-end; margin-top: 14px; }
-.t-cols tr.drop-before td { box-shadow: inset 0 3px #55dfee; }
-.t-cols tr.drop-after td { box-shadow: inset 0 -3px #55dfee; }
+.sorting .t-cols tr.drag-preview { position: relative; z-index: 2; outline: 2px solid white; background: #777; }
+.sorting .t-cols tr.drag-preview td { background: #777 !important; color: white; }
+.sorting .t-cols tr.drag-preview .cellsel { box-shadow: none; outline: none; }
+.erd-table.sorting::after {
+  content: ""; pointer-events: none; position: absolute; z-index: 3;
+  left: 3px; right: 3px; top: var(--drop-line); height: 2px; background: #ff7373;
+}
+.erd-table.sorting:has(.drop-before,.drop-after)::after { background: #55dfee; }
+.row-grip.drag-preview { color: #9cfaff; cursor: grabbing; }
+@media (prefers-reduced-motion: no-preference) {
+  .sorting .t-cols tr:not(.drag-preview) { transition: transform 90ms ease-out; }
+}
 .erd-shape.k-elseLine .sh-text { inset: 0 10px auto; justify-content: flex-start; font-size: 12px; }

@@ -85,6 +85,7 @@ export function createTeam(ed) {
     }));
   }
   let lastPeople = '';
+  const cursors = new Map();
   function renderPeers() {
     const people = JSON.stringify(T.peers.map(({ presence: p }) =>
       [p?.team, p?.teamName, p?.nick, p?.dia, p?.edit?.table]));
@@ -112,28 +113,53 @@ export function createTeam(ed) {
         }
       }
     }
+    cursors.clear();
     ed.renderRemote(here().filter((p) => !p.sameTab).map((p) => {
+      cursors.set(p.peer,p);
       const n = nickOf(p);
       const cur = Array.isArray(p.presence.cur) && p.presence.cur.length === 2 && p.presence.cur.every(Number.isFinite) ? p.presence.cur : null;
       const s = p.presence.sel;
       const sel = s && typeof s.type === 'string' && Array.isArray(s.ids) ? { type: s.type, ids: s.ids.filter((x) => typeof x === 'string').slice(0, 50) } : null;
-      return { nick: n, color: colorOf(n + (p.peer || '')), cur, sel, edit: p.presence.edit };
+      return { peer:p.peer, nick: n, color: colorOf(n + (p.peer || '')), cur, sel, edit: p.presence.edit };
     }));
     if (T.shared) status();
   }
 
   const pres = {};
-  let presTimer = null, presAt = 0;
   function presence(patch) {
     Object.assign(pres, { nick: T.nick || null, team: tk(), teamName: T.teamName, dia: T.shared ? T.shared.id : null }, patch || {});
-    if (!T.room) return;
-    const send = () => { presTimer = null; presAt = Date.now(); T.room.presence({ ...pres }).catch(() => {}); };
-    if (presTimer) return;
-    const wait = Math.max(0, 90 - (Date.now() - presAt));
-    if (wait) presTimer = setTimeout(send, wait); else send();
+    T.room?.presence({ ...pres }).catch(() => {});
   }
   T.editing = edit => { if (T.shared) presence({ edit }); };
-  T.cursor = (x, y) => { if (T.shared) presence({ cur: x == null ? null : [Math.round(x), Math.round(y)] }); };
+  let cursorTimer, hideTimer, lastCursor = -Infinity;
+  function sendCursor() {
+    cursorTimer = null;
+    if (!T.shared || !T.room) return;
+    lastCursor = performance.now();
+    T.room.emit('cur', { t:tk(), d:T.shared.id, cur:pres.cur }).catch(() => {});
+  }
+  T.cursor = (x, y, moving) => {
+    if (!T.shared) return;
+    clearTimeout(hideTimer);
+    if (x == null) {
+      hideTimer = setTimeout(() => { pres.cur = null; sendCursor(); }, 1800);
+      return;
+    }
+    pres.cur = [Math.round(x),Math.round(y)];
+    if (moving) { clearTimeout(cursorTimer); cursorTimer = null; return; }
+    if (cursorTimer) return;
+    const wait = 45 - (performance.now()-lastCursor);
+    if (wait > 0) cursorTimer = setTimeout(sendCursor,wait); else sendCursor();
+  };
+  function onCursor({from,data}) {
+    if (!T.shared || data?.t !== tk() || data.d !== T.shared.id) return;
+    const p = cursors.get(from);
+    if (!p || data.cur === undefined) return;
+    const cur = data.cur;
+    if (cur !== null && !(Array.isArray(cur) && cur.length === 2 && cur.every(Number.isFinite))) return;
+    p.presence.cur = cur;
+    ed.updateCursor(from,cur);
+  }
   T.selection = (sel) => { if (T.shared) presence({ sel: sel && sel.type ? { type: sel.type, ids: sel.ids.slice(0, 50) } : null }); };
 
   // ---------------------------------------------------------------- live drags
@@ -150,12 +176,12 @@ export function createTeam(ed) {
     const it = livePending;
     livePending = null;
     lastMove = performance.now();
-    T.room.emit('mv', { t: tk(), d: T.shared.id, it, clock: clock + 1 }).catch(() => {});
+    T.room.emit('mv', { t: tk(), d: T.shared.id, it, cur:pres.cur, clock: clock + 1 }).catch(() => {});
   }
   T.live = (items) => {
     if (!T.shared || !T.room || T.readOnly) return;
     livePending = items.slice(0, 200);
-    const delay = 33 - (performance.now() - lastMove);
+    const delay = 20 - (performance.now() - lastMove);
     if (delay <= 0) sendMove();
     else if (!liveTimer) liveTimer = setTimeout(sendMove, delay);
   };
@@ -172,6 +198,7 @@ export function createTeam(ed) {
     if (!T.shared || m?.t !== tk() || m.d !== T.shared.id || !Array.isArray(m.it)) return;
     const it = m.it.slice(0, 200).filter(x => Array.isArray(x) && typeof x[0] === 'string' && Number.isFinite(x[1]) && Number.isFinite(x[2]));
     observeClock(m.clock);
+    onCursor(msg);
     ed.applyLive(it);
     // One fallback read after motion stops if the final broadcast never arrived.
     clearTimeout(verifyMove);
@@ -348,6 +375,7 @@ export function createTeam(ed) {
   // ---------------------------------------------------------------- open / leave
   function closeSubs() {
     clearTimeout(loadTimer);
+    clearTimeout(cursorTimer); clearTimeout(hideTimer); cursorTimer = null;
     clearTimeout(liveTimer);
     liveTimer = livePending = null;
     clearTimeout(verifyMove);
@@ -679,6 +707,7 @@ export function createTeam(ed) {
     T.db = db; T.room = room; T.ready = true;
     if (room) {
       room.onPeers((ch) => { T.peers = (ch && ch.peers) || []; renderPeers(); }, () => {});
+      room.on('cur', onCursor);
       try { const r = room.on('mv', onLive); if (r && r.catch) r.catch(() => {}); } catch { /* topic not open to this viewer */ }
       presence();
     }

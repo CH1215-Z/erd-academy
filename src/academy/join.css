@@ -250,3 +250,18 @@ body { margin: 0 }
 .adm-acc td, .adm-acc th { padding: 6px; border-bottom: 1px solid #ddd; text-align: left }
 .home-top .g-btn { white-space: nowrap; width: auto; padding: 8px 14px; background: transparent; color: #ddd; border: 1px solid #555; border-radius: 6px; cursor: pointer; font: inherit }
 .home-top .g-btn .gi { width: 18px; height: 18px }
+
+/* AI connection on the home page */
+.home-ai { max-width: 860px; padding-bottom: 48px; color: #ddd }
+.ai-lead { margin: 0 0 12px; color: #ccc }
+.ai-state { color: #7ee2a8; margin: 8px 0 } .ai-state.off { color: #aaa }
+.ai-url { display: flex; gap: 8px; margin: 10px 0 6px }
+.ai-url input { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 6px; border: 1px solid #555; background: #1c1c1e; color: #fff; font: 13px ui-monospace, Consolas, monospace }
+.ai-warn { color: #ffcf7a; font-size: 14px; margin: 4px 0 10px }
+.ai-btns { display: flex; gap: 8px; margin: 10px 0 16px }
+.home-ai .g-btn { padding: 9px 16px; border-radius: 6px; border: 1px solid #555; background: #3a3a3c; color: #fff; cursor: pointer; font: inherit; white-space: nowrap }
+.home-ai .g-btn.primary { background: #6352ea; border-color: #6352ea }
+.ai-guide { background: #303032; border: 1px solid #444; border-radius: 6px; padding: 10px 14px; margin: 8px 0 }
+.ai-guide summary { cursor: pointer; font-weight: 700; color: #fff }
+.ai-guide ol { margin: 10px 0 4px; padding-left: 20px; line-height: 1.7 }
+.ai-guide pre { white-space: pre-wrap; word-break: break-all; background: #1c1c1e; padding: 8px; border-radius: 4px; font-size: 12px }

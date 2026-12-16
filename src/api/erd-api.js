@@ -1,0 +1,312 @@
+// What an AI assistant can do with a student's ERDs, through the same server functions the
+// site uses. Runs in the erd-mcp edge function (bundled by scripts/build-mcp.mjs) and in tests.
+// The diagram format is the editor's: one stored item per table / relation / memo (model.js).
+import { importSql, exportSql } from '../sql.js';
+import { itemsOf, setItem, parseKey } from '../model.js';
+
+export const teamKey = (name) => 't' + Array.from(new TextEncoder().encode(name.trim().toLowerCase()))
+  .map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 120);
+const uid = (p) => p + Math.random().toString(36).slice(2, 9);
+const DIALECTS = ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'];
+const CARDS = ['z-n', 'oz-n', 'z-1', 'o-n', 'o-1', 'n', '1'];
+
+export class ApiError extends Error {}
+const fail = (m) => { throw new ApiError(m); };
+
+// ---------------------------------------------------------------- server access
+export function connect({ url, anonKey, fetchImpl = fetch }) {
+  const rpc = async (fn, args) => {
+    const r = await fetchImpl(`${url}/rest/v1/rpc/${fn}`, {
+      method: 'POST',
+      headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify(args),
+    });
+    const text = await r.text();
+    const body = text ? JSON.parse(text) : null;
+    if (!r.ok) {
+      const m = String(body?.message || r.status);
+      fail(m.includes('bad_key') ? 'bad_key' : m.includes('locked') ? '수업이 잠겨 있어 지금은 바꿀 수 없어요.' : m.includes('not_owner') ? '이 ERD를 바꿀 권한이 없어요.' : m.includes('too_large') ? '내용이 너무 커서 저장할 수 없어요.' : `서버 오류: ${m}`);
+    }
+    return body;
+  };
+  // open editors hear about the change and fetch it themselves
+  const announce = async (room, paths) => {
+    try {
+      await fetchImpl(`${url}/realtime/v1/api/broadcast`, {
+        method: 'POST',
+        headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: paths.map((path) => ({ topic: `erd-${room}`, event: 'doc', payload: { path, fetch: true } })) }),
+      });
+    } catch { /* editors catch up on their next refresh */ }
+  };
+  return { rpc, announce };
+}
+
+export async function session(server, key) {
+  if (!/^erd_[0-9a-f]{48}$/.test(key || '')) fail('bad_key');
+  const s = await server.rpc('ai_session', { p_key: key });
+  return { ...s, mine: '@' + s.account, groupName: `${s.group}조` };
+}
+
+// ---------------------------------------------------------------- reading and writing one ERD
+const blank = () => ({ name: '', description: '', tables: [], relations: [], memos: [], domains: [], shapes: [], links: [], msgs: [], settings: { dialect: 'mysql' } });
+
+async function listIn(server, s, team) {
+  const rows = await server.rpc('doc_list', { p_token: s.token, p_parent: `teams/${teamKey(team)}/diagrams`, p_order: 'updatedAt', p_desc: true, p_limit: 200 });
+  return (rows || []).map((r) => ({ id: r.path.slice(r.path.lastIndexOf('/') + 1), ...r.data }));
+}
+
+export async function listErds(server, s) {
+  const [mine, grp] = await Promise.all([listIn(server, s, s.mine), listIn(server, s, s.groupName)]);
+  const row = (where) => (d) => ({ erd_id: d.id, name: d.name || '이름 없는 ERD', where, tables: d.tables ?? 0, updated_by: d.updatedBy || d.createdBy || '', updated_at: d.updatedAt ? new Date(d.updatedAt).toISOString() : null });
+  return { student: s.nick, group: s.groupName, class: s.class, locked: s.locked, mine: mine.map(row('mine')), group_erds: grp.map(row('group')) };
+}
+
+export async function loadErd(server, s, id) {
+  if (!/^d[a-z0-9]{4,64}$/.test(id || '')) fail('erd_id가 올바르지 않아요. list_erds로 확인하세요.');
+  for (const [team, where] of [[s.mine, 'mine'], [s.groupName, 'group']]) {
+    const base = `teams/${teamKey(team)}/diagrams/${id}`;
+    const parent = await server.rpc('doc_get', { p_token: s.token, p_path: base });
+    if (!parent) continue;
+    const rows = await server.rpc('doc_list', { p_token: s.token, p_parent: `${base}/items`, p_limit: 2000 });
+    const d = blank();
+    // an ERD saved by the earliest version keeps everything in one field
+    if (typeof parent.data === 'string' && parent.v !== 2) { try { Object.assign(d, JSON.parse(parent.data)); } catch { /* unreadable */ } }
+    const order = new Map();
+    (rows || []).filter((r) => typeof r.data?.s === 'string')
+      .sort((a, b) => (a.data.o ?? 0) - (b.data.o ?? 0))
+      .forEach((r) => {
+        const key = r.path.slice(r.path.lastIndexOf('/') + 1);
+        order.set(key, r.data.o);
+        try { setItem(d, key, JSON.parse(r.data.s)); } catch { /* skip a broken item */ }
+      });
+    if (!d.name) d.name = parent.name || '';
+    return { d, parent, base, where, team, before: itemsOf(d), order };
+  }
+  fail('그 ERD를 찾지 못했어요. 내 ERD나 우리 조 ERD만 열 수 있어요.');
+}
+
+export async function saveErd(server, s, e) {
+  if (s.locked) fail('수업이 잠겨 있어 지금은 바꿀 수 없어요.');
+  const after = itemsOf(e.d);
+  const now = Date.now();
+  const writes = [], gone = [];
+  let n = 0;
+  for (const [key, L] of after) {
+    if (e.before.get(key) === L) continue;
+    writes.push([key, { s: L, rev: `ai:${now}:${++n}`, prev: '', clock: now, k: key.split('~')[0], by: `${s.nick} · AI`, at: now, c: 'ai', o: e.order.get(key) ?? now + n }]);
+  }
+  for (const key of e.before.keys()) if (!after.has(key)) gone.push(key);
+  const paths = [];
+  const jobs = [
+    ...writes.map(([key, data]) => () => server.rpc('doc_set', { p_token: s.token, p_path: `${e.base}/items/${key}`, p_data: data }).then(() => paths.push(`${e.base}/items/${key}`))),
+    ...gone.map((key) => () => server.rpc('doc_delete', { p_token: s.token, p_path: `${e.base}/items/${key}` }).then(() => paths.push(`${e.base}/items/${key}`))),
+  ];
+  const run = async () => { while (jobs.length) await jobs.shift()(); };
+  await Promise.all(Array.from({ length: 6 }, run));
+  const meta = { ...e.parent, name: String(e.d.name || '이름 없는 ERD').slice(0, 120), tables: e.d.tables.length, shapes: (e.d.shapes || []).length, updatedBy: `${s.nick} · AI`, updatedAt: now, client: 'ai', v: 2 };
+  delete meta.data;
+  await server.rpc('doc_set', { p_token: s.token, p_path: e.base, p_data: meta });
+  paths.push(e.base);
+  await server.announce(s.room, paths);
+  e.before = after;
+  return { changed: writes.length, removed: gone.length };
+}
+
+export async function createErd(server, s, name, where) {
+  if (s.locked) fail('수업이 잠겨 있어 지금은 만들 수 없어요.');
+  const team = where === 'group' ? s.groupName : s.mine;
+  const id = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const base = `teams/${teamKey(team)}/diagrams/${id}`;
+  const now = Date.now();
+  const parent = { createdBy: s.nick, name: String(name || '이름 없는 ERD').slice(0, 120), tables: 0, shapes: 0, updatedBy: `${s.nick} · AI`, updatedAt: now, client: 'ai', v: 2 };
+  await server.rpc('doc_set', { p_token: s.token, p_path: base, p_data: parent });
+  const d = blank();
+  d.name = parent.name;
+  return { d, parent, base, where: where === 'group' ? 'group' : 'mine', team, before: new Map(), order: new Map(), id };
+}
+
+// ---------------------------------------------------------------- the ERD as an AI reads it
+const colView = (d, t, c) => {
+  const out = { name: c.physical, logical: c.logical, type: (c.domainId && d.domains.find((x) => x.id === c.domainId)?.type) || c.type || '' };
+  if (c.pk) out.pk = true;
+  if (c.nn) out.not_null = true;
+  if (c.uq) out.unique = true;
+  if (c.ai) out.auto_increment = true;
+  if (c.def) out.default = c.def;
+  if (c.comment) out.comment = c.comment;
+  return out;
+};
+export function view(e, id) {
+  const { d } = e;
+  const tname = (tid) => d.tables.find((t) => t.id === tid)?.physical;
+  const cname = (tid, cid) => d.tables.find((t) => t.id === tid)?.columns.find((c) => c.id === cid)?.physical;
+  return {
+    erd_id: id, name: d.name, where: e.where, dialect: d.settings?.dialect || 'mysql',
+    tables: d.tables.map((t) => ({ name: t.physical, logical: t.logical, ...(t.comment ? { comment: t.comment } : {}), columns: t.columns.map((c) => colView(d, t, c)) })),
+    relations: d.relations.map((r) => ({ parent: tname(r.from), child: tname(r.to), identifying: !!r.identifying, cardinality: r.card || 'z-n',
+      columns: r.cols.map((p) => ({ parent: cname(r.from, p.parent), child: cname(r.to, p.child) })) })),
+    memos: d.memos.map((m) => m.text || ''),
+  };
+}
+
+// ---------------------------------------------------------------- changing it
+const tableByName = (d, n) => d.tables.find((t) => t.physical.toLowerCase() === String(n || '').toLowerCase())
+  || d.tables.find((t) => (t.logical || '').toLowerCase() === String(n || '').toLowerCase());
+const needTable = (d, n) => tableByName(d, n) || fail(`테이블 "${n}"이(가) 없어요.`);
+const colByName = (t, n) => t.columns.find((c) => c.physical.toLowerCase() === String(n || '').toLowerCase())
+  || t.columns.find((c) => (c.logical || '').toLowerCase() === String(n || '').toLowerCase());
+const needCol = (t, n) => colByName(t, n) || fail(`${t.physical}에 컬럼 "${n}"이(가) 없어요.`);
+const tableW = (t) => Math.min(560, Math.max(240, 120 + 7 * Math.max(10, ...t.columns.map((c) => (c.logical || '').length + c.physical.length + (c.type || '').length))));
+const tableH = (t) => 44 + Math.max(1, t.columns.length) * 22;
+const bottomOf = (d, skip) => d.tables.filter((t) => !skip.has(t)).reduce((m, t) => Math.max(m, t.y + tableH(t)), 0);
+
+// lay new tables on a grid under what is there, so nothing overlaps
+function place(d, list) {
+  if (!list.length) return;
+  const startY = d.tables.length > list.length ? bottomOf(d, new Set(list)) + 80 : 40;
+  const perRow = Math.max(3, Math.ceil(Math.sqrt(list.length)));
+  const colW = [], rowH = [];
+  list.forEach((t, i) => {
+    colW[i % perRow] = Math.max(colW[i % perRow] || 0, tableW(t));
+    rowH[Math.floor(i / perRow)] = Math.max(rowH[Math.floor(i / perRow)] || 0, tableH(t));
+  });
+  list.forEach((t, i) => {
+    const c = i % perRow, r = Math.floor(i / perRow);
+    t.x = 40 + colW.slice(0, c).reduce((a, b) => a + b + 60, 0);
+    t.y = startY + rowH.slice(0, r).reduce((a, b) => a + b + 60, 0);
+  });
+}
+
+// SQL in, the editor's own import rules: comments stay comments, a key inherited into the child's
+// key makes the relation identifying, every relation starts 0..N. In merge mode a table of the same
+// name is replaced in place and keeps the relations to tables the script does not mention.
+export function applySql(d, sql, mode = 'merge') {
+  const res = importSql(String(sql || ''));
+  if (!res.tables.length) fail('CREATE TABLE 문을 찾지 못했어요.');
+  if (mode === 'replace') { d.tables = []; d.relations = []; d.memos = []; }
+  if (res.dialect && (mode === 'replace' || !d.tables.length)) d.settings.dialect = res.dialect;
+  const created = {}, fresh = [], keptRel = [];
+  for (const it of res.tables) {
+    const name = it.physical;
+    const old = d.tables.find((t) => t.physical.toLowerCase() === name.toLowerCase());
+    const t = { id: uid('t'), logical: name, physical: name, comment: it.comment || '', color: 'default', x: 40, y: 40,
+      columns: it.columns.map((c) => ({ id: uid('c'), domainId: '', ...c, logical: c.physical })) };
+    if (old) {
+      t.x = old.x; t.y = old.y; t.color = old.color; t.logical = old.logical !== old.physical ? old.logical : t.logical;
+      for (const c of t.columns) { const oc = colByName(old, c.physical); if (oc && oc.logical && oc.logical !== oc.physical) c.logical = oc.logical; }
+      // relations to tables outside the script are kept by column name
+      for (const r of d.relations) if (r.from === old.id || r.to === old.id) keptRel.push({ r, old });
+      d.relations = d.relations.filter((r) => r.from !== old.id && r.to !== old.id);
+      d.tables = d.tables.filter((x) => x !== old);
+    } else fresh.push(t);
+    d.tables.push(t);
+    created[name.toLowerCase()] = t;
+  }
+  const findT = (n) => created[n.toLowerCase()] || tableByName(d, n);
+  const identFk = new Map();
+  for (const fk of res.fks) {
+    const parent = findT(fk.parent), child = findT(fk.child);
+    if (!parent || !child) continue;
+    const pcols = fk.pcols ? fk.pcols.map((n) => colByName(parent, n)) : parent.columns.filter((c) => c.pk);
+    const ccols = fk.cols.map((n) => colByName(child, n));
+    if (pcols.some((x) => !x) || ccols.some((x) => !x) || !pcols.length) continue;
+    pcols.forEach((pc) => { pc.pk = true; });
+    const identifying = parent !== child && ccols.every((c) => c.pk);
+    if (identifying) identFk.set(child, [...(identFk.get(child) || []), ...ccols]);
+    d.relations.push({ id: uid('r'), from: parent.id, to: child.id, card: 'z-n', identifying, cols: pcols.map((pc, i) => ({ parent: pc.id, child: ccols[i].id })) });
+  }
+  for (const { r, old } of keptRel) {
+    const swap = (tid) => (tid === old.id ? created[old.physical.toLowerCase()] : d.tables.find((t) => t.id === tid));
+    const p = swap(r.from), c = swap(r.to);
+    if (!p || !c || d.relations.some((x) => x.from === p.id && x.to === c.id)) continue;
+    const oldP = r.from === old.id ? old : p, oldC = r.to === old.id ? old : c;
+    const cols = r.cols.map((x) => ({ parent: colByName(p, oldP.columns.find((k) => k.id === x.parent)?.physical)?.id, child: colByName(c, oldC.columns.find((k) => k.id === x.child)?.physical)?.id }));
+    if (cols.some((x) => !x.parent || !x.child)) continue;
+    d.relations.push({ ...r, id: uid('r'), from: p.id, to: c.id, cols });
+  }
+  for (const [t, fkCols] of identFk) {
+    const own = t.columns.filter((c) => c.pk && !fkCols.includes(c));
+    const inherited = t.columns.filter((c) => c.pk && fkCols.includes(c));
+    t.columns = [...own, ...inherited, ...t.columns.filter((c) => !c.pk)];
+  }
+  place(d, fresh);
+  return { tables: res.tables.length, relations: res.fks.length, new_tables: fresh.map((t) => t.physical), skipped: res.warnings.length };
+}
+
+const colFields = (c, o) => {
+  if (o.name != null) c.physical = String(o.name);
+  if (o.logical != null) c.logical = String(o.logical);
+  if (o.type != null) { c.type = String(o.type); c.domainId = ''; }
+  if (o.pk != null) c.pk = !!o.pk;
+  if (o.not_null != null) c.nn = !!o.not_null;
+  if (o.unique != null) c.uq = !!o.unique;
+  if (o.auto_increment != null) c.ai = !!o.auto_increment;
+  if (o.default != null) c.def = String(o.default);
+  if (o.comment != null) c.comment = String(o.comment);
+  if (c.pk) c.nn = true;
+};
+
+export function applyOps(d, ops) {
+  if (!Array.isArray(ops) || !ops.length) fail('operations가 비어 있어요.');
+  const done = [];
+  for (const o of ops) {
+    switch (o.op) {
+      case 'rename_erd': d.name = String(o.name || d.name); break;
+      case 'update_table': {
+        const t = needTable(d, o.table);
+        if (o.name != null) t.physical = String(o.name);
+        if (o.logical != null) t.logical = String(o.logical);
+        if (o.comment != null) t.comment = String(o.comment);
+        break;
+      }
+      case 'remove_table': {
+        const t = needTable(d, o.table);
+        d.tables = d.tables.filter((x) => x !== t);
+        d.relations = d.relations.filter((r) => r.from !== t.id && r.to !== t.id);
+        break;
+      }
+      case 'add_column': {
+        const t = needTable(d, o.table);
+        if (!o.name) fail('add_column에는 name이 필요해요.');
+        if (colByName(t, o.name)) fail(`${t.physical}에 이미 ${o.name} 컬럼이 있어요.`);
+        const c = { id: uid('c'), physical: String(o.name), logical: String(o.logical || o.name), type: String(o.type || 'VARCHAR(50)'), domainId: '', pk: false, nn: false, uq: false, ai: false, def: '', comment: '' };
+        colFields(c, { ...o, name: undefined });
+        const after = o.after ? t.columns.indexOf(needCol(t, o.after)) + 1 : c.pk ? t.columns.filter((x) => x.pk).length : t.columns.length;
+        t.columns.splice(after, 0, c);
+        break;
+      }
+      case 'update_column': colFields(needCol(needTable(d, o.table), o.column), o); break;
+      case 'remove_column': {
+        const t = needTable(d, o.table), c = needCol(t, o.column);
+        if (d.relations.some((r) => r.cols.some((p) => p.parent === c.id || p.child === c.id))) fail(`${t.physical}.${c.physical}은(는) 관계에 쓰이고 있어요. 먼저 remove_relation을 하세요.`);
+        t.columns = t.columns.filter((x) => x !== c);
+        break;
+      }
+      case 'set_relation': case 'remove_relation': {
+        const p = needTable(d, o.parent), c = needTable(d, o.child);
+        const r = d.relations.find((x) => x.from === p.id && x.to === c.id) || fail(`${p.physical} → ${c.physical} 관계가 없어요. 관계는 import_sql의 FOREIGN KEY로 만드세요.`);
+        if (o.op === 'remove_relation') { d.relations = d.relations.filter((x) => x !== r); break; }
+        if (o.identifying != null) r.identifying = !!o.identifying;
+        if (o.cardinality != null) { if (!CARDS.includes(o.cardinality)) fail(`cardinality는 ${CARDS.join(', ')} 중 하나예요.`); r.card = o.cardinality; }
+        break;
+      }
+      case 'add_memo': d.memos.push({ id: uid('m'), x: 40, y: bottomOf(d, new Set()) + 60, w: 260, h: 140, color: 'yellow', text: String(o.text || '') }); break;
+      case 'comments_to_logical': {
+        const list = o.table ? [needTable(d, o.table)] : d.tables;
+        for (const t of list) for (const c of t.columns) { const m = String(c.comment || '').split(/\r?\n/)[0].trim(); if (m) c.logical = m; }
+        break;
+      }
+      case 'set_dialect': if (!DIALECTS.includes(o.dialect)) fail(`dialect는 ${DIALECTS.join(', ')} 중 하나예요.`); d.settings.dialect = o.dialect; break;
+      default: fail(`모르는 op: ${o.op}`);
+    }
+    done.push(o.op);
+  }
+  return done;
+}
+
+export function sqlOf(e, dialect) {
+  const dl = DIALECTS.includes(dialect) ? dialect : e.d.settings?.dialect || 'mysql';
+  return exportSql(e.d, dl);
+}
+export { parseKey };

@@ -1,0 +1,127 @@
+// A Model Context Protocol server over plain HTTP (the "streamable HTTP" transport, answered with
+// JSON, no sessions), so Claude, ChatGPT and Gemini can all add it as a connector by URL.
+// The student's AI key is part of that URL (…/erd-mcp/erd_…) or an Authorization: Bearer header.
+import { ApiError, connect, session, listErds, loadErd, saveErd, createErd, view, applySql, applyOps, sqlOf } from './erd-api.js';
+
+const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const INSTRUCTIONS = `ERD 아카데미의 학생 ERD를 읽고 고치는 도구입니다. 이 연결은 한 학생 계정으로 동작하며, 그 학생의 "내 ERD"와 "우리 조 ERD"만 다룹니다.
+- 먼저 list_erds로 erd_id를 확인하고, get_erd로 테이블·컬럼·관계를 읽으세요.
+- 테이블이나 관계(외래키)를 새로 만들거나 크게 바꿀 때는 CREATE TABLE ... FOREIGN KEY가 담긴 SQL을 import_sql(mode: merge)로 보내세요. 같은 이름의 테이블은 자리를 유지한 채 바뀝니다.
+- 이름·타입·주석 같은 작은 수정과 삭제는 edit_erd를 쓰세요.
+- 바꾸기 전에 무엇을 바꿀지 학생에게 짧게 알려 주세요. 편집기를 열어 둔 사람에게는 바뀐 내용이 바로 보입니다.`;
+
+const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
+const TOOLS = [
+  { name: 'list_erds', title: 'ERD 목록', description: '이 학생의 내 ERD와 우리 조 ERD 목록(erd_id, 이름, 테이블 수, 수정 시각)을 보여 줍니다.',
+    inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+  { name: 'get_erd', title: 'ERD 읽기', description: 'ERD 하나의 테이블, 컬럼(물리명·논리명·타입·PK·NOT NULL·주석), 관계(부모·자식·식별 여부·카디널리티), 메모를 JSON으로 돌려줍니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('list_erds에서 받은 id') }, required: ['erd_id'] }, annotations: { readOnlyHint: true } },
+  { name: 'export_sql', title: 'SQL로 내보내기', description: 'ERD를 CREATE TABLE SQL(DDL)로 만듭니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), dialect: str('데이터베이스 종류 (기본: ERD 설정값)', { enum: ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'] }) }, required: ['erd_id'] },
+    annotations: { readOnlyHint: true } },
+  { name: 'create_erd', title: '새 ERD 만들기', description: '새 ERD를 만듭니다. sql을 주면 그 CREATE TABLE 문으로 테이블과 관계까지 채웁니다.',
+    inputSchema: { type: 'object', properties: { name: str('ERD 이름'), where: str('mine = 내 ERD, group = 우리 조 ERD (기본 mine)', { enum: ['mine', 'group'] }), sql: str('선택: CREATE TABLE 문들') }, required: ['name'] } },
+  { name: 'import_sql', title: 'SQL 가져오기', description: 'CREATE TABLE / ALTER TABLE ... FOREIGN KEY / COMMENT 문을 ERD에 반영합니다. merge(기본)는 같은 이름 테이블을 바꾸고 새 테이블을 더하며, replace는 전부 지우고 SQL대로 다시 만듭니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), sql: str('SQL 문'), mode: str('merge 또는 replace', { enum: ['merge', 'replace'] }) }, required: ['erd_id', 'sql'] },
+    annotations: { destructiveHint: true } },
+  { name: 'edit_erd', title: 'ERD 고치기', description: `작은 수정 여러 개를 한 번에 합니다. operations의 각 항목은 op와 값으로 이뤄집니다:
+rename_erd{name} · update_table{table, name?, logical?, comment?} · remove_table{table} ·
+add_column{table, name, type, logical?, pk?, not_null?, unique?, auto_increment?, default?, comment?, after?} ·
+update_column{table, column, name?, logical?, type?, pk?, not_null?, unique?, auto_increment?, default?, comment?} · remove_column{table, column} ·
+set_relation{parent, child, identifying?, cardinality?(z-n, oz-n, z-1, o-n, o-1, n, 1)} · remove_relation{parent, child} ·
+add_memo{text} · comments_to_logical{table?} · set_dialect{dialect}.
+table·column에는 물리명이나 논리명을 씁니다. 새 관계는 import_sql로 만드세요.`,
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), operations: { type: 'array', items: { type: 'object', properties: { op: str('작업 이름') }, required: ['op'], additionalProperties: true } } }, required: ['erd_id', 'operations'] },
+    annotations: { destructiveHint: true } },
+];
+
+const json = (body, status = 200, extra = {}) => new Response(body == null ? null : JSON.stringify(body), {
+  status, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', ...extra },
+});
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, GET, DELETE, OPTIONS', 'Access-Control-Allow-Headers': '*', 'Access-Control-Expose-Headers': 'Mcp-Session-Id' };
+
+const text = (value) => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 1) }] });
+
+async function callTool(server, key, name, a = {}) {
+  const s = await session(server, key);
+  switch (name) {
+    case 'list_erds': return text(await listErds(server, s));
+    case 'get_erd': return text(view(await loadErd(server, s, a.erd_id), a.erd_id));
+    case 'export_sql': return text(sqlOf(await loadErd(server, s, a.erd_id), a.dialect));
+    case 'create_erd': {
+      const e = await createErd(server, s, a.name, a.where);
+      const info = a.sql ? applySql(e.d, a.sql, 'replace') : null;
+      if (info) await saveErd(server, s, e);
+      return text({ erd_id: e.id, name: e.d.name, where: e.where, ...(info ? { imported: info } : {}) });
+    }
+    case 'import_sql': {
+      const e = await loadErd(server, s, a.erd_id);
+      const info = applySql(e.d, a.sql, a.mode === 'replace' ? 'replace' : 'merge');
+      return text({ ...info, saved: await saveErd(server, s, e) });
+    }
+    case 'edit_erd': {
+      const e = await loadErd(server, s, a.erd_id);
+      const done = applyOps(e.d, a.operations);
+      return text({ done, saved: await saveErd(server, s, e) });
+    }
+    default: throw new ApiError(`모르는 도구: ${name}`);
+  }
+}
+
+async function answer(server, key, msg) {
+  const { id, method, params = {} } = msg || {};
+  if (id === undefined || id === null) return null; // a notification
+  const ok = (result) => ({ jsonrpc: '2.0', id, result });
+  const err = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
+  try {
+    switch (method) {
+      case 'initialize':
+        return ok({ protocolVersion: VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : VERSIONS[0],
+          capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'erd-academy', title: 'ERD 아카데미', version: '1.0.0' }, instructions: INSTRUCTIONS });
+      case 'ping': return ok({});
+      case 'tools/list': return ok({ tools: TOOLS });
+      case 'resources/list': return ok({ resources: [] });
+      case 'prompts/list': return ok({ prompts: [] });
+      case 'tools/call':
+        try { return ok(await callTool(server, key, params.name, params.arguments || {})); } catch (e) {
+          if (!(e instanceof ApiError)) throw e;
+          const m = e.message === 'bad_key' ? 'AI 연결 키가 맞지 않거나 취소되었어요. ERD 아카데미 홈의 "AI 연결"에서 새 주소를 받아 커넥터를 다시 연결하세요.' : e.message;
+          return ok({ ...text(m), isError: true });
+        }
+      default: return err(-32601, `Method not found: ${method}`);
+    }
+  } catch (e) {
+    return err(-32603, `서버 오류: ${e.message}`);
+  }
+}
+
+const keyFrom = (req) => {
+  const u = new URL(req.url);
+  const seg = u.pathname.split('/').find((x) => /^erd_[0-9a-f]{48}$/.test(x));
+  const bearer = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  return seg || u.searchParams.get('key') || (/^erd_/.test(bearer) ? bearer : '');
+};
+
+export function createHandler(config) {
+  const server = connect(config);
+  return async (req) => {
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+    if (req.method === 'GET') {
+      // no server-to-client stream; a browser visit gets a short note
+      if ((req.headers.get('accept') || '').includes('text/event-stream')) return new Response(null, { status: 405, headers: { ...CORS, Allow: 'POST' } });
+      return new Response('ERD 아카데미 MCP 서버입니다. 이 주소를 AI의 커넥터(MCP 서버)로 추가하세요.', { headers: { 'Content-Type': 'text/plain; charset=utf-8', ...CORS } });
+    }
+    if (req.method === 'DELETE') return new Response(null, { status: 204, headers: CORS });
+    if (req.method !== 'POST') return new Response(null, { status: 405, headers: { ...CORS, Allow: 'POST' } });
+    const key = keyFrom(req);
+    let body;
+    try { body = await req.json(); } catch { return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400); }
+    if (!key) return json({ jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32001, message: 'AI 연결 키가 없어요. 주소 끝에 /erd_… 키를 붙이세요.' } }, 401);
+    if (Array.isArray(body)) {
+      const out = (await Promise.all(body.map((m) => answer(server, key, m)))).filter(Boolean);
+      return out.length ? json(out) : new Response(null, { status: 202, headers: CORS });
+    }
+    const out = await answer(server, key, body);
+    return out ? json(out) : new Response(null, { status: 202, headers: CORS });
+  };
+}

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "test": "playwright test",
-    "build": "vite build && node -e \"require('fs').writeFileSync('docs/.nojekyll','')\""
+    "build": "node scripts/build-mcp.mjs && vite build && node -e \"require('fs').writeFileSync('docs/.nojekyll','')\""
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",

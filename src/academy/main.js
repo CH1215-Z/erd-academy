@@ -137,7 +137,9 @@ function homeScreen(s, note) {
         <div class="home-grid" id="hGroup"><p class="home-empty">불러오는 중…</p></div></section>
       <section class="home-sec"><h2>MY ERD <button class="home-add" data-h="new" data-team="${esc(mine)}" title="새 ERD"${s.locked ? ' disabled' : ''}>${icon('plus')}</button></h2>
         <div class="home-grid" id="hMine"><p class="home-empty">불러오는 중…</p></div></section>
+      <section class="home-sec"><h2>AI 연결</h2><div class="home-ai" id="hAi"><p class="home-empty">불러오는 중…</p></div></section>
     </div>`);
+  wireAi(el.querySelector('#hAi'), s);
   el.classList.add('home-screen');
   const card = (d, team, own) => `<div class="home-card" data-h="open" data-team="${esc(team)}" data-id="${esc(d.id)}" tabindex="0" role="button" aria-label="${esc(d.name || '이름 없는 ERD')} 열기">
       <div class="home-thumb">${d.thumb ? `<img src="${esc(d.thumb)}" alt="">` : `${icon('table')}<span>${Number(d.tables) || 0}개 테이블</span>`}</div>
@@ -183,6 +185,56 @@ function homeScreen(s, note) {
       try { await rpc('my_erd_delete', { p_token: s.token, p_id: b.dataset.id }); lists.mine = lists.mine.filter((d) => d.id !== b.dataset.id); fill(); }
       catch { alertOnce('삭제하지 못했어요. 잠시 뒤 다시 시도하세요.'); }
     }
+  });
+}
+
+// ---------------------------------------------------------------- AI connection (MCP)
+const MCP_BASE = 'https://ryopsvadirmbvxclbgve.supabase.co/functions/v1/erd-mcp/';
+const AI_GUIDE = (url) => `
+  <details class="ai-guide"><summary>Claude에 연결하기</summary><ol>
+    <li>claude.ai → <b>설정</b> → <b>커넥터</b> → <b>사용자 지정 커넥터 추가</b></li>
+    <li>이름은 <b>ERD 아카데미</b>, URL에는 연결 주소를 붙여 넣고 추가</li>
+    <li>대화창의 도구(＋) 메뉴에서 ERD 아카데미를 켜고 "내 ERD 목록 보여 줘"라고 말해 보세요</li></ol></details>
+  <details class="ai-guide"><summary>ChatGPT에 연결하기</summary><ol>
+    <li>chatgpt.com → <b>설정</b> → <b>앱(커넥터)</b> → <b>고급 설정</b>에서 <b>개발자 모드</b> 켜기 (유료 플랜이 필요할 수 있어요)</li>
+    <li><b>앱 만들기</b>: 이름 <b>ERD 아카데미</b>, MCP 서버 URL에 연결 주소, 인증은 <b>인증 없음</b></li>
+    <li>대화창 ＋ → 개발자 모드에서 ERD 아카데미를 켜고 사용하세요</li></ol></details>
+  <details class="ai-guide"><summary>Gemini에 연결하기</summary><ol>
+    <li>gemini.google.com → <b>설정</b> → <b>앱(연결된 앱)</b> → <b>맞춤 앱 추가</b>에 연결 주소를 MCP 서버 URL로 넣기 (계정·지역에 따라 아직 안 보일 수 있어요)</li>
+    <li>Gemini CLI라면 <code>~/.gemini/settings.json</code>에 아래처럼 넣으세요<pre>{ "mcpServers": { "erd-academy": { "httpUrl": "${esc(url || '연결 주소')}" } } }</pre></li></ol></details>`;
+
+function wireAi(box, s) {
+  let shown = null; // the address is shown once, right after it is made
+  const draw = (info) => {
+    const when2 = (t) => (t ? new Date(t).toLocaleString('ko-KR') : '아직 없음');
+    box.innerHTML = `
+      <p class="ai-lead">Claude · ChatGPT · Gemini에게 "내 쇼핑몰 ERD에 주문 테이블 추가해 줘"처럼 말하면 내 ERD와 우리 조 ERD를 직접 읽고 고치게 할 수 있어요.</p>
+      ${shown ? `<div class="ai-url"><input id="aiUrl" readonly value="${esc(shown)}"><button class="g-btn primary" data-ai="copy">복사</button></div>
+        <p class="ai-warn">이 주소는 비밀번호와 같아요. 다른 사람에게 보여 주지 마세요. 이 화면을 벗어나면 다시 볼 수 없고, 잊어버리면 새 주소를 만들면 돼요(예전 주소는 끊겨요).</p>`
+        : info.exists ? `<p class="ai-state">● 연결 주소 있음 · 만든 때 ${esc(when2(info.created))} · 마지막 사용 ${esc(when2(info.used))}</p>`
+          : '<p class="ai-state off">아직 연결 주소가 없어요.</p>'}
+      <div class="ai-btns">
+        <button class="g-btn${info.exists ? '' : ' primary'}" data-ai="new">${info.exists ? '새 연결 주소 만들기' : '연결 주소 만들기'}</button>
+        ${info.exists ? '<button class="g-btn" data-ai="off">연결 끊기</button>' : ''}
+      </div>
+      ${AI_GUIDE(shown)}`;
+  };
+  const load = async () => { try { draw(await rpc('ai_key_info', { p_token: s.token })); } catch { box.innerHTML = '<p class="home-empty">AI 연결 정보를 불러오지 못했어요.</p>'; } };
+  load();
+  box.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-ai]');
+    if (!b) return;
+    if (b.dataset.ai === 'copy') {
+      const inp = box.querySelector('#aiUrl'); inp.select();
+      try { await navigator.clipboard.writeText(inp.value); b.textContent = '복사됨'; } catch { document.execCommand('copy'); b.textContent = '복사됨'; }
+      return;
+    }
+    b.disabled = true;
+    try {
+      if (b.dataset.ai === 'new') { shown = MCP_BASE + (await rpc('ai_key_new', { p_token: s.token })).key; }
+      else { await rpc('ai_key_revoke', { p_token: s.token }); shown = null; }
+      await load();
+    } catch { b.disabled = false; alertOnce('잠시 뒤 다시 시도하세요.'); }
   });
 }
 

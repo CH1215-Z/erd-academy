@@ -29,6 +29,9 @@ function server(page) {
         result = own(a.p_parent) ? [...docs].filter(([k]) => k.slice(0, k.lastIndexOf('/')) === a.p_parent).map(([path, data]) => ({ path, data }))
           .sort((x, y) => (y.data.updatedAt || 0) - (x.data.updatedAt || 0)) : [];
         break;
+      case 'ai_key_info': result = { exists: !!me?.key, created: me?.key ? '2026-12-16T00:00:00Z' : null, used: null }; break;
+      case 'ai_key_new': me.key = 'erd_' + 'ab'.repeat(24); result = { key: me.key }; break;
+      case 'ai_key_revoke': delete me.key; break;
       case 'my_erd_delete': {
         const p = `teams/${personal(me.id)}/diagrams/${a.p_id}`;
         for (const k of [...docs.keys()]) if (k === p || k.startsWith(p + '/')) docs.delete(k);
@@ -100,4 +103,19 @@ test('a group ERD is made in the group and opens from the group list', async ({ 
   await expect(page.locator('#hGroup .home-del')).toHaveCount(0);
   await page.click('#hGroup .home-card');
   await expect(page.locator('#leftbar')).toBeVisible();
+});
+
+test('the home page makes an AI connection address and shows how to add it', async ({ page }) => {
+  await login(page, '최학생', '2222', 1);
+  await expect(page.locator('#hAi')).toContainText('아직 연결 주소가 없어요');
+  await page.click('[data-ai=new]');
+  await expect(page.locator('#aiUrl')).toHaveValue(/\/functions\/v1\/erd-mcp\/erd_[0-9a-f]{48}$/);
+  await expect(page.locator('.ai-guide summary')).toHaveText(['Claude에 연결하기', 'ChatGPT에 연결하기', 'Gemini에 연결하기']);
+  await expect(page.locator('.ai-guide pre')).toContainText('erd-mcp/erd_');
+  // after leaving and coming back the address is no longer shown, only that it exists
+  await page.reload();
+  await expect(page.locator('#hAi')).toContainText('연결 주소 있음');
+  await expect(page.locator('#aiUrl')).toHaveCount(0);
+  await page.click('[data-ai=off]');
+  await expect(page.locator('#hAi')).toContainText('아직 연결 주소가 없어요');
 });

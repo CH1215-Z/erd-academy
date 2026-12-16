@@ -21,3 +21,17 @@ values ('수업 이름', 'CODE123', extensions.crypt('관리자비밀번호', ex
 조 ERD는 `teams/<"N조"의 키>/...`, 내 ERD는 `teams/<"@계정id"의 키>/...`에 저장되고,
 내 ERD 경로(`teams/t40…`)는 서버가 그 계정만 읽고 쓰게 막습니다.
 마이그레이션: `migrations/20261216_accounts.sql`
+
+## AI connection (MCP server `erd-mcp`)
+
+Students make a connection address on the home page ("AI 연결"). It looks like
+`https://ryopsvadirmbvxclbgve.supabase.co/functions/v1/erd-mcp/erd_…`, and they add it to Claude
+(custom connector), ChatGPT (developer mode app, no authentication) or Gemini (custom app, or
+`httpUrl` in Gemini CLI). Only a hash of the key is stored (`ai_keys`). A new address cancels the old
+one, and "everyone out" on the teacher page ends every AI connection.
+
+The server code lives in `src/api` and is tested in `tests/mcp.spec.js`. `npm run build` bundles it
+into `docs/mcp/erd-mcp.<hash>.js`. To deploy a change:
+1. build, commit, and push;
+2. `ERD_MCP_COMMIT=<pushed commit> node scripts/build-mcp.mjs` (points `index.ts` at that commit via jsDelivr);
+3. deploy `supabase/functions/erd-mcp/index.ts` with JWT verification off (the key in the URL is the check).

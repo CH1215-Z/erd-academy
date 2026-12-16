@@ -1,4 +1,5 @@
 // Draws a diagram: tables and memos as HTML, relations as SVG with crow's-foot ends.
+import { avoidTables } from './route.js';
 
 const originalThemes = {
   default: { head: '#191919', body: '#2c2c2c', pk: '#432b17', mini: '#141414' },
@@ -214,7 +215,7 @@ export function relationPath(d, rel, rects, idx = 0, ports = connectionPorts(d.r
   if (p.dx === -c.dx && p.dy === -c.dy) {
     const along = Math.abs(start[p.dx ? 0 : 1]-end[p.dx ? 0 : 1]);
     const across = Math.abs(p.at-c.at);
-    if (across < 1) return {pts:[start,end],pDir,cDir};
+    if (across < 1) return avoidTables({pts:[start,end],pDir,cDir},pDir,cDir,rects,rel.from,rel.to);
     ps = cs = Math.min(along/2, Math.max(22,(along-across)/2));
   } else {
     const width = Math.abs(start[0]-end[0]), height = Math.abs(start[1]-end[1]);
@@ -222,7 +223,7 @@ export function relationPath(d, rel, rects, idx = 0, ports = connectionPorts(d.r
     ps = width-diagonal;
     cs = height-diagonal;
   }
-  return {pts:[start,pointOnEdge(p,ps),pointOnEdge(c,cs),end],pDir,cDir};
+  return avoidTables({pts:[start,pointOnEdge(p,ps),pointOnEdge(c,cs),end],pDir,cDir},pDir,cDir,rects,rel.from,rel.to);
 }
 
 function markerSvg(kind, p, u, color, canvasBg) {

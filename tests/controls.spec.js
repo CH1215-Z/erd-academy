@@ -380,7 +380,7 @@ test('live row preview follows pointer, shifts neighbours and cancels',async ({p
 });
 test('table colour grid, compact buttons and undo',async ({page})=>{
   const t = await entity(page,'members');
-  expect((await page.locator('.tt-r').boundingBox()).width).toBe(83);
+  expect((await page.locator('.tt-r').boundingBox()).width).toBe(104);
   await page.click('[data-tt=color]');
   const colors = page.locator('.tt-pop button');
   await expect(colors).toHaveCount(36);

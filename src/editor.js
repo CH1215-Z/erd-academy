@@ -1154,7 +1154,7 @@ function renderTableTools() {
   let html = `<div class="tt-bar tt-l" style="left:${r.x}px;top:${r.y - 22}px">
 <button class="tt-b tt-pk" data-tt="addpk" title="기본키 컬럼 추가">${TT_ICON('add')}</button><button class="tt-b tt-col" data-tt="addcol" title="컬럼 추가">${TT_ICON('add')}</button></div>
 <div class="tt-bar tt-r" style="left:${r.x + r.w}px;top:${r.y - 22}px">
-<button class="tt-b" data-tt="dup" title="테이블 복제">${TT_ICON('content_copy')}</button><button class="tt-b" data-tt="color" title="색상">${TT_ICON('palette')}</button><button class="tt-b" data-tt="info" title="속성">${TT_ICON('info')}</button><button class="tt-b" data-tt="del" title="테이블 삭제">${TT_ICON('delete')}</button></div>
+<button class="tt-b" data-tt="cmt2log" title="주석을 논리명으로">${TT_ICON('subtitles')}</button><button class="tt-b" data-tt="dup" title="테이블 복제">${TT_ICON('content_copy')}</button><button class="tt-b" data-tt="color" title="색상">${TT_ICON('palette')}</button><button class="tt-b" data-tt="info" title="속성">${TT_ICON('info')}</button><button class="tt-b" data-tt="del" title="테이블 삭제">${TT_ICON('delete')}</button></div>
 <div class="tlink" data-tlink="${esc(t.id)}" style="left:${r.x + r.w - 9}px;top:${r.y + Math.min(r.h / 2, 60) - 9}px" title="끌어서 다른 테이블에 놓으면 관계 만들기 (이 테이블이 부모)">${TT_ICON('link')}</div>`;
   if (selCol && r.rows[selCol.c] != null) {
     const y = r.y + r.rows[selCol.c];
@@ -1332,12 +1332,24 @@ function editDetails(t, column) {
   f.logical.select();
 }
 
+// a column with a comment takes that comment (its first line) as its logical name;
+// columns without one keep the logical name they have
+function commentsToLogical(tables) {
+  if (readOnlyNow()) return;
+  let n = 0;
+  const changes = tables.flatMap((t) => t.columns.map((c) => [c, String(c.comment || '').split(/\r?\n/)[0].trim()]))
+    .filter(([c, m]) => m && c.logical !== m);
+  if (changes.length) mutate('Comments to logical names', () => { for (const [c, m] of changes) { c.logical = m; n++; } });
+  toast(n ? `컬럼 ${n}개의 논리명을 주석으로 바꿨어요. Ctrl+Z로 되돌릴 수 있어요.` : '논리명으로 바꿀 주석이 없어요.', 3500);
+}
+
 function tableTool(act, btn) {
   const t = soleTable();
   if (!t) return;
   switch (act) {
     case 'addpk': addColumnInline(t, true); break;
     case 'addcol': addColumnInline(t, false); break;
+    case 'cmt2log': commentsToLogical([t]); break;
     case 'dup': setTool('duplicate:' + t.id); break;
     case 'color': colorPop(btn, t); break;
     case 'info': editDetails(t); break;
@@ -3785,6 +3797,7 @@ function settingsDialog() {
   </div>
   <p class="muted">이 다이어그램 id: <span class="mono">${esc(DIAGRAM_ID)}</span></p>
   <div class="row-btns">
+    <button class="btn" id="stCmt2Log" title="주석이 있는 컬럼의 논리명을 그 주석으로 바꿉니다"><span class="material-icons">subtitles</span>모든 테이블의 주석을 논리명으로</button>
     ${getSample(DIAGRAM_ID) ? '<button class="btn" id="stReset"><span class="material-icons">restart_alt</span>예제로 되돌리기</button>' : ''}
     ${team.shared ? '' : '<button class="btn danger" id="stDelete"><span class="material-icons">delete_outline</span>이 브라우저에서 삭제</button>'}
     <button class="btn" data-close><span class="material-icons">close</span>취소</button>
@@ -3833,6 +3846,7 @@ function settingsDialog() {
     if (share === 'team' && !team.shared) { if (team.teamName && team.shareNow) team.shareNow(); else team.dialog(); }
     else if (share === 'private' && team.shared) { team.leaveShared?.(); toast('내 브라우저 다이어그램으로 돌아왔어요. 팀에 올린 사본은 팀 목록에 남아 있어요.', 4000); }
   });
+  body.querySelector('#stCmt2Log').addEventListener('click', () => { closeModal(); commentsToLogical(D.tables); });
   body.querySelector('#stReset')?.addEventListener('click', () => {
     const before = snap();
     D = ensureShape(getSample(DIAGRAM_ID));

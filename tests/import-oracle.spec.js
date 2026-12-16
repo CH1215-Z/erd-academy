@@ -86,3 +86,33 @@ test('the import option can still turn comments into logical names', async ({ pa
   await page.click('[data-cmd=import]');
   await expect(page.locator('#imLogical')).toBeChecked();
 });
+
+test('imported keys become identifying relations like drawn ones', async ({ page }) => {
+  await enter(page, 'imp-ident');
+  await page.click('[data-cmd=import]');
+  await page.fill('#imIn', `
+CREATE TABLE p1(pid NUMBER(10) NOT NULL PRIMARY KEY, pname VARCHAR2(20) NOT NULL);
+CREATE TABLE c_comp(pid NUMBER(10) NOT NULL, seq NUMBER(5) NOT NULL, PRIMARY KEY (pid, seq), FOREIGN KEY (pid) REFERENCES p1 (pid));
+CREATE TABLE c_one(pid NUMBER(10) NOT NULL PRIMARY KEY, FOREIGN KEY (pid) REFERENCES p1 (pid));
+CREATE TABLE c_non(cno NUMBER(10) NOT NULL PRIMARY KEY, pid NUMBER(10) NOT NULL UNIQUE, FOREIGN KEY (pid) REFERENCES p1 (pid));
+CREATE TABLE c_alt(pid NUMBER(10) NOT NULL, ano NUMBER(5) NOT NULL);
+ALTER TABLE c_alt ADD CONSTRAINT pk_c_alt PRIMARY KEY (pid, ano);
+ALTER TABLE c_alt ADD CONSTRAINT fk_c_alt FOREIGN KEY (pid) REFERENCES p1 (pid);`);
+  await page.click('#imGo');
+  await expect(page.locator('.erd-table')).toHaveCount(5);
+  await page.waitForTimeout(300);
+  const d = await saved(page, 'imp-ident');
+  const rel = (name) => d.relations.find((r) => d.tables.find((t) => t.id === r.to).physical === name);
+  expect(rel('c_comp')).toMatchObject({ identifying: true, card: 'z-n' });
+  expect(rel('c_one')).toMatchObject({ identifying: true, card: 'z-n' });
+  expect(rel('c_non')).toMatchObject({ identifying: false, card: 'z-n' });
+  expect(rel('c_alt')).toMatchObject({ identifying: true, card: 'z-n' });
+  // the inherited key column follows the table's own key column
+  const cols = (name) => d.tables.find((t) => t.physical === name).columns.map((c) => c.physical);
+  expect(cols('c_comp')).toEqual(['seq', 'pid']);
+  expect(cols('c_alt')).toEqual(['ano', 'pid']);
+  // identifying lines are drawn solid, others dashed
+  const dashed = (name) => page.locator(`g.rel[data-rel="${rel(name).id}"] polyline:not(.hit)`).first().getAttribute('stroke-dasharray');
+  expect(await dashed('c_comp')).toBeNull();
+  expect(await dashed('c_non')).toBe('5 3');
+});

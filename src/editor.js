@@ -3655,6 +3655,7 @@ function applyImport(res, mode) {
     created[name.toLowerCase()] = t;
   });
   const findT = (n) => created[n.toLowerCase()] || D.tables.find((t) => t.physical.toLowerCase() === n.toLowerCase());
+  const identFk = new Map();
   for (const fk of res.fks) {
     const parent = findT(fk.parent);
     const child = findT(fk.child);
@@ -3663,9 +3664,17 @@ function applyImport(res, mode) {
     const ccols = fk.cols.map((n) => child.columns.find((c) => c.physical.toLowerCase() === n.toLowerCase()));
     if (pcols.some((x) => !x) || ccols.some((x) => !x) || !pcols.length) continue;
     pcols.forEach((pc) => { if (!pc.pk) pc.pk = true; });
+    // like drawing it by hand: a key column inherited into the child's key makes it identifying, and every
+    // imported relation starts as zero-or-many (1:1 or UNIQUE included), to be changed afterwards if wanted
     const identifying = parent !== child && ccols.every((c) => c.pk);
-    const card = ccols.length === 1 && (ccols[0].uq || (ccols[0].pk && child.columns.filter((c) => c.pk).length === 1)) ? 'z-1' : 'z-n';
-    D.relations.push({ id: uid('r'), from: parent.id, to: child.id, card, identifying, cols: pcols.map((pc, i) => ({ parent: pc.id, child: ccols[i].id })) });
+    if (identifying) identFk.set(child, [...(identFk.get(child) || []), ...ccols]);
+    D.relations.push({ id: uid('r'), from: parent.id, to: child.id, card: 'z-n', identifying, cols: pcols.map((pc, i) => ({ parent: pc.id, child: ccols[i].id })) });
+  }
+  // inherited key columns go after the child's own key columns
+  for (const [t, fkCols] of identFk) {
+    const own = t.columns.filter((c) => c.pk && !fkCols.includes(c));
+    const inherited = t.columns.filter((c) => c.pk && fkCols.includes(c));
+    t.columns = [...own, ...inherited, ...t.columns.filter((c) => !c.pk)];
   }
   normalize();
   packImported(res.tables.map((it) => created[it.physical.toLowerCase()]).filter((t) => t && !kept.has(t)), perRow, startY);

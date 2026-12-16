@@ -210,18 +210,16 @@ export function relationPath(d, rel, rects, idx = 0, ports = connectionPorts(d.r
     const x = Math.max(start[0],end[0])+36+idx*12;
     return {pts:[start,[x,start[1]],[x,end[1]],end],pDir,cDir};
   }
-  let ps = 22, cs = 22;
+  // short straight stubs out of and into each table, joined by one slanted segment
+  const STUB = 22;
   if (p.dx === -c.dx && p.dy === -c.dy) {
-    const along = Math.abs(start[p.dx ? 0 : 1]-end[p.dx ? 0 : 1]);
-    const across = Math.abs(p.at-c.at);
-    if (across < 1) return {pts:[start,end],pDir,cDir};
-    ps = cs = Math.min(along/2, Math.max(22,(along-across)/2));
-  } else {
-    const width = Math.abs(start[0]-end[0]), height = Math.abs(start[1]-end[1]);
-    const diagonal = Math.min(width,height)-22;
-    ps = width-diagonal;
-    cs = height-diagonal;
+    if (Math.abs(p.at - c.at) < 1) return {pts:[start,end],pDir,cDir};
+    const along = Math.abs(start[p.dx ? 0 : 1] - end[p.dx ? 0 : 1]);
+    const stub = Math.min(STUB, along / 3);
+    return {pts:[start,pointOnEdge(p,stub),pointOnEdge(c,stub),end],pDir,cDir};
   }
+  const width = Math.abs(start[0] - end[0]), height = Math.abs(start[1] - end[1]);
+  const ps = Math.min(STUB, (p.dx ? width : height) / 3), cs = Math.min(STUB, (c.dx ? width : height) / 3);
   return {pts:[start,pointOnEdge(p,ps),pointOnEdge(c,cs),end],pDir,cDir};
 }
 

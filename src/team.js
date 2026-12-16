@@ -37,7 +37,7 @@ export function createTeam(ed) {
   let unsubList = null, unsubItems = null, unsubParent = null, loadTimer = null, deleteArmed = null;
   // per item: what the store holds (as far as we know), what we sent and are waiting to see back
   let base = new Map(), sent = new Map(), inflight = new Set(), order = new Map();
-  let loaded = false, flushTimer = null, metaTimer = null, lastMetaAt = 0, deferred = [];
+  let loaded = false, seeded = false, flushTimer = null, metaTimer = null, lastMetaAt = 0, deferred = [];
   let errorShown = false;
   // Keep the common base for two writes that commit before either broadcast arrives.
   const revisions = new Map(), lastWrites = new Map();
@@ -233,6 +233,18 @@ export function createTeam(ed) {
     status();
     scheduleMeta();
   }
+  // Leaving a team diagram: send what has not gone out yet instead of dropping it.
+  // A diagram just shared is still waiting for its first load, but everything in it is new.
+  function flushOut() {
+    if (!T.shared || T.readOnly || !T.db || (!loaded && !seeded)) return;
+    const cur = ed.items();
+    for (const key of new Set([...cur.keys(), ...base.keys()])) {
+      const L = cur.get(key);
+      if (L === base.get(key)) continue;
+      if (sent.has(key) && sent.get(key) === (L ?? null)) continue;
+      write(key, L);
+    }
+  }
 
   function write(key, L) {
     const session = T.shared;
@@ -388,12 +400,12 @@ export function createTeam(ed) {
     clearTimeout(flushTimer); flushTimer = null;
     clearTimeout(metaTimer); metaTimer = null;
     base = new Map(); sent = new Map(); inflight = new Set(); order = new Map(); deferred = [];
-    loaded = false; T.readOnly = false; errorShown = false;
+    loaded = false; seeded = false; T.readOnly = false; errorShown = false;
   }
 
   async function open(id, quiet, seed, existing) {
     if (!T.db || !tk()) return;
-    if (!T.shared) ed.saveLocal();
+    if (!T.shared) ed.saveLocal(); else flushOut();
     closeSubs();
     T.shared = { id }; T.meta = null;
     ls.set(`erd:open:${tk()}`, id);
@@ -401,6 +413,7 @@ export function createTeam(ed) {
     ed.resetHistory();
     // start from nothing (or from the diagram being shared) and let the store fill it in
     ed.setD(seed || { name: '', tables: [], relations: [], memos: [], domains: [], shapes: [], links: [], msgs: [] });
+    seeded = !!seed;
     ed.renderAll();
     ed.setSaved('팀 다이어그램을 불러오는 중…');
     clearTimeout(loadTimer);
@@ -437,6 +450,7 @@ export function createTeam(ed) {
   }
 
   function leave() {
+    flushOut();
     closeSubs();
     T.shared = null; T.meta = null;
     if (tk()) ls.del(`erd:open:${tk()}`);

@@ -218,6 +218,9 @@ test('drag previews, immediate handoff and lost final update', async ({browser,p
   await other.click('.team-entry'); await other.click('[data-tm=open]');
   await expect(page.locator('#teamCount')).toHaveText('2');
   const selector='.erd-table[data-id=student]';
+  // both sides must have loaded the table before a preview of moving it can show
+  await expect(page.locator(selector)).toBeVisible();
+  await expect(other.locator(selector)).toBeVisible();
   const position=p=>p.locator(selector).evaluate(el=>el.style.left);
   for(const [a,b] of [[page,other],[other,page]]){
     const {x,y}=await a.locator(selector+' .t-head').boundingBox();

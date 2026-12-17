@@ -20,10 +20,21 @@ test('mobile preview, lesson navigation and teacher login', async ({ page }) => 
     await page.getByLabel('다음 예제').click();
   }
   // admin sign-in with an ID; a wrong password comes back as { error }, not as a failed call
+  // shared ERDs: team keys are 't' + hex of the name ('2조'); one has no known maker
+  const hex = (n) => 't' + Buffer.from(n).toString('hex');
+  let erds = [
+    { path: `teams/${hex('2조')}/diagrams/dold1`, team: hex('2조'), name: '옛 과제', createdBy: '탈퇴생', known: false, tables: 3 },
+    { path: `teams/${hex('3조')}/diagrams/dnew1`, team: hex('3조'), name: '조 설계', createdBy: '한학생', known: true, tables: 5 },
+  ];
+  const deleted = [];
   await page.route('**/rpc/admin_*', route => {
-    const { p_code, p_password } = route.request().postDataJSON();
+    const fn = route.request().url().split('/').pop();
+    const { p_code, p_password, p_path } = route.request().postDataJSON();
     const ok = p_code === 'test-admin' && p_password === 'test-pass';
-    route.fulfill({ json: ok ? { class: '테스트 수업', code: 'TEST-CLASS', admin: 'test-admin', locked: false, groups: 6, members: 0, active: 0, docs: 0, accounts: [] } : { error: 'bad_admin' } });
+    if (!ok) return route.fulfill({ json: { error: 'bad_admin' } });
+    if (fn === 'admin_erds') return route.fulfill({ json: { erds } });
+    if (fn === 'admin_erd_delete') { deleted.push(p_path); erds = erds.filter((d) => d.path !== p_path); return route.fulfill({ json: { deleted: 4 } }); }
+    route.fulfill({ json: { class: '테스트 수업', code: 'TEST-CLASS', admin: 'test-admin', locked: false, groups: 6, members: 0, active: 0, docs: 0, accounts: [] } });
   });
   await page.getByText('관리자 관리').click();
   await expect(page.locator('#admForm')).toBeVisible();
@@ -35,6 +46,23 @@ test('mobile preview, lesson navigation and teacher login', async ({ page }) => 
   await page.click('#admForm button');
   await expect(page.locator('.adm-box')).toContainText('테스트 수업');
   await expect(page.locator('.adm-box')).toContainText('TEST-CLASS');
+  // the teacher can delete a group ERD, e.g. one whose maker is unknown
+  await page.locator('#aErds summary').click();
+  await expect(page.locator('#aErds summary')).toHaveText('조 ERD 관리 2개');
+  const rows = page.locator('#aErds tbody tr');
+  await expect(rows.first()).toContainText('2조');
+  await expect(rows.first()).toContainText('알 수 없음(탈퇴생)');
+  await expect(rows.nth(1)).toContainText('한학생');
+  await rows.first().locator('[data-a=erddel]').click();
+  await page.fill('.ask input', '아니');
+  await page.click('.ask .primary');
+  expect(deleted).toEqual([]);
+  await rows.first().locator('[data-a=erddel]').click();
+  await page.fill('.ask input', '삭제');
+  await page.click('.ask .primary');
+  await expect(page.locator('#aErds')).toContainText('"옛 과제"을(를) 지웠습니다');
+  await expect(rows).toHaveCount(1);
+  expect(deleted).toEqual([`teams/${hex('2조')}/diagrams/dold1`]);
 });
 
 async function enter(page) {

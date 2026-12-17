@@ -23,6 +23,8 @@ values ('수업 이름', 'CODE123', extensions.crypt('관리자비밀번호', ex
 ERD 문서(`…/diagrams/<id>`)에는 서버가 처음 쓴 계정을 `createdById`로 기록하고 이후에는 바꾸지 못하게 합니다.
 ERD 삭제(`erd_delete`)는 내 ERD면 주인이, 조 ERD면 만든 사람만 할 수 있습니다. 조원은 내용 수정은 그대로 할 수 있습니다
 (`20261217_erd_owner.sql`).
+관리자 화면의 "조 ERD 관리"에서는 선생님이 만든 사람과 상관없이 조 ERD를 지울 수 있습니다. 학생의 내 ERD는 보이지 않습니다
+(`admin_erds`, `admin_erd_delete`, `20261217_admin_erds.sql`).
 마이그레이션: `migrations/20261216_accounts.sql`
 
 ## AI connection (MCP server `erd-mcp`)

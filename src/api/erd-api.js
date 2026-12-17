@@ -7,7 +7,7 @@ import { itemsOf, setItem, parseKey } from '../model.js';
 import { TABLE_COLORS } from '../colors.js';
 import { layout } from './erd-view.js';
 import { untangle } from '../untangle.js';
-import { groupBoxesOf, membersOf, boxAround, packGroups, GROUP_COLORS } from '../groups.js';
+import { groupBoxesOf, membersOf, boxAround, packGroups, GROUP_COLORS, inBox } from '../groups.js';
 import { followKeyName } from '../fkSync.js';
 
 export const teamKey = (name) => 't' + Array.from(new TextEncoder().encode(name.trim().toLowerCase()))
@@ -200,7 +200,7 @@ export function view(e, id) {
   return {
     erd_id: id, name: d.name, where: e.where, dialect: d.settings?.dialect || 'mysql',
     ...(d.description ? { description: d.description } : {}), ...(d.tags?.length ? { tags: d.tags } : {}),
-    tables: d.tables.map((t) => ({ name: t.physical, logical: t.logical, ...(t.comment ? { comment: t.comment } : {}), color: t.color || 'default', x: Math.round(t.x || 0), y: Math.round(t.y || 0), columns: t.columns.map((c) => colView(d, t, c)), ...cons(t) })),
+    tables: d.tables.map((t) => ({ name: t.physical, logical: t.logical, ...(t.comment ? { comment: t.comment } : {}), ...(t.owner ? { owner: t.owner } : {}), ...(t.locked ? { locked: true } : {}), color: t.color || 'default', x: Math.round(t.x || 0), y: Math.round(t.y || 0), columns: t.columns.map((c) => colView(d, t, c)), ...cons(t) })),
     relations: d.relations.map((r) => ({ id: r.id, name: N.fk.get(r.id), parent: tname(r.from), child: tname(r.to), identifying: !!r.identifying, cardinality: r.card || 'z-n',
       columns: r.cols.map((p) => ({ parent: cname(r.from, p.parent), child: cname(r.to, p.child) })) })),
     ...(d.domains.length ? { domains: d.domains.map((x) => ({ name: x.name, type: x.type || '', ...(x.def ? { default: x.def } : {}), ...(x.comment ? { comment: x.comment } : {}),
@@ -214,6 +214,8 @@ export function view(e, id) {
 const tableByName = (d, n) => d.tables.find((t) => t.physical.toLowerCase() === String(n || '').toLowerCase())
   || d.tables.find((t) => (t.logical || '').toLowerCase() === String(n || '').toLowerCase());
 export const needTable = (d, n) => tableByName(d, n) || fail(`테이블 "${n}"이(가) 없어요.`);
+// a locked table, or one inside a locked group box, keeps its place
+const pinned = (d, t) => !!t.locked || groupBoxesOf(d).some((g) => g.locked && inBox(t, g));
 const needGroup = (d, n) => {
   const list = groupBoxesOf(d);
   const k = String(n ?? '').trim().toLowerCase();
@@ -398,6 +400,8 @@ export function applyOps(d, ops) {
         if (o.name != null) t.physical = String(o.name);
         if (o.logical != null) t.logical = String(o.logical);
         if (o.comment != null) t.comment = String(o.comment);
+        if (o.owner != null) { const n = String(o.owner).trim().slice(0, 40); if (n) t.owner = n; else delete t.owner; }
+        if (o.locked != null) { if (o.locked) t.locked = true; else delete t.locked; }
         break;
       }
       case 'remove_table': {
@@ -524,6 +528,7 @@ export function applyOps(d, ops) {
       }
       case 'move_table': {
         const t = needTable(d, o.table);
+        if (pinned(d, t)) fail(`테이블 "${t.physical}"은(는) 위치가 잠겨 있어요${t.locked ? '' : ' (잠긴 그룹 안)'}. 먼저 잠금을 풀어야 옮길 수 있어요.`);
         if (o.near != null) {
           // beside another table: right (default), left, below or above, 80px apart
           const n = needTable(d, o.near), gap = 80;
@@ -543,13 +548,15 @@ export function applyOps(d, ops) {
       }
       case 'arrange': {
         // lay the tables out again on a grid, in the order given (or the current order)
-        const list = Array.isArray(o.tables) && o.tables.length ? o.tables.map((n) => needTable(d, n)) : [...d.tables];
+        const list = (Array.isArray(o.tables) && o.tables.length ? o.tables.map((n) => needTable(d, n)) : [...d.tables]).filter((t) => !pinned(d, t));
+        if (!list.length) fail('정렬할 수 있는 테이블이 없어요. 모두 위치가 잠겨 있어요.');
         place(d, list);
         break;
       }
       case 'untangle': {
         // tables trade places where they fit, while that lowers crossing lines
-        const ids = Array.isArray(o.tables) && o.tables.length ? new Set(o.tables.map((n) => needTable(d, n).id)) : null;
+        let ids = Array.isArray(o.tables) && o.tables.length ? new Set(o.tables.map((n) => needTable(d, n).id)) : null;
+        if (d.tables.some((t) => pinned(d, t))) ids = new Set(d.tables.filter((t) => (!ids || ids.has(t.id)) && !pinned(d, t)).map((t) => t.id));
         const res = untangle(d, layout(d), { ids, budget: 2500 });
         for (const [id, p] of Object.entries(res.moves)) { const t = d.tables.find((x) => x.id === id); t.x = p.x; t.y = p.y; }
         o._label = `untangle: 관계선 교차 ${res.before.crossings} → ${res.after.crossings}, 테이블 위를 지나는 선 ${res.before.through} → ${res.after.through}, 옮긴 테이블 ${Object.keys(res.moves).length}개`;

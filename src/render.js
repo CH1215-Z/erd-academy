@@ -98,10 +98,12 @@ export function tableHtml(d, t, { selected = false, fks, colMode = 'all' } = {})
   const style = `left:${t.x}px;top:${t.y}px;${vars}`;
   const cls = `erd-table${selected ? ' sel' : ''}${light ? ' tlight' + (!t.color || t.color === 'default' ? ' tlight-def' : '') : ''}`;
   const hidden = t.columns.length - shown.length;
+  // who looks after the table, and whether its place is locked (outside the box: sizes stay the same)
+  const tags = t.owner || t.locked ? `<div class="t-tags">${t.locked ? '<span class="t-lock" title="위치 잠김">&#128274;</span>' : ''}${t.owner ? `<span class="t-owner" title="담당자">${esc(t.owner)}</span>` : ''}</div>` : '';
   if (colMode === 'none') return `<div class="${cls} cols-none" data-id="${esc(t.id)}" style="${style}" title="${esc(t.comment || '')}">
-<div class="t-head">${head}</div>${hidden ? `<div class="t-more">컬럼 ${hidden}개</div>` : ''}</div>`;
+${tags}<div class="t-head">${head}</div>${hidden ? `<div class="t-more">컬럼 ${hidden}개</div>` : ''}</div>`;
   return `<div class="${cls}" data-id="${esc(t.id)}" style="${style}" title="${esc(t.comment || '')}">
-<div class="t-head">${head}</div>
+${tags}<div class="t-head">${head}</div>
 <table class="t-cols"><tbody>${rows || (colMode === 'keys' ? '' : `<tr class="empty"><td class="k"></td><td colspan="${ncell}">&nbsp;</td></tr>`)}</tbody></table>${colMode === 'keys' && hidden ? `<div class="t-more">+ 컬럼 ${hidden}개</div>` : ''}</div>`;
 }
 

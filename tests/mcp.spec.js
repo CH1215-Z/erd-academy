@@ -638,3 +638,25 @@ test('groups: the AI makes, changes, arranges and removes table groups', async (
   expect(erd.groups.map((x) => x.name)).toEqual(['상품']);
   expect(erd.tables).toHaveLength(3);
 });
+
+test('owner and position lock: the AI names an owner and does not move locked tables', async () => {
+  const { handler } = fakeServer();
+  const id = (await tool(handler, 'create_erd', { name: '잠금', sql: SQL })).data.erd_id;
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_table', table: 'member', owner: '김담당', locked: true }] });
+  let erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  const member = erd.tables.find((t) => t.name === 'member');
+  expect(member).toMatchObject({ owner: '김담당', locked: true });
+  const moved = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'move_table', table: 'member', dx: 100 }] });
+  expect(moved.error).toBe(true);
+  expect(moved.text).toContain('잠겨');
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'arrange' }, { op: 'untangle' }] });
+  erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(erd.tables.find((t) => t.name === 'member')).toMatchObject({ x: member.x, y: member.y });
+  // a table in a locked group keeps its place too; unlocking and clearing the owner work
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_table', table: 'member', owner: '', locked: false }, { op: 'create_group', name: '주문', tables: ['orders'], locked: true }] });
+  const inGroup = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'move_table', table: 'orders', dx: 10 }] });
+  expect(inGroup.text).toContain('잠긴 그룹 안');
+  erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(erd.tables.find((t) => t.name === 'member').owner).toBeUndefined();
+  expect(erd.tables.find((t) => t.name === 'member').locked).toBeUndefined();
+});

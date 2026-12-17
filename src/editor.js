@@ -637,6 +637,7 @@ function buildShell() {
 
     <button class="tb" data-cmd="settings" title="설정"><span class="material-icons">settings</span></button>
     <button class="tb" data-cmd="search" title="테이블 찾기"><span class="material-icons">search</span></button>
+    <button class="tb" data-cmd="keys" title="단축키 안내 (?)"><span class="material-icons">keyboard</span></button>
   </div>
   <button class="tb ed-menu-btn" data-cmd="menu" aria-label="메뉴"><span class="material-icons">menu</span></button>
   <div class="ed-menu" id="edMenu">
@@ -648,6 +649,7 @@ function buildShell() {
     <button data-cmd="study"><span class="material-icons">school</span>설계 검토 · 학습</button>
     <button data-cmd="panel"><span class="material-icons">tune</span>속성 패널</button>
     <button data-cmd="search"><span class="material-icons">search</span>테이블 찾기</button>
+    <button data-cmd="keys"><span class="material-icons">keyboard</span>단축키 안내</button>
   </div>
 </header>
 
@@ -674,6 +676,7 @@ function buildShell() {
   <div class="rbar-bottom">
     <button class="lt" data-cmd="minimap" title="미니맵 보기/숨기기"><span class="material-icons">picture_in_picture_alt</span></button>
     <button class="lt" data-cmd="zoomin" title="확대"><span class="material-icons">add_circle_outline</span></button>
+    <input class="zoom-in" id="zoomPct" value="100%" aria-label="확대 비율 (%)" title="확대 비율: 숫자를 넣고 Enter (15~300)">
     <button class="lt" data-cmd="zoomout" title="축소"><span class="material-icons">remove_circle_outline</span></button>
     <button class="lt" data-cmd="fit" title="화면에 맞추기"><span class="material-icons">crop_free</span></button>
     <button class="lt" data-cmd="zoom100" title="Actual size (100%)"><span class="material-icons">center_focus_strong</span></button>
@@ -894,6 +897,20 @@ function groupTables(ids, name) {
   Object.assign(g, boxAround(list, rects), { text: name || `그룹 ${groupBoxes().length + 1}` });
   return g;
 }
+// people one may name as a table's owner: those already named, me, and who is here now
+function ownerNames() {
+  const names = new Set(D.tables.map((t) => t.owner).filter(Boolean));
+  names.add(me());
+  for (const p of team.peers || []) if (p.presence?.nick) names.add(p.presence.nick);
+  return [...names].sort((a, b) => a.localeCompare(b, 'ko'));
+}
+function lockTables(on) {
+  if (readOnlyNow()) { lockedToast(); return; }
+  const ids = new Set(sel.type === 'table' ? sel.ids : []);
+  if (!ids.size) return;
+  mutate(on ? 'Lock tables' : 'Unlock tables', () => { for (const t of D.tables) if (ids.has(t.id)) { if (on) t.locked = true; else delete t.locked; } });
+  toast(on ? `테이블 ${ids.size}개의 위치를 잠갔어요.` : `테이블 ${ids.size}개의 위치 잠금을 풀었어요.`);
+}
 function groupSelection() {
   if (readOnlyNow()) { lockedToast(); return; }
   if (sel.type !== 'table' || !sel.ids.length) { toast('묶을 테이블을 먼저 선택하세요.'); return; }
@@ -1057,6 +1074,8 @@ function applyTransform() {
   c.style.backgroundPosition = `${x}px ${y}px`;
   const zl = $('zoomLabel');
   const txt = `${Math.round(zoom * 100)}%`;
+  const zp = $('zoomPct');
+  if (zp && document.activeElement !== zp) zp.value = txt;
   if (zl.textContent !== txt) {
     zl.textContent = txt;
     zl.classList.add('show');
@@ -1187,7 +1206,26 @@ function zoomAt(factor, cx, cy) {
   saveView();
 }
 
+const KEYS = [
+  ['도구', [['V / S', '선택'], ['G / R', '범위 선택'], ['H', '손 (화면 이동)'], ['Space + 끌기', '잠깐 화면 이동'], ['N / T', '테이블 놓기'], ['M', '메모 놓기'], ['1 ~ 7', '관계 종류 고르기']]],
+  ['보기', [['Q', '논리명 + 물리명'], ['W', '논리명만'], ['E', '물리명만'], ['+ / -', '확대 / 축소'], ['마우스 휠', '마우스 위치에서 확대·축소'], ['트랙패드 두 손가락', '화면 이동'], ['오른쪽 아래 %', '확대 비율 직접 입력']]],
+  ['편집', [['Ctrl + Z', '실행 취소'], ['Ctrl + Shift + Z / Ctrl + Y', '다시 실행'], ['Ctrl + C / X / V', '복사 / 잘라내기 / 붙여넣기'], ['Ctrl + D', '복제'], ['Ctrl + A', '모두 선택'], ['Delete', '선택한 것 지우기'], ['Ctrl + G', '고른 테이블을 그룹으로 묶기'], ['화살표', '선택한 것 10px 옮기기 (Shift: 1px)'], ['Shift + 끌기', '한 방향으로만 옮기기'], ['Ctrl + 끌기', '복사해서 놓기'], ['Alt + 끌기', '격자 맞춤 켜기/끄기 반대로']]],
+  ['테이블 칸', [['Enter / F2', '칸 고치기'], ['Tab / Shift + Tab', '다음 / 앞 칸'], ['화살표', '칸 옮기기'], ['Insert', '아래에 컬럼 넣기'], ['Alt + ↑ / ↓', '컬럼 순서 바꾸기'], ['Delete', '컬럼 지우기']]],
+  ['기타', [['Esc', '선택 풀기 · 창 닫기'], ['?', '이 안내']]],
+];
+function keysDialog() {
+  modal('단축키 안내', `<div class="keys-grid">${KEYS.map(([h, list]) => `<section><h4>${h}</h4><dl>${list.map(([k, v]) => `<dt>${k.split(' / ').map((x) => x.split(' + ').map((y) => `<kbd>${esc(y)}</kbd>`).join('+')).join(' / ')}</dt><dd>${esc(v)}</dd>`).join('')}</dl></section>`).join('')}</div>
+  <p class="muted">Mac에서는 Ctrl 대신 ⌘(Command)를 씁니다. 글자를 입력하는 칸 안에서는 도구 단축키가 동작하지 않아요.</p>`, { wide: true });
+}
 function zoomCenter(f) { const va = visibleArea(); zoomAt(f, va.left + va.width / 2, va.top + va.height / 2); }
+// typed zoom: "150", "150%" or "1.5x"
+function zoomToPercent(text) {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(%|x)?\s*$/i.exec(String(text));
+  if (!m) { toast('확대 비율은 15~300 사이 숫자로 넣으세요.'); return false; }
+  const pct = m[2]?.toLowerCase() === 'x' ? +m[1] * 100 : +m[1];
+  zoomCenter(Math.min(300, Math.max(15, pct)) / 100 / viewport.zoom);
+  return true;
+}
 
 function fit() {
   const b = contentBounds();
@@ -1375,7 +1413,10 @@ function renderTableTools() {
     const rs = sel.ids.map((id) => rects[id]).filter((x) => x && !x.folded);
     if (rs.length) {
       const x = Math.min(...rs.map((q) => q.x)), y = Math.min(...rs.map((q) => q.y));
-      box.innerHTML = `<div class="tt-bar tt-grp" style="left:${x}px;top:${y - 30}px"><button class="tt-b tt-wide" data-tt="group" title="그룹으로 묶기 (Ctrl+G)">${TT_ICON('select_all')}<span>그룹으로 묶기</span></button></div>`;
+      box.innerHTML = `<div class="tt-bar tt-grp" style="left:${x}px;top:${y - 30}px"><button class="tt-b tt-wide" data-tt="group" title="그룹으로 묶기 (Ctrl+G)">${TT_ICON('select_all')}<span>그룹으로 묶기</span></button>`
+        + ALIGNS.map(([a, ic, l]) => `<button class="tt-b" data-tt="align:${a}" title="${l} 맞추기">${TT_ICON(ic)}</button>`).join('')
+        + `<button class="tt-b" data-tt="align:hdist" title="가로 간격 고르게">${TT_ICON('horizontal_distribute')}</button><button class="tt-b" data-tt="align:vdist" title="세로 간격 고르게">${TT_ICON('vertical_distribute')}</button>`
+        + `<button class="tt-b" data-tt="lock" title="${sel.ids.every((id) => tableById(id)?.locked) ? '위치 잠금 풀기' : '위치 잠금'}">${TT_ICON(sel.ids.every((id) => tableById(id)?.locked) ? 'lock_open' : 'lock')}</button></div>`;
       return;
     }
   }
@@ -1577,6 +1618,8 @@ function commentsToLogical(tables) {
 
 function tableTool(act, btn) {
   if (act === 'group') { groupSelection(); return; }
+  if (act.startsWith('align:')) { alignShapes(act.slice(6)); return; }
+  if (act === 'lock') { lockTables(!sel.ids.every((id) => tableById(id)?.locked)); renderTableTools(); return; }
   const t = soleTable();
   if (!t) return;
   switch (act) {
@@ -2654,6 +2697,9 @@ function panelTable(t) {
   <label>논리명<input data-k="t.logical" value="${esc(t.logical)}"></label>
   <label>물리명<input data-k="t.physical" value="${esc(t.physical)}" class="mono"></label>
   <label>설명<input data-k="t.comment" value="${esc(t.comment)}"></label>
+  <div class="owner-row"><label>담당자<input data-k="t.owner" value="${esc(t.owner || '')}" list="ownerList" placeholder="이 테이블을 맡은 사람"></label><button class="btn sm" data-act="ownerme" title="나를 담당자로">나</button></div>
+  <datalist id="ownerList">${ownerNames().map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+  <label class="chk"><input type="checkbox" data-k="t.locked"${t.locked ? ' checked' : ''}> 위치 잠금 (끌거나 자동 정렬해도 안 움직임)</label>
   <div class="lbl">색</div>${colorSwatches(t.color, 'table')}
   <div class="cols-head"><span>Columns (${t.columns.length})</span><button class="btn sm" data-act="coladd"><span class="material-icons">add</span>컬럼</button></div>
   ${cols || '<p class="muted">아직 컬럼이 없습니다.</p>'}
@@ -3371,9 +3417,11 @@ function renderPanel() {
   } else if (sel.type && sel.ids.length > 1) {
     title = `${sel.ids.length} selected`;
     html = `<div class="pf"><p>${sel.ids.length} ${sel.type === 'table' ? '테이블' : sel.type === 'shape' ? '도형' : '메모'} 개 선택됨. 하나를 끌면 함께 움직입니다.</p>
-    ${sel.type === 'table' ? `<div class="lbl">색</div>${colorSwatches('', 'table')}<div class="row-btns"><button class="btn" data-act="group" title="Ctrl+G"><span class="material-icons">select_all</span>그룹으로 묶기</button></div>` : ''}
-    ${sel.type === 'shape' ? `<div class="lbl">채우기</div>${swatchRow(FILLS, '', 'fill')}<div class="lbl">테두리</div>${swatchRow(STROKES, '', 'stroke')}
-    <div class="lbl">정렬</div><div class="row-btns"><button class="btn sm" data-act="align" data-a="left">왼쪽</button><button class="btn sm" data-act="align" data-a="cx">가운데</button><button class="btn sm" data-act="align" data-a="top">위</button><button class="btn sm" data-act="align" data-a="cy">중간</button><button class="btn sm" data-act="align" data-a="hdist">가로 간격</button><button class="btn sm" data-act="align" data-a="vdist">세로 간격</button></div>` : ''}
+    ${sel.type === 'table' ? `<div class="lbl">색</div>${colorSwatches('', 'table')}<div class="row-btns"><button class="btn" data-act="group" title="Ctrl+G"><span class="material-icons">select_all</span>그룹으로 묶기</button><button class="btn" data-act="tlock" data-on="1"><span class="material-icons">lock</span>위치 잠금</button><button class="btn" data-act="tlock" data-on="0"><span class="material-icons">lock_open</span>잠금 풀기</button></div>` : ''}
+    ${sel.type === 'table' || sel.type === 'shape' ? `<div class="lbl">정렬</div><div class="row-btns">${ALIGNS.map(([a, ic, l]) => `<button class="btn sm" data-act="align" data-a="${a}" title="${l}"><span class="material-icons">${ic}</span>${l}</button>`).join('')}</div>
+    <div class="lbl">간격 맞추기</div><div class="row-btns gap-row"><label>간격(px)<input type="number" id="gapPx" min="0" step="10" placeholder="고르게"></label><button class="btn sm" data-act="align" data-a="hdist">가로</button><button class="btn sm" data-act="align" data-a="vdist">세로</button></div>
+    <p class="muted">간격을 비우면 처음과 끝은 두고 사이를 고르게, 숫자를 넣으면 그만큼씩 띄웁니다.</p>` : ''}
+    ${sel.type === 'shape' ? `<div class="lbl">채우기</div>${swatchRow(FILLS, '', 'fill')}<div class="lbl">테두리</div>${swatchRow(STROKES, '', 'stroke')}` : ''}
     <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>삭제</button></div></div>`;
   } else {
     // quiet by default, like the original's empty side column
@@ -3392,6 +3440,8 @@ function applyField(el) {
   const t = sel.type === 'table' ? tableById(sel.ids[0]) : null;
   if (k === 'd.name') D.name = val;
   else if (k === 'd.description') D.description = val;
+  else if (k === 't.owner' && t) { const n = String(val).trim().slice(0, 40); if (n) t.owner = n; else delete t.owner; }
+  else if (k === 't.locked' && t) { if (val) t.locked = true; else delete t.locked; }
   else if (k.startsWith('t.') && t) t[k.slice(2)] = val;
   else if (k.startsWith('m.')) { const m = D.memos.find((x) => x.id === sel.ids[0]); if (m) m[k.slice(2)] = val; }
   else if (k === 'd.seqNumbers') D.seqNumbers = !!val;
@@ -3578,7 +3628,9 @@ function wirePanel() {
         const m = D.msgs.find((y) => y.id === sel.ids[0]);
         if (m) { const a = shapeById(m.from), c = shapeById(m.to); const abs = a.y + m.y; [m.from, m.to] = [m.to, m.from]; m.y = Math.round(abs - c.y); }
       }); break;
-      case 'align': alignShapes(b.dataset.a); break;
+      case 'align': { const g = $('gapPx')?.value; alignShapes(b.dataset.a, /dist$/.test(b.dataset.a) && g !== '' && g != null && +g >= 0 ? +g : undefined); break; }
+      case 'tlock': lockTables(b.dataset.on === '1'); renderPanel(); break;
+      case 'ownerme': { const t2 = soleTable(); if (t2) mutate('Set owner', () => { t2.owner = me(); }); break; }
       case 'dupTable': duplicateTable(t); break;
       case 'selrel': select('rel', [b.dataset.rel]); break;
       case 'card': mutate('Change cardinality', () => { r.card = b.dataset.card; }); break;
@@ -3637,25 +3689,35 @@ function wirePanel() {
   });
 }
 
-function alignShapes(how) {
-  const xs = sel.ids.map(shapeById).filter(Boolean);
+const ALIGNS = [['left', 'align_horizontal_left', '왼쪽'], ['cx', 'align_horizontal_center', '가운데'], ['right', 'align_horizontal_right', '오른쪽'],
+  ['top', 'align_vertical_top', '위'], ['cy', 'align_vertical_center', '중간'], ['bottom', 'align_vertical_bottom', '아래']];
+function alignShapes(how, gapPx) {
+  const isT = sel.type === 'table';
+  let xs = sel.ids.map(isT ? tableById : shapeById).filter(Boolean);
+  const stay = xs.filter(pinned);
+  xs = xs.filter((x) => !pinned(x));
+  if (stay.length) toast(`위치가 잠긴 ${stay.length}개는 그대로 두었어요.`);
   if (xs.length < 2) return;
+  // tables keep their drawn size; shapes their own
+  const W = (x) => (isT ? rects[x.id]?.w || 200 : x.w);
   mutate('Align', () => {
-    const H = (x) => rects[x.id]?.h || x.h;
+    const H = (x) => rects[x.id]?.h || x.h || 100;
+    if (how === 'right') { const v = Math.max(...xs.map((x) => x.x + W(x))); xs.forEach((x) => { x.x = Math.round(v - W(x)); }); }
+    if (how === 'bottom') { const v = Math.max(...xs.map((x) => x.y + H(x))); xs.forEach((x) => { x.y = Math.round(v - H(x)); }); }
     if (how === 'left') { const v = Math.min(...xs.map((x) => x.x)); xs.forEach((x) => { x.x = v; }); }
     if (how === 'top') { const v = Math.min(...xs.map((x) => x.y)); xs.forEach((x) => { x.y = v; }); }
-    if (how === 'cx') { const v = xs.reduce((a, x) => a + x.x + x.w / 2, 0) / xs.length; xs.forEach((x) => { x.x = Math.round(v - x.w / 2); }); }
+    if (how === 'cx') { const v = xs.reduce((a, x) => a + x.x + W(x) / 2, 0) / xs.length; xs.forEach((x) => { x.x = Math.round(v - W(x) / 2); }); }
     if (how === 'cy') { const v = xs.reduce((a, x) => a + x.y + H(x) / 2, 0) / xs.length; xs.forEach((x) => { x.y = Math.round(v - H(x) / 2); }); }
     if (how === 'hdist') {
       const o = [...xs].sort((a, b) => a.x - b.x);
-      const total = o[o.length - 1].x + o[o.length - 1].w - o[0].x, used = o.reduce((a, x) => a + x.w, 0);
-      const gap = (total - used) / (o.length - 1); let at = o[0].x;
-      o.forEach((x) => { x.x = Math.round(at); at += x.w + gap; });
+      const total = o[o.length - 1].x + W(o[o.length - 1]) - o[0].x, used = o.reduce((a, x) => a + W(x), 0);
+      const gap = gapPx ?? (total - used) / (o.length - 1); let at = o[0].x;
+      o.forEach((x) => { x.x = Math.round(at); at += W(x) + gap; });
     }
     if (how === 'vdist') {
       const o = [...xs].sort((a, b) => a.y - b.y);
       const total = o[o.length - 1].y + H(o[o.length - 1]) - o[0].y, used = o.reduce((a, x) => a + H(x), 0);
-      const gap = (total - used) / (o.length - 1); let at = o[0].y;
+      const gap = gapPx ?? (total - used) / (o.length - 1); let at = o[0].y;
       o.forEach((x) => { x.y = Math.round(at); at += H(x) + gap; });
     }
   });
@@ -4776,7 +4838,8 @@ function restoreAsk(what, old, name, redraw) {
 
 function untangleTables() {
   if (editLock) { lockedToast(); return; }
-  const pick = sel.type === 'table' && sel.ids.length > 1 ? new Set(sel.ids) : null;
+  let pick = sel.type === 'table' && sel.ids.length > 1 ? new Set(sel.ids) : null;
+  if (D.tables.some(pinned)) pick = new Set(D.tables.filter((t) => (!pick || pick.has(t.id)) && !pinned(t)).map((t) => t.id));
   const res = untangle(D, rects, { ids: pick, budget: 2000 });
   const n = Object.keys(res.moves).length;
   if (!n) { toast(`자리를 바꿔서 더 줄일 수 있는 곳을 찾지 못했어요 (교차 ${res.before.crossings}곳).`, 3500); return; }
@@ -4786,7 +4849,9 @@ function untangleTables() {
 }
 function layoutTables(mode) {
   const pick = sel.type === 'table' && sel.ids.length > 1 ? new Set(sel.ids) : null;
-  const list = D.tables.filter((t) => !pick || pick.has(t.id));
+  // locked tables (and the tables of locked groups) keep their place
+  const list = D.tables.filter((t) => (!pick || pick.has(t.id)) && !pinned(t));
+  if (!list.length) { toast('정렬할 수 있는 테이블이 없어요. 모두 위치가 잠겨 있어요.'); return; }
   const size = (t) => rects[t.id] || { w: 300, h: 160 };
   const G = 80;
   const ox = pick ? Math.min(...list.map((t) => t.x)) : 40, oy = pick ? Math.min(...list.map((t) => t.y)) : 40;
@@ -4975,6 +5040,7 @@ function runCmd(cmd) {
     case 'color': cycleColor(); break;
     case 'minimap': showMinimap = !showMinimap; updateToolButtons(); renderMinimap(); break;
     case 'zoomin': zoomCenter(1.2); break;
+    case 'keys': keysDialog(); break;
     case 'zoomout': zoomCenter(1 / 1.2); break;
     case 'zoom100': zoomCenter(1 / viewport.zoom); break;
     case 'fullscreen': if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); break;
@@ -4993,6 +5059,13 @@ function renderAll() {
 }
 
 function wire() {
+  const zp = $('zoomPct');
+  zp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); if (zoomToPercent(zp.value)) zp.blur(); }
+    if (e.key === 'Escape') { e.preventDefault(); zp.blur(); }
+  });
+  zp.addEventListener('focus', () => zp.select());
+  zp.addEventListener('blur', () => { zp.value = `${Math.round(viewport.zoom * 100)}%`; });
   const canvas = $('canvas');
   canvas.addEventListener('pointerdown', onPointerDown);
   canvas.addEventListener('pointermove', onPointerMove);
@@ -5081,6 +5154,17 @@ function wire() {
     if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSelection(); return; }
     if (mod && e.key.toLowerCase() === 'g' && sel.type === 'table') { e.preventDefault(); groupSelection(); return; }
     if (mod) return;
+    if (e.key === '?') { e.preventDefault(); keysDialog(); return; }
+    // arrow keys nudge what is selected (Shift: 1px); locked ones stay
+    if (e.key.startsWith('Arrow') && ['table', 'shape', 'memo'].includes(sel.type) && !readOnlyNow()) {
+      e.preventDefault();
+      const step = e.shiftKey ? 1 : 10;
+      const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0, dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+      const items = sel.ids.map((id) => objById(sel.type, id)).filter((o) => o && !pinned(o));
+      if (!items.length) { toast('위치가 잠겨 있어요.'); return; }
+      mutate('Nudge', () => { for (const o of items) { o.x = Math.round(o.x + dx); o.y = Math.round(o.y + dy); } });
+      return;
+    }
     if (e.key === ' ') { spaceDown = true; $('canvas').classList.add('space'); e.preventDefault(); return; }
     const k = e.key.toLowerCase();
     if (e.altKey) return;

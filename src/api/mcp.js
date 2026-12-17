@@ -38,7 +38,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), sql: str('SQL 문'), mode: str('merge 또는 replace', { enum: ['merge', 'replace'] }) }, required: ['erd_id', 'sql'] },
     annotations: { destructiveHint: true } },
   { name: 'edit_erd', title: 'ERD 고치기', description: `작은 수정 여러 개를 한 번에 합니다. operations의 각 항목은 op와 값으로 이뤄집니다:
-rename_erd{name} · update_table{table, name?, logical?, comment?} · remove_table{table} ·
+rename_erd{name} · update_table{table, name?, logical?, comment?, owner? (담당자 이름, 빈 문자열이면 지움), locked? (위치 잠금: move_table·arrange·untangle이 옮기지 않음)} · remove_table{table} ·
 add_column{table, name, type, logical?, pk?, not_null?, unique?, auto_increment?, default?, comment?, domain?, after?} ·
 update_column{table, column, name?, logical?, type?, pk?, not_null?, unique?, auto_increment?, default?, comment?, domain?} · remove_column{table, column} ·
 set_relation{relation | parent, child, columns?, identifying?, cardinality?(z-n, oz-n, z-1, o-n, o-1, n, 1), name?, keep_names?(true면 sync_foreign_keys가 이 관계의 논리명을 맞추지 않음)} · remove_relation{relation | parent, child, columns?} ·

@@ -76,7 +76,9 @@ test('tables grouped, renamed, folded, filtered, locked and arranged', async ({ 
   await expect(page.locator('.erd-table')).toHaveCount(0);
 
   // dragging a folded box carries its tables
-  const box = await first.locator('.fr-tab').boundingBox();
+  // the canvas is drawn again while it loads: wait until the box has a place
+  let box = null;
+  await expect.poll(async () => (box = await first.locator('.fr-tab').boundingBox())).not.toBeNull();
   await page.mouse.move(box.x + box.width - 4, box.y + 6);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width + 96, box.y + 6, { steps: 6 });

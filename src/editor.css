@@ -877,3 +877,22 @@ textarea.code { width: 100%; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Men
 .grp-links { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12.5px; margin: 4px 0 8px; color: #c8ceda; }
 .view-pop select[data-vgroup] { width: 100%; margin: 2px 0 6px; }
 .tt-b.tt-wide { width: auto; padding: 0 8px 0 4px; gap: 3px; display: inline-flex; align-items: center; font-size: 12px; }
+/* table owner and lock tags sit above the box, so they never change its size */
+.erd-table .t-tags { position: absolute; right: 0; bottom: 100%; margin-bottom: 3px; display: flex; gap: 4px; align-items: center; pointer-events: none; white-space: nowrap; }
+.t-owner { font-size: 11px; line-height: 16px; padding: 0 7px; border-radius: 999px; background: #3b3170; color: #e6e0ff; }
+.t-owner::before { content: '@'; opacity: .7; }
+.t-lock { font-size: 11px; line-height: 16px; }
+.erd-table.sel .t-tags { display: none; }
+.owner-row { display: flex; gap: 6px; align-items: flex-end; }
+.owner-row label { flex: 1; }
+.owner-row .btn { margin-bottom: 6px; }
+.gap-row label { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.gap-row input { width: 70px; }
+.ed-rbar .zoom-in { width: 36px; margin: 2px auto; padding: 2px 0; text-align: center; font-size: 11px; background: transparent; color: #ddd; border: 1px solid transparent; border-radius: 4px; }
+.ed-rbar .zoom-in:hover, .ed-rbar .zoom-in:focus { border-color: #ffffff40; background: #1c1c1c; outline: none; }
+.keys-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px 22px; }
+.keys-grid h4 { margin: 0 0 6px; font-size: 13px; color: #b9a8ff; }
+.keys-grid dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 10px; margin: 0; font-size: 12.5px; align-items: center; }
+.keys-grid dt { white-space: nowrap; }
+.keys-grid dd { margin: 0; color: #cfd3da; }
+.keys-grid kbd { display: inline-block; min-width: 16px; padding: 1px 5px; border: 1px solid #ffffff33; border-bottom-width: 2px; border-radius: 4px; background: #ffffff0d; font: 11px ui-monospace, monospace; text-align: center; }

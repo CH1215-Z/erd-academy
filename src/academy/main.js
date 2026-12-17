@@ -205,9 +205,10 @@ const AI_GUIDE = (url) => `
     <li>이름은 <b>ERD 아카데미</b>, URL에는 연결 주소를 붙여 넣고 추가</li>
     <li>대화창의 도구(＋) 메뉴에서 ERD 아카데미를 켜고 "내 ERD 목록 보여 줘"라고 말해 보세요</li></ol></details>
   <details class="ai-guide"><summary>ChatGPT에 연결하기</summary><ol>
-    <li>chatgpt.com → <b>설정</b> → <b>앱(커넥터)</b> → <b>고급 설정</b>에서 <b>개발자 모드</b> 켜기 (유료 플랜이 필요할 수 있어요)</li>
-    <li><b>앱 만들기</b>: 이름 <b>ERD 아카데미</b>, MCP 서버 URL에 연결 주소, 인증은 <b>인증 없음</b></li>
-    <li>대화창 ＋ → 개발자 모드에서 ERD 아카데미를 켜고 사용하세요</li></ol></details>
+    <li>ChatGPT 왼쪽 메뉴의 <b>플러그인</b> → 오른쪽 위 <b>추가</b> → <b>사용자 지정 MCP 서버 추가</b></li>
+    <li>이름은 <b>ERD 아카데미</b>, 서버 URL에 연결 주소를 붙여 넣고, 인증을 묻으면 <b>인증 없음</b>을 고르세요</li>
+    <li>새 채팅에서 ERD 아카데미를 켜고 "내 ERD 목록 보여 줘"라고 말해 보세요</li>
+    <li>메뉴가 다르게 보이면: <b>설정</b> → <b>앱(커넥터)</b> → <b>고급 설정</b>의 <b>개발자 모드</b>를 켠 뒤 <b>앱 만들기</b>로 추가해도 돼요 (유료 플랜이 필요할 수 있어요)</li></ol></details>
   <details class="ai-guide"><summary>Gemini에 연결하기</summary><ol>
     <li>gemini.google.com → <b>설정</b> → <b>앱(연결된 앱)</b> → <b>맞춤 앱 추가</b>에 연결 주소를 MCP 서버 URL로 넣기 (계정·지역에 따라 아직 안 보일 수 있어요)</li>
     <li>Gemini CLI라면 <code>~/.gemini/settings.json</code>에 아래처럼 넣으세요<pre>{ "mcpServers": { "erd-academy": { "httpUrl": "${esc(url || '연결 주소')}" } } }</pre></li></ol></details>

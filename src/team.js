@@ -542,7 +542,7 @@ export function createTeam(ed) {
   async function remove(id) {
     if (window.ACADEMY?.deleteErd) {
       try { await window.ACADEMY.deleteErd(T.teamName, id); ed.toast('팀에서 삭제했습니다.'); }
-      catch (e) { ed.toast(String(e?.message || '').includes('not_creator') ? (window.ACADEMY ? '만든 사람이나 조장만 지울 수 있어요.' : '만든 사람만 지울 수 있어요.') : '삭제하지 못했습니다 (연결이 끊겼습니다).', 4000); }
+      catch (e) { ed.toast(String(e?.message || '').includes('not_creator') ? (window.ACADEMY ? '이 ERD를 지울 권한이 없어요.' : '만든 사람만 지울 수 있어요.') : '삭제하지 못했습니다 (연결이 끊겼습니다).', 4000); }
       return;
     }
     try {
@@ -594,6 +594,7 @@ export function createTeam(ed) {
         name = new TextDecoder().decode(Uint8Array.from(p.team.slice(1).match(/../g), x => parseInt(x, 16)));
         if (teamKey(name) !== p.team || name.length > 40) continue;
       }
+      if (window.ACADEMY.seesTeam && !window.ACADEMY.seesTeam(name)) continue; // leaders and members see their own group only
       const path = 'teams/' + p.team + '/diagrams/' + p.dia;
       if (!active.has(path)) active.set(path, { path, name, id: p.dia, people: [] });
       active.get(path).people.push(nickOf(peer));

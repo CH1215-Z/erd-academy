@@ -39,21 +39,24 @@ const personalTeam = (s) => '@' + s.account;
 // same rules on every write; these only decide what the pages offer.
 const ROLE_KO = { leader: '조장', member: '조원', reviewer: '검토자', visitor: '방문자' };
 const ROLE_HELP = {
-  leader: '우리 조 ERD를 만들고 고치며, 조 ERD를 지우고 조원의 역할을 정할 수 있어요.',
-  member: '우리 조 ERD를 만들고 고칠 수 있어요.',
-  reviewer: '모든 조의 ERD를 보고 댓글을 달 수 있어요. 고치지는 못해요.',
+  leader: '우리 조 ERD를 만들고 고치고 지우며, 조원의 역할을 정할 수 있어요. 다른 조 ERD는 보이지 않아요.',
+  member: '우리 조 ERD를 만들고 고치고 지울 수 있어요. 다른 조 ERD는 보이지 않아요.',
+  reviewer: '모든 조의 ERD를 보고 댓글을 달 수 있어요. ERD를 만들거나 고치지는 못해요.',
   visitor: '모든 조의 ERD를 볼 수만 있어요.',
 };
 const roleOf = (s) => (s && ROLE_KO[s.role] ? s.role : 'member');
 const writer = (s) => ['leader', 'member'].includes(roleOf(s));
+// leaders and members see their own group only; reviewers and visitors see every group
+const seesAll = (s) => !writer(s);
+const seesTeam = (s, team) => !!team && (team === personalTeam(s) || seesAll(s) || (!!s.group && team === groupName(s.group)));
 // may this student change ERDs of the team (a group name or the personal '@…' space)?
-const canEditTeam = (s, team) => !!team && (team === personalTeam(s) || (writer(s) && !!s.group && team === groupName(s.group)));
+const canEditTeam = (s, team) => !!team && writer(s) && (team === personalTeam(s) || (!!s.group && team === groupName(s.group)));
 const readOnlyWhy = (s, team) => (canEditTeam(s, team) ? ''
   : roleOf(s) === 'reviewer' ? '검토자는 보기와 댓글만 할 수 있어요.'
     : roleOf(s) === 'visitor' ? '방문자는 보기만 할 수 있어요.'
-      : '다른 조의 ERD는 볼 수만 있어요.');
-// who may delete an ERD: My ERD's owner; in the student's own group the student who made it, or the leader
-const canDeleteErd = (s, team, d) => team === personalTeam(s) || (canEditTeam(s, team) && (roleOf(s) === 'leader' || madeBy(s, d)));
+      : '다른 조의 ERD는 열 수 없어요.');
+// who may delete an ERD: whoever may change the team's ERDs (My ERD, or one's own group as leader or member)
+const canDeleteErd = (s, team) => canEditTeam(s, team);
 
 async function joinScreen(msg) {
   const last = ls.get('erda:last') || {};
@@ -165,7 +168,7 @@ function homeScreen(s, note) {
       </section>
       <section class="home-sec"><h2><span id="hGroupName"></span> ERD <span id="hGroupAdd"></span></h2>
         <div class="home-grid" id="hGroup"><p class="home-empty">불러오는 중…</p></div></section>
-      <section class="home-sec"><h2>MY ERD <button class="home-add" data-h="new" data-team="${esc(mine)}" title="새 ERD"${s.locked ? ' disabled' : ''}>${icon('plus')}</button></h2>
+      <section class="home-sec"><h2>MY ERD ${canEditTeam(s, mine) ? `<button class="home-add" data-h="new" data-team="${esc(mine)}" title="새 ERD"${s.locked ? ' disabled' : ''}>${icon('plus')}</button>` : `<small class="home-ro">${esc(ROLE_KO[role])}는 내 ERD를 만들거나 고칠 수 없어요.</small>`}</h2>
         <div class="home-grid" id="hMine"><p class="home-empty">불러오는 중…</p></div></section>
       <section class="home-sec"><h2>${esc(own)} 구성원</h2><div class="home-crew" id="hCrew"><p class="home-empty">불러오는 중…</p></div></section>
       <section class="home-sec"><h2>AI 연결</h2><div class="home-ai" id="hAi"><p class="home-empty">불러오는 중…</p></div></section>
@@ -180,7 +183,7 @@ function homeScreen(s, note) {
   let lists = { mine: [], grp: [] };
   const fillTeams = () => {
     // every group can be looked at; only one's own group (as leader or member) can be changed
-    el.querySelector('#hTeams').innerHTML = Array.from({ length: groups }, (_, i) => groupName(i + 1)).map((g) => `<button class="home-team${g === view ? ' on' : ''}${g === own ? ' mine' : ''}" data-h="team" data-team="${esc(g)}" title="${esc(g === own ? '우리 조' : `${g} 보기`)}"><b>${esc([...g][0])}</b><span>${esc(g)}${g === own ? ' (우리 조)' : ''}</span></button>`).join('');
+    el.querySelector('#hTeams').innerHTML = Array.from({ length: groups }, (_, i) => groupName(i + 1)).filter((g) => seesTeam(s, g)).map((g) => `<button class="home-team${g === view ? ' on' : ''}${g === own ? ' mine' : ''}" data-h="team" data-team="${esc(g)}" title="${esc(g === own ? '우리 조' : `${g} 보기`)}"><b>${esc([...g][0])}</b><span>${esc(g)}${g === own ? ' (우리 조)' : ''}</span></button>`).join('');
     el.querySelector('#hGroupName').textContent = view;
     el.querySelector('#hGroupAdd').innerHTML = canEditTeam(s, view)
       ? `<button class="home-add" data-h="new" data-team="${esc(view)}" title="${esc(view)}에 새 ERD"${s.locked ? ' disabled' : ''}>${icon('plus')}</button>`
@@ -188,8 +191,8 @@ function homeScreen(s, note) {
   };
   const fill = () => {
     fillTeams();
-    el.querySelector('#hMine').innerHTML = lists.mine.map((d) => card(d, mine, true)).join('') || '<p class="home-empty">아직 내 ERD가 없어요. + 를 눌러 만들어 보세요.</p>';
-    el.querySelector('#hGroup').innerHTML = lists.grp.map((d) => card(d, view, canDeleteErd(s, view, d))).join('') || `<p class="home-empty">${esc(view)}에 공유된 ERD가 없어요.</p>`;
+    el.querySelector('#hMine').innerHTML = lists.mine.map((d) => card(d, mine, canDeleteErd(s, mine))).join('') || `<p class="home-empty">${canEditTeam(s, mine) ? '아직 내 ERD가 없어요. + 를 눌러 만들어 보세요.' : '내 ERD가 없어요.'}</p>`;
+    el.querySelector('#hGroup').innerHTML = lists.grp.map((d) => card(d, view, canDeleteErd(s, view))).join('') || `<p class="home-empty">${esc(view)}에 공유된 ERD가 없어요.</p>`;
   };
   const fillCrew = () => {
     const box = el.querySelector('#hCrew');
@@ -267,7 +270,7 @@ function homeScreen(s, note) {
         await deleteErd(s, team, id);
         lists = { mine: lists.mine.filter((d) => d.id !== id), grp: lists.grp.filter((d) => d.id !== id) };
         fill();
-      } catch (err) { alertOnce(String(err.message || '').includes('not_creator') ? '조 ERD는 만든 사람이나 조장만 지울 수 있어요.' : err.message === 'role_denied' ? readOnlyWhy(s, team) : '삭제하지 못했어요. 잠시 뒤 다시 시도하세요.'); }
+      } catch (err) { alertOnce(err.message === 'role_denied' ? readOnlyWhy(s, team) : '삭제하지 못했어요. 잠시 뒤 다시 시도하세요.'); }
     }
   });
 }
@@ -302,7 +305,7 @@ function wireAi(box, s, { examples = true } = {}) {
     box.innerHTML = `
       <p class="ai-lead">Claude · ChatGPT · Gemini에게 "내 쇼핑몰 ERD에 주문 테이블 추가해 줘"처럼 말하면 내 ERD와 우리 조 ERD를 직접 읽고 고치게 할 수 있어요.</p>
       ${examples ? `<details class="ai-examples"><summary>이렇게 말해 보세요</summary>${aiExamples().map(([g, list]) => `<h4>${esc(g)}</h4><ul>${list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`).join('')}
-        <p class="ai-note">AI가 바꾸기 직전 상태는 스냅샷으로 저장돼서 언제든 되돌릴 수 있어요. 조 ERD는 만든 사람이나 조장만 지울 수 있어요.</p></details>` : ''}
+        <p class="ai-note">AI가 바꾸기 직전 상태는 스냅샷으로 저장돼서 언제든 되돌릴 수 있어요. 조 ERD는 그 조의 조장·조원이 지울 수 있어요.</p></details>` : ''}
       ${shown ? `<div class="ai-url"><input id="aiUrl" readonly value="${esc(shown)}"><button class="g-btn primary" data-ai="copy">복사</button></div>
         <p class="ai-warn">이 주소는 비밀번호와 같아요. 다른 사람에게 보여 주지 마세요. 이 화면을 벗어나면 다시 볼 수 없고, 잊어버리면 새 주소를 만들면 돼요(예전 주소는 끊겨요).</p>`
         : info.exists ? `<p class="ai-state">● 연결 주소 있음 · 만든 때 ${esc(when2(info.created))} · 마지막 사용 ${esc(when2(info.used))}</p>`
@@ -373,7 +376,7 @@ function adminScreen() {
             <td><button class="g-btn" data-a="acc" data-i="${i}" data-name="${esc(a.name)}">저장</button> ${a.reset ? '<small>초기화됨</small>' : `<button class="g-btn" data-a="reset" data-name="${esc(a.name)}" title="비밀번호 초기화">비번 초기화</button>`}</td></tr>`).join('') || '<tr><td colspan="5">아직 없음</td></tr>'}
           </tbody></table>
           <p class="gate-foot">조와 역할을 고르고 "저장"을 누르세요. 조장은 조마다 한 명이라, 다른 학생을 조장으로 정하면 원래 조장은 조원이 됩니다. 조장이 다른 조로 옮기거나 조장이 아니게 되면 그 조에 먼저 들어온 조원이 조장을 이어받습니다.</p>
-          <p class="gate-foot"><b>조장</b> 우리 조 ERD 작성·수정·삭제, 조원 역할 지정 · <b>조원</b> 우리 조 ERD 작성·수정 · <b>검토자</b> 모든 조 보기와 댓글 · <b>방문자</b> 보기만. 내 ERD는 누구나 씁니다.</p>
+          <p class="gate-foot"><b>조장</b> 우리 조 ERD 작성·수정·삭제, 조원 역할 지정 · <b>조원</b> 우리 조 ERD 작성·수정·삭제 (조장·조원은 다른 조가 보이지 않고 내 ERD를 씀) · <b>검토자</b> 모든 조 보기와 댓글 · <b>방문자</b> 모든 조 보기만.</p>
           <p class="gate-foot">초기화하면 그 학생이 다음에 로그인할 때 입력한 4자리가 새 비밀번호가 됩니다.</p>
         </details>
         <details class="adm-acc adm-erds" id="aErds"><summary>조 ERD 관리</summary><p class="gate-foot">불러오는 중…</p></details>
@@ -396,7 +399,7 @@ function adminScreen() {
         <td>${esc(d.updatedBy || '')}${d.updatedAt ? `<br><small>${esc(when(+d.updatedAt))}</small>` : ''}</td>
         <td><button class="g-btn danger" data-a="erddel" data-i="${i}">삭제</button></td></tr>`).join('') || '<tr><td colspan="5">조 ERD가 없습니다.</td></tr>'}
       </tbody></table>
-      <p class="gate-foot">학생은 자기가 만든 조 ERD만, 조장은 자기 조의 ERD를 지울 수 있습니다. 만든 사람을 알 수 없거나 수업을 떠난 학생의 ERD는 여기서 지우세요. 지우면 되돌릴 수 없습니다.</p>`;
+      <p class="gate-foot">학생은 조장·조원이면 자기 조의 ERD를 지울 수 있습니다. 만든 사람을 알 수 없거나 수업을 떠난 학생의 ERD는 여기서 지우세요. 지우면 되돌릴 수 없습니다.</p>`;
     box.open = open;
   };
   async function loadErds() {
@@ -499,7 +502,8 @@ async function start(s, team) {
     role: roleOf(s), roleName: ROLE_KO[roleOf(s)],
     // read-only reasons for a team (null: may edit), and who may delete one of its ERDs
     readOnlyWhy: s.account ? (team) => readOnlyWhy(s, team) || null : null,
-    canDelete: s.account ? (team, d) => canDeleteErd(s, team, d) : null,
+    canDelete: s.account ? (team) => canDeleteErd(s, team) : null,
+    seesTeam: s.account ? (team) => seesTeam(s, team) : null,
     madeBy: (d) => madeBy(s, d), deleteErd: s.account ? (team, id) => deleteErd(s, team, id) : null, personal: s.account ? personalTeam(s) : null, group: s.account && s.group ? groupName(s.group) : null,
     leave: () => { ls.del(SKEY); location.hash = ''; location.reload(); },
     // drop ?id= and #diagram= so the reload lands on the home page, not back in the editor

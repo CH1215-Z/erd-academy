@@ -57,7 +57,7 @@ export function connect({ url, anonKey, fetchImpl = fetch, renderPng = null }) {
     const body = text ? JSON.parse(text) : null;
     if (!r.ok) {
       const m = String(body?.message || r.status);
-      fail(m.includes('bad_key') ? 'bad_key' : m.includes('locked') ? '수업이 잠겨 있어 지금은 바꿀 수 없어요.' : m.includes('not_creator') ? '조 ERD는 만든 사람이나 조장만 지울 수 있어요.' : m.includes('role_denied') ? '내 역할로는 이 ERD를 바꿀 수 없어요. 조장·조원은 자기 조 ERD만 고치고, 검토자는 댓글만, 방문자는 보기만 할 수 있어요.' : m.includes('not_owner') ? '이 ERD를 바꿀 권한이 없어요.' : m.includes('too_large') ? '내용이 너무 커서 저장할 수 없어요.' : `서버 오류: ${m}`);
+      fail(m.includes('bad_key') ? 'bad_key' : m.includes('locked') ? '수업이 잠겨 있어 지금은 바꿀 수 없어요.' : m.includes('not_creator') ? '이 ERD를 지울 권한이 없어요.' : m.includes('role_denied') ? '내 역할로는 이 ERD를 바꿀 수 없어요. 조장·조원은 내 ERD와 자기 조 ERD를 고치고 지우며, 검토자는 모든 조에 댓글만, 방문자는 보기만 할 수 있어요.' : m.includes('not_owner') ? '이 ERD를 바꿀 권한이 없어요.' : m.includes('too_large') ? '내용이 너무 커서 저장할 수 없어요.' : `서버 오류: ${m}`);
     }
     return body;
   };
@@ -94,7 +94,7 @@ export async function listErds(server, s) {
   const row = (where) => (d) => ({ erd_id: d.id, name: d.name || '이름 없는 ERD', where, created_by: d.createdBy || '', ...(where === 'group' ? { made_by_me: mineMade(d) } : {}), tables: d.tables ?? 0, updated_by: d.updatedBy || d.createdBy || '', updated_at: d.updatedAt ? new Date(d.updatedAt).toISOString() : null });
   const ROLE = { leader: '조장', member: '조원', reviewer: '검토자', visitor: '방문자' };
   const role = ROLE[s.role] || '조원';
-  const can = s.role === 'reviewer' ? '조 ERD는 보기와 댓글만 됩니다 (내 ERD는 고칠 수 있음)' : s.role === 'visitor' ? '조 ERD는 보기만 됩니다 (내 ERD는 고칠 수 있음)' : s.role === 'leader' ? '우리 조 ERD를 고치고 지울 수 있습니다' : '우리 조 ERD를 고칠 수 있습니다 (지우기는 내가 만든 것만)';
+  const can = s.role === 'reviewer' ? 'ERD를 만들거나 고칠 수 없고 댓글만 달 수 있습니다' : s.role === 'visitor' ? '보기만 됩니다' : '내 ERD와 우리 조 ERD를 만들고 고치고 지울 수 있습니다';
   return { student: s.nick, group: s.groupName, role, can, class: s.class, locked: s.locked, mine: mine.map(row('mine')), group_erds: grp.map(row('group')) };
 }
 

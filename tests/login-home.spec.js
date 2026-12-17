@@ -7,14 +7,15 @@ function server(page) {
   const personal = (id) => 't' + Buffer.from('@' + id).toString('hex');
   const groupKey = (g) => 't' + Buffer.from(g + '조').toString('hex');
   let me = null;
-  // like the server: leaders and members change their own group; anyone but a visitor comments
+  // like the server: leaders and members write My ERD and their own group; reviewers only comment
   const denied = (p) => {
-    if (p.startsWith('teams/t40')) return false;
     if (!me || me.role === 'visitor') return true;
-    if (/^teams\/[^/]+\/diagrams\/[^/]+\/comments\/[^/]+$/.test(p) || /^teams\/[^/]+\/notifs\//.test(p)) return false;
-    if (me.role === 'reviewer') return true;
+    if (me.role === 'reviewer') return p.startsWith('teams/t40') || !(/^teams\/[^/]+\/diagrams\/[^/]+\/comments\/[^/]+$/.test(p) || /^teams\/[^/]+\/notifs\//.test(p));
+    if (p.startsWith('teams/t40')) return false;
     return !p.startsWith('teams/' + groupKey(me.group) + '/');
   };
+  // leaders and members read their own group only
+  const hidden = (p) => !p.startsWith('teams/t40') && me && ['leader', 'member'].includes(me.role) && !p.startsWith('teams/' + groupKey(me.group));
   const refuse = (message) => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ message, code: 'P0001' }) });
   const crew = () => ({ group: me.group, role: me.role, members: [...accounts].filter(([, v]) => v.group === me.group).map(([name, v]) => ({ name, role: v.role, me: v === me })) });
   const fillLeader = (g, except) => {
@@ -63,7 +64,7 @@ function server(page) {
         break;
       }
       case 'admin_erds': result = { erds: [] }; break;
-      case 'doc_get': result = own(a.p_path) ? docs.get(a.p_path) ?? null : null; break;
+      case 'doc_get': result = own(a.p_path) && !hidden(a.p_path) ? docs.get(a.p_path) ?? null : null; break;
       case 'doc_set': {
         if (denied(a.p_path)) return refuse('role_denied');
         // like the server: an ERD's own document keeps the account that first wrote it
@@ -76,14 +77,13 @@ function server(page) {
       case 'erd_delete': {
         const p = a.p_path, d = docs.get(p);
         if (!own(p)) { result = { message: 'not_owner' }; return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify(result) }); }
-        if (!p.startsWith('teams/t40') && denied(p)) return refuse('role_denied');
-        if (d && !p.startsWith('teams/t40') && d.createdById !== me.id && me.role !== 'leader') return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ message: 'not_creator', code: 'P0001' }) });
+        if (denied(p)) return refuse('role_denied');
         for (const k of [...docs.keys()]) if (k === p || k.startsWith(p + '/')) docs.delete(k);
         break;
       }
       case 'doc_delete': docs.delete(a.p_path); break;
       case 'doc_list':
-        result = own(a.p_parent) ? [...docs].filter(([k]) => k.slice(0, k.lastIndexOf('/')) === a.p_parent).map(([path, data]) => ({ path, data }))
+        result = own(a.p_parent) && !hidden(a.p_parent) ? [...docs].filter(([k]) => k.slice(0, k.lastIndexOf('/')) === a.p_parent).map(([path, data]) => ({ path, data }))
           .sort((x, y) => (y.data.updatedAt || 0) - (x.data.updatedAt || 0)) : [];
         break;
       case 'ai_key_info': result = { exists: !!me?.key, created: me?.key ? '2026-12-16T00:00:00Z' : null, used: null }; break;
@@ -160,12 +160,16 @@ test('a group ERD is made in the group and opens from the group list', async ({ 
   await page.click('[data-cmd=home]');
   await expect(page.locator('#hGroup .home-card')).toContainText('조 과제');
   await expect(page.locator('#hGroup .home-card')).toContainText('만든 사람 이학생');
-  // the maker can delete it; another student of the group cannot
+  // the maker can delete it, and so can another member of the group; other groups do not see it
   await expect(page.locator('#hGroup .home-del')).toHaveCount(1);
   await page.click('#hOut');
   await login(page, '박학생', '2222', 2);
   await expect(page.locator('#hGroup .home-card')).toContainText('조 과제');
-  await expect(page.locator('#hGroup .home-del')).toHaveCount(0);
+  await expect(page.locator('#hGroup .home-del')).toHaveCount(1);
+  await page.click('#hOut');
+  await login(page, '다른조학생', '3333', 3);
+  await expect(page.locator('.home-team')).toHaveCount(1);
+  await expect(page.locator('#hGroup .home-card')).toHaveCount(0);
   await page.click('#hOut');
   await login(page, '이학생', '1111', 2);
   await page.click('#hGroup .home-card');
@@ -261,7 +265,7 @@ test('the editor AI button opens the AI connection (MCP) instead of asking for a
   await page.locator('.modal').screenshot({ path: test.info().outputPath('ai-mcp.png') });
 });
 
-test('roles: the first student of a group leads it, sets roles and can delete its ERDs', async ({ page }) => {
+test('roles: the first student of a group leads it, members delete group ERDs, a reviewer only looks and comments', async ({ page }) => {
   await login(page, '조장학생', '1111', 1);
   await expect(page.locator('.home-hero .role-badge')).toHaveText('조장');
   await page.locator('[data-h=new][data-team="1조"]').click();
@@ -270,36 +274,41 @@ test('roles: the first student of a group leads it, sets roles and can delete it
   await expect(page.locator('#teamChipText')).toContainText('1조');
   await page.click('[data-cmd=home]');
   await page.click('#hOut');
-  // the second student is a member, made an ERD of their own
+  // the second student is a member: may delete every ERD of the group, but sets no roles
   await login(page, '조원학생', '2222', 1);
   await expect(page.locator('.home-hero .role-badge')).toHaveText('조원');
   await expect(page.locator('#hCrew li')).toHaveCount(2);
-  await expect(page.locator('#hCrew select')).toHaveCount(0); // only the leader sets roles
+  await expect(page.locator('#hCrew select')).toHaveCount(0);
   await page.locator('[data-h=new][data-team="1조"]').click();
   await page.fill('.ask input', '조원 ERD');
   await page.click('.ask .primary');
   await expect(page.locator('#teamChipText')).toContainText('1조');
   await page.click('[data-cmd=home]');
-  await expect(page.locator('#hGroup .home-del')).toHaveCount(1); // only the one I made
-  await page.click('#hOut');
-  // the leader may delete both, and makes the member a reviewer
-  await login(page, '조장학생', '1111', 1);
-  await expect(page.locator('#hGroup .home-card')).toHaveCount(2);
   await expect(page.locator('#hGroup .home-del')).toHaveCount(2);
+  await page.locator('[data-h=new]').last().click();
+  await page.fill('.ask input', '조원 개인');
+  await page.click('.ask .primary');
+  await expect(page.locator('#teamChipText')).toContainText('내 ERD');
+  await page.click('[data-cmd=home]');
+  await page.click('#hOut');
+  // the leader makes the member a reviewer
+  await login(page, '조장학생', '1111', 1);
   await page.selectOption('#hCrew select[data-crew="조원학생"]', 'reviewer');
   await expect(page.locator('#hCrew select[data-crew="조원학생"]')).toHaveValue('reviewer');
   await page.click('#hOut');
-  // a reviewer cannot make or change group ERDs; opening one is read-only
+  // a reviewer sees every group, makes and deletes nothing, My ERD included; opening is read-only
   await login(page, '조원학생', '2222', 1);
   await expect(page.locator('.home-hero .role-badge')).toHaveText('검토자');
-  await expect(page.locator('[data-h=new][data-team="1조"]')).toHaveCount(0);
-  await expect(page.locator('#hGroup .home-del')).toHaveCount(0);
-  await expect(page.locator('.home-ro')).toContainText('검토자는 보기와 댓글만');
+  await expect(page.locator('.home-team')).toHaveCount(4);
+  await expect(page.locator('[data-h=new]')).toHaveCount(0);
+  await expect(page.locator('.home-del')).toHaveCount(0);
+  await expect(page.locator('#hMine .home-card')).toContainText('조원 개인');
+  await expect(page.locator('.home-ro').first()).toContainText('검토자는 보기와 댓글만');
   await page.locator('#hGroup .home-card').first().click();
   await expect(page.locator('#savedState')).toContainText('읽기 전용 · 검토자');
 });
 
-test('roles: other groups can be looked at but not changed, and the leader hands over', async ({ page }) => {
+test('roles: a reviewer looks at other groups, and the leader hands over', async ({ page }) => {
   await login(page, '갑', '1111', 2);
   await page.locator('[data-h=new][data-team="2조"]').click();
   await page.fill('.ask input', '2조 설계');
@@ -307,24 +316,28 @@ test('roles: other groups can be looked at but not changed, and the leader hands
   await expect(page.locator('#teamChipText')).toContainText('2조');
   await page.click('[data-cmd=home]');
   await page.click('#hOut');
-  await login(page, '을', '2222', 3);
-  await expect(page.locator('.home-team')).toHaveCount(4);
-  await page.click('.home-team[data-team="2조"]');
-  await expect(page.locator('#hGroup .home-card')).toContainText('2조 설계');
-  await expect(page.locator('[data-h=new][data-team="2조"]')).toHaveCount(0);
-  await expect(page.locator('.home-ro')).toContainText('다른 조의 ERD는 볼 수만');
-  await expect(page.locator('#hGroup .home-del')).toHaveCount(0);
+  // 병 joins 2조; 갑 (leader) makes 병 a visitor, then hands the leadership to 을
+  await login(page, '을', '2222', 2);
   await page.click('#hOut');
-  // 갑 leads 2조; a newcomer 병 joins and gets the leadership handed over
   await login(page, '병', '3333', 2);
   await page.click('#hOut');
   await login(page, '갑', '1111', 2);
-  const hand = page.locator('#hCrew [data-h=lead][data-name="병"]');
+  await page.selectOption('#hCrew select[data-crew="병"]', 'visitor');
+  await expect(page.locator('#hCrew select[data-crew="병"]')).toHaveValue('visitor');
+  const hand = page.locator('#hCrew [data-h=lead][data-name="을"]');
   await hand.click();
   await expect(hand).toHaveText('정말 넘기기');
   await hand.click();
-  await expect(page.locator('.gate-msg')).toContainText('병에게 조장을 넘겼어요');
+  await expect(page.locator('.gate-msg')).toContainText('을에게 조장을 넘겼어요');
   await expect(page.locator('.home-hero .role-badge')).toHaveText('조원');
+  await page.click('#hOut');
+  // the visitor looks at every group and can only look
+  await login(page, '병', '3333', 2);
+  await expect(page.locator('.home-hero .role-badge')).toHaveText('방문자');
+  await page.click('.home-team[data-team="2조"]');
+  await expect(page.locator('#hGroup .home-card')).toContainText('2조 설계');
+  await expect(page.locator('[data-h=new]')).toHaveCount(0);
+  await expect(page.locator('.home-ro').last()).toContainText('방문자는 내 ERD를 만들거나 고칠 수 없어요');
 });
 
 test('the admin moves a student to another group and changes the role', async ({ page }) => {

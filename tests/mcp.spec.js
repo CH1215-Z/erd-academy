@@ -318,7 +318,7 @@ test('comments, review, copy, delete and other exports', async () => {
   expect((await tool(handler, 'list_erds', {})).data.group_erds.find((x) => x.erd_id === 'dother1').made_by_me).toBe(false);
   const refused = await tool(handler, 'delete_erd', { erd_id: 'dother1', confirm_name: '남의 것' });
   expect(refused.error).toBe(true);
-  expect(refused.text).toContain('만든 사람이나 조장만');
+  expect(refused.text).toContain('지울 권한이 없어요');
   expect(docs.has(other)).toBe(true);
   expect((await tool(handler, 'delete_erd', { erd_id: g.erd_id, confirm_name: '검토 복사' })).error).toBe(false);
   expect([...docs.keys()].some((k) => k.includes(g.erd_id))).toBe(false);

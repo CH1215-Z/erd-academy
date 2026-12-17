@@ -102,10 +102,11 @@ export function createGallery(ed) {
   const lists = new Map(); // team name -> list read once
 
   const isOpen = () => body && body.isConnected;
-  // on the academy site: My ERD is the student's own; a group ERD only for the student who made it
+  // on the academy site: by role, My ERD and the own group's ERDs for leaders and members
   // (the server checks this again). The one open now is deleted from its settings instead.
   const canDel = (it) => it.src === 'local' || (!it.cur && !!window.ACADEMY?.deleteErd
-    && (it.src === 'mine' || !!window.ACADEMY.madeBy?.(it)));
+    && (window.ACADEMY.canDelete ? window.ACADEMY.canDelete(srcs.find(([k]) => k === it.src)?.[2])
+      : it.src === 'mine' || !!window.ACADEMY.madeBy?.(it)));
   const labelOf = (src) => (src === 'local' ? '내 브라우저' : srcs.find(([k]) => k === src)?.[1] || '팀');
 
   // the open team's list is live; the others are read when the gallery opens
@@ -220,7 +221,7 @@ export function createGallery(ed) {
         if (ed.team.isTeam?.(it.team) && Array.isArray(ed.team.list)) ed.team.list = ed.team.list.filter((x) => x.id !== id);
         if (isOpen()) { load(); fill(); }
         ed.toast(`'${it.name}'을(를) 삭제했어요.`);
-      }, (e) => ed.toast(String(e?.message || '').includes('not_creator') ? (window.ACADEMY ? '만든 사람이나 조장만 지울 수 있어요.' : '만든 사람만 지울 수 있어요.') : '삭제하지 못했습니다 (연결이 끊겼습니다).', 4000));
+      }, (e) => ed.toast(String(e?.message || '').includes('not_creator') ? (window.ACADEMY ? '이 ERD를 지울 권한이 없어요.' : '만든 사람만 지울 수 있어요.') : '삭제하지 못했습니다 (연결이 끊겼습니다).', 4000));
     } else if (kind === 'del' && src === 'local') {
       if (armed !== `local:${id}`) { armed = `local:${id}`; fill(); return; }
       armed = null;

@@ -28,8 +28,9 @@ ERD 삭제(`erd_delete`)는 내 ERD면 주인이, 조 ERD면 만든 사람만 �
 역할(`20261218_roles.sql`): `accounts.role`은 조장(leader)·조원(member)·검토자(reviewer)·방문자(visitor)입니다.
 학생의 조는 처음 고른 조로 정해지고, 조를 옮기는 건 관리자(`admin_set_account`)만 합니다.
 조장은 조마다 한 명으로, 조에 가장 먼저 들어온 학생이 맡습니다. 조장이 없어지면 먼저 들어온 조원이 이어받습니다.
-쓰기는 서버(`_write_denied`)가 막습니다: 조장·조원은 자기 조 ERD, 검토자는 댓글·알림만, 방문자는 아무것도 못 씁니다(내 ERD는 모두 씀).
-조 ERD 삭제는 만든 학생이나 그 조의 조장이 합니다. 조장은 `group_set_role`로 조원 역할을 바꾸거나 조장을 넘깁니다.
+읽기와 쓰기는 서버(`_read_denied`, `_write_denied`, `20261219_role_rules.sql`)가 막습니다:
+조장·조원은 내 ERD와 자기 조 ERD만 보고 쓰고 지웁니다(다른 조는 안 보임). 검토자는 모든 조를 보고 댓글·알림만 쓰며,
+방문자는 모든 조를 보기만 합니다. 검토자·방문자는 내 ERD도 쓰거나 지우지 못합니다(있던 것은 볼 수 있음). 조장은 `group_set_role`로 조원 역할을 바꾸거나 조장을 넘깁니다.
 마이그레이션: `migrations/20261216_accounts.sql`
 
 ## AI connection (MCP server `erd-mcp`)

@@ -71,7 +71,7 @@ test('handshake and tool list follow the MCP shape', async () => {
   expect(note.status).toBe(202);
   const list = await call(handler, 'tools/list', {});
   expect(list.result.tools.map((t) => t.name)).toEqual(['list_erds', 'get_erd', 'export_sql', 'create_erd', 'import_sql', 'edit_erd', 'view_erd', 'review_erd', 'validate_sql', 'sync_foreign_keys', 'export_code',
-    'list_snapshots', 'save_snapshot', 'restore_snapshot', 'get_history', 'list_comments', 'add_comment', 'resolve_comment', 'copy_erd', 'delete_erd']);
+    'compare_versions', 'list_snapshots', 'save_snapshot', 'restore_snapshot', 'get_history', 'list_comments', 'add_comment', 'resolve_comment', 'copy_erd', 'delete_erd']);
   const unknown = await call(handler, 'nope', {});
   expect(unknown.error.code).toBe(-32601);
 });
@@ -505,4 +505,43 @@ test('untangle swaps tables to cut crossings, and foreign keys follow their pare
   await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_column', table: 'member', column: 'member_id', type: 'INT' }] });
   erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
   expect([col('orders', 'member_id').type, col('orders', 'referrer_id').type]).toEqual(['INT', 'INT']);
+});
+
+test('versions are compared with an ALTER script, and one table or column comes back on its own', async () => {
+  const { handler } = fakeServer();
+  const id = (await tool(handler, 'create_erd', { name: '비교', sql: SQL })).data.erd_id;
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'set_dialect', dialect: 'oracle' }] });
+  await tool(handler, 'save_snapshot', { erd_id: id, name: '1차 제출' });
+  // a preview changes nothing
+  const ops = [
+    { op: 'update_column', table: 'member', column: 'name', type: 'VARCHAR(100)' },
+    { op: 'add_column', table: 'member', name: 'phone', type: 'VARCHAR(20)' },
+    { op: 'remove_table', table: 'orders' },
+  ];
+  const dry = await tool(handler, 'edit_erd', { erd_id: id, operations: ops, dry_run: true });
+  expect(dry.data.dry_run).toBe(true);
+  expect(dry.data.would_change.summary).toMatchObject({ '삭제된 테이블': 1, '추가된 컬럼': 1, '수정된 컬럼': 1, '삭제된 관계': 1 });
+  expect((await tool(handler, 'get_erd', { erd_id: id })).data.tables).toHaveLength(2);
+  await tool(handler, 'edit_erd', { erd_id: id, operations: ops });
+  const cmp = await tool(handler, 'compare_versions', { erd_id: id, from: (await tool(handler, 'list_snapshots', { erd_id: id })).data.snapshots.find((x) => x.name === '1차 제출').snapshot_id });
+  expect(cmp.data.summary).toMatchObject({ '삭제된 테이블': 1, '추가된 컬럼': 1, '수정된 컬럼': 1 });
+  const member = cmp.data.tables.find((t) => t.table === 'member');
+  expect(member.columns).toContainEqual({ column: 'name', change: '수정', details: ['타입 VARCHAR(50) → VARCHAR(100)'] });
+  for (const s of ['DROP TABLE orders CASCADE CONSTRAINTS;', 'ALTER TABLE member MODIFY (name VARCHAR2(100));', 'ALTER TABLE member ADD (phone VARCHAR2(20));']) {
+    expect(cmp.data.alter_sql).toContain(s);
+  }
+  // by default: the latest snapshot (the AI's own, taken just before the edit) against now
+  expect((await tool(handler, 'compare_versions', { erd_id: id, dialect: 'mysql' })).data.alter_sql).toContain('ALTER TABLE `member` MODIFY COLUMN `name` VARCHAR(100)');
+  const snaps = (await tool(handler, 'list_snapshots', { erd_id: id })).data.snapshots;
+  const first = snaps.find((x) => x.name === '1차 제출').snapshot_id;
+  // the dropped table, checked first, then back with its key to member
+  const look = await tool(handler, 'restore_snapshot', { erd_id: id, snapshot_id: first, tables: ['orders'], dry_run: true });
+  expect(look.data.would_do).toEqual(['테이블 orders을(를) 이전 버전대로 다시 만들어요.']);
+  expect(look.data.also_changes).toEqual(['관계 member → orders를 다시 만들어요.']);
+  await tool(handler, 'restore_snapshot', { erd_id: id, snapshot_id: first, tables: ['orders'], columns: [{ table: 'member', column: 'name' }] });
+  const erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(erd.tables.map((t) => t.name)).toEqual(['member', 'orders']);
+  expect(erd.relations).toHaveLength(1);
+  const m = erd.tables.find((t) => t.name === 'member');
+  expect(m.columns.map((c) => `${c.name} ${c.type}`)).toEqual(['member_id BIGINT', 'name VARCHAR(50)', 'phone VARCHAR(20)']);
 });

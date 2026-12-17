@@ -4,7 +4,8 @@
 import { TABLE_COLORS } from '../colors.js';
 import { ApiError, connect, session, listErds, loadErd, saveErd, createErd, view, applySql, applyOps, sqlOf } from './erd-api.js';
 import { toSvg, layoutCheck } from './erd-view.js';
-import { commit, listSnapshots, saveSnapshot, restoreSnapshot, history, listComments, addComment, resolveComment, review, validateSql, syncForeignKeys, copyErd, deleteErd, exportCode, FORMATS } from './erd-extra.js';
+import { diffErd, diffJson } from '../diff.js';
+import { commit, listSnapshots, saveSnapshot, restoreSnapshot, compareVersions, history, listComments, addComment, resolveComment, review, validateSql, syncForeignKeys, copyErd, deleteErd, exportCode, FORMATS } from './erd-extra.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const INSTRUCTIONS = `ERD 아카데미의 학생 ERD를 읽고 고치는 도구입니다. 이 연결은 한 학생 계정으로 동작하며, 그 학생의 "내 ERD"와 "우리 조 ERD"만 다룹니다.
@@ -15,6 +16,7 @@ const INSTRUCTIONS = `ERD 아카데미의 학생 ERD를 읽고 고치는 도구�
 - 화면 배치를 바꿨으면 view_erd로 그림과 점검 결과를 보고 겹치거나 얽힌 곳이 없는지 확인하세요.
 - "점검해 줘", "검토해 줘"에는 review_erd 결과를 근거로 설명하세요.
 - SQL을 내보내기 전이나 "실행되는지 봐 줘"에는 validate_sql로 그 DBMS에서 막히는 곳(제약조건 이름 중복, 외래키 타입·길이, 예약어, CHECK·인덱스 문제)을 먼저 확인하세요. 정적 검사일 뿐 실제 DB 실행 결과는 아니라고 말하세요.
+- 큰 수정은 edit_erd에 dry_run: true로 바뀔 내용을 먼저 보여 주세요. 버전끼리 차이와 ALTER SQL은 compare_versions, 테이블·컬럼 하나만 되돌리기는 restore_snapshot의 tables/columns(먼저 dry_run)로 합니다.
 - 관계선이 얽혔으면 edit_erd의 untangle로 줄이고 view_erd로 확인하세요. 외래키 논리명이 부모 PK와 다르면 sync_foreign_keys로 미리 보여 준 뒤 맞추세요.
 - CHECK, 여러 컬럼 UNIQUE, 인덱스는 edit_erd의 add_check, add_unique, add_index로 넣습니다. 같은 두 테이블 사이 관계가 여럿이면 add_relation에 columns로 외래키 컬럼 이름을 주세요.
 - ERD 삭제(delete_erd)는 학생이 분명히 원할 때만, ERD 이름을 확인받은 뒤에 하세요.`;
@@ -57,7 +59,7 @@ expr은 그 DBMS의 SQL 조건입니다. 예: is_active IN ('Y', 'N') · status 
 color는 키나 한국어 이름: ${TABLE_COLORS.map(([k, l]) => `${k}(${l})`).join(', ')}.
 memo는 get_erd memos의 no(1부터)나 메모 내용 일부입니다. 메모 color: yellow(노랑), pink(분홍), blue(파랑), green(초록), gray(회색).
 위치는 캔버스 좌표(px, 오른쪽·아래로 커짐)이며 get_erd의 x·y로 지금 위치를 볼 수 있습니다. near는 다른 테이블 옆에 붙이고, arrange는 격자로 다시 배치합니다.`,
-    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), operations: { type: 'array', items: { type: 'object', properties: { op: str('작업 이름') }, required: ['op'], additionalProperties: true } } }, required: ['erd_id', 'operations'] },
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), operations: { type: 'array', items: { type: 'object', properties: { op: str('작업 이름') }, required: ['op'], additionalProperties: true } }, dry_run: { type: 'boolean', description: 'true면 저장하지 않고 바뀔 내용(추가·삭제·수정 요약)만 돌려줌. 큰 수정 전에 학생에게 보여 줄 때' } }, required: ['erd_id', 'operations'] },
     annotations: { destructiveHint: true } },
   { name: 'view_erd', title: 'ERD 화면 보기', description: 'ERD를 편집기 화면처럼 그린 그림(PNG)과 화면 점검 결과(겹치는 테이블, 메모에 가린 테이블, 서로 교차하는 관계선, 테이블 위를 지나는 관계선, 각 테이블의 위치·크기)를 돌려줍니다. 배치나 색을 바꾼 뒤 결과를 확인할 때 쓰세요. 테이블이 많으면 focus에 테이블 이름을 주어 그 주변만 크게 볼 수 있습니다.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), focus: { type: 'array', items: { type: 'string' }, description: '선택: 크게 볼 테이블 이름들 (관계로 이어진 테이블도 함께 그림)' } }, required: ['erd_id'] },
@@ -71,12 +73,19 @@ memo는 get_erd memos의 no(1부터)나 메모 내용 일부입니다. 메모 co
     annotations: { destructiveHint: true } },
   { name: 'export_code', title: '다른 형식으로 내보내기', description: 'ERD를 MongoDB($jsonSchema 검증이 있는 mongosh 스크립트), Mongoose 모델, MongoDB 예시 문서, TypeScript 타입으로 만듭니다. SQL은 export_sql을 쓰세요.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), format: str('형식', { enum: FORMATS }) }, required: ['erd_id', 'format'] }, annotations: { readOnlyHint: true } },
+  { name: 'compare_versions', title: '버전 비교', description: '두 버전(스냅샷 또는 지금 상태)을 비교해 추가·삭제·수정된 테이블, 컬럼(타입 전후), 관계, 제약조건을 요약하고, 이전 버전 DB를 새 버전에 맞추는 ALTER SQL을 만듭니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), from: str('이전 버전: snapshot_id, "latest"(가장 최근 스냅샷, 기본) 또는 "current"'), to: str('새 버전: snapshot_id 또는 "current"(기본)'),
+      dialect: str('ALTER SQL의 데이터베이스 (기본: ERD 설정값)', { enum: ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'] }), sql: { type: 'boolean', description: 'false면 ALTER SQL을 빼고 요약만' } }, required: ['erd_id'] },
+    annotations: { readOnlyHint: true } },
   { name: 'list_snapshots', title: '스냅샷 목록', description: 'ERD의 스냅샷(저장해 둔 상태) 목록입니다. AI가 바꾸기 직전 상태는 made_by_ai로 표시됩니다.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id') }, required: ['erd_id'] }, annotations: { readOnlyHint: true } },
   { name: 'save_snapshot', title: '스냅샷 저장', description: '지금 ERD 상태를 이름을 붙여 저장합니다. 편집기의 스냅샷 목록에도 보입니다.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), name: str('스냅샷 이름') }, required: ['erd_id'] } },
-  { name: 'restore_snapshot', title: '스냅샷으로 되돌리기', description: 'ERD를 스냅샷 상태로 되돌립니다. snapshot_id에 "last_ai"를 주면 아직 되돌리지 않은 가장 최근 AI 수정을 취소합니다(여러 번 부르면 한 단계씩 더 거슬러 갑니다). 되돌리기 직전 상태도 스냅샷으로 남습니다.',
-    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), snapshot_id: str('list_snapshots의 snapshot_id 또는 "last_ai"') }, required: ['erd_id', 'snapshot_id'] },
+  { name: 'restore_snapshot', title: '스냅샷으로 되돌리기', description: 'ERD를 스냅샷 상태로 되돌립니다. snapshot_id에 "last_ai"를 주면 아직 되돌리지 않은 가장 최근 AI 수정을 취소합니다(여러 번 부르면 한 단계씩 더 거슬러 갑니다). tables나 columns를 주면 그 테이블·컬럼만 스냅샷대로 되돌리고(부분 복구), 함께 다시 만들어지거나 없어지는 관계를 알려 줍니다. dry_run: true면 저장하지 않고 영향만 보여 줍니다. 되돌리기 직전 상태도 스냅샷으로 남습니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), snapshot_id: str('list_snapshots의 snapshot_id 또는 "last_ai"'),
+      tables: { type: 'array', items: { type: 'string' }, description: '선택: 이 테이블들만 되돌리기 (지금 없는 테이블은 다시 만들고, 스냅샷에 없던 테이블은 지움)' },
+      columns: { type: 'array', items: { type: 'object', properties: { table: str('테이블'), column: str('컬럼') }, required: ['table', 'column'] }, description: '선택: 이 컬럼들만 되돌리기' },
+      dry_run: { type: 'boolean', description: 'true면 바꾸지 않고 무엇이 바뀌는지만 보여 줌' } }, required: ['erd_id', 'snapshot_id'] },
     annotations: { destructiveHint: true } },
   { name: 'get_history', title: '변경 기록', description: '최근 변경 기록(무엇을, 누가, 언제)을 최신순으로 보여 줍니다. 편집기 기록 패널과 같은 내용입니다.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), limit: { type: 'number', description: '몇 개 (기본 30, 최대 200)' } }, required: ['erd_id'] }, annotations: { readOnlyHint: true } },
@@ -127,6 +136,10 @@ async function callTool(server, key, name, a = {}) {
       const e = await loadErd(server, s, a.erd_id);
       const pre = JSON.stringify(e.d);
       const done = applyOps(e.d, a.operations);
+      if (a.dry_run) {
+        const x = diffErd(JSON.parse(pre), e.d);
+        return text({ dry_run: true, done, would_change: diffJson(x), note: '저장하지 않았어요. 괜찮으면 dry_run 없이 같은 operations로 다시 부르세요.' });
+      }
       return text({ done, saved: await commit(server, s, e, pre, `AI 수정: ${[...new Set(done)].slice(0, 3).join(', ')}`) });
     }
     case 'view_erd': {
@@ -147,7 +160,8 @@ async function callTool(server, key, name, a = {}) {
     case 'export_code': return text(exportCode(await loadErd(server, s, a.erd_id), a.format));
     case 'list_snapshots': return text(await listSnapshots(server, s, a.erd_id));
     case 'save_snapshot': return text(await saveSnapshot(server, s, a.erd_id, a.name));
-    case 'restore_snapshot': return text(await restoreSnapshot(server, s, a.erd_id, a.snapshot_id));
+    case 'restore_snapshot': return text(await restoreSnapshot(server, s, a.erd_id, a.snapshot_id, { tables: a.tables, columns: a.columns, dry_run: !!a.dry_run }));
+    case 'compare_versions': return text(await compareVersions(server, s, a.erd_id, { from: a.from || 'latest', to: a.to || 'current', dialect: a.dialect, sql: a.sql !== false }));
     case 'get_history': return text(await history(server, s, a.erd_id, a.limit));
     case 'list_comments': return text(await listComments(server, s, a.erd_id, !!a.include_resolved));
     case 'add_comment': return text(await addComment(server, s, a.erd_id, a));

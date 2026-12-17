@@ -9,6 +9,7 @@ import { exportSql, importSql, mapType } from './sql.js';
 import { checkSchema, checkSummary } from './schemaCheck.js';
 import { untangle, lineStats } from './untangle.js';
 import { fkSyncPlan, applyFkSync, followKeyName } from './fkSync.js';
+import { diffErd, alterSql, restorePart, summaryLines, changeText } from './diff.js';
 import { cleanConstraints, remapConstraints, attachImported, importedFkName, newCheck, newUnique, newIndex, constraintNames, checkColumns } from './constraints.js';
 import { zip, tableWorkbook, typescript, diagramPng } from './exporters.js';
 import { mongoShell, mongoose, mongoExamples } from './mongo.js';
@@ -833,6 +834,7 @@ function renderCanvas() {
   renderTableTools();
   applyHover();
   applyFocus();
+  applyDiffMarks();
 }
 
 // the view menu next to the left bar's eye button
@@ -2743,7 +2745,7 @@ function panelSnapshots() {
   const where = snapStore.shared ? `팀 <b>${esc(team.label())}</b>에 저장되어 팀원 모두가 보고 복원할 수 있습니다.` : '이 브라우저에 저장됩니다. 팀 공유 중인 다이어그램에서는 팀원과 함께 씁니다.';
   return `<div class="pf"><p class="muted">스냅샷은 다이어그램 전체를 그 순간 그대로 보관합니다. ${where}</p>
   <div class="row-btns"><input id="snapName" placeholder="스냅샷 이름" value="스냅샷 ${snaps.length + 1}"><button class="btn" data-act="snapsave"><span class="material-icons">photo_camera</span>저장</button></div>
-  <ul class="plain">${snaps.map((x) => `<li class="snap"><span><b>${esc(x.name)}</b><br><small>${esc(x.by || '')}${x.by ? ' · ' : ''}${new Date(x.at).toLocaleString()}</small></span><span><button class="btn sm" data-act="snaprestore" data-id="${esc(x.id)}">복원</button> <button class="mini danger" data-act="snapdel" data-id="${esc(x.id)}" title="삭제"><span class="material-icons">delete_outline</span></button></span></li>`).join('') || '<li class="muted">아직 스냅샷이 없습니다.</li>'}</ul></div>`;
+  <ul class="plain">${snaps.map((x) => `<li class="snap"><span><b>${esc(x.name)}</b><br><small>${esc(x.by || '')}${x.by ? ' · ' : ''}${new Date(x.at).toLocaleString()}</small></span><span><button class="btn sm" data-act="snapcompare" data-id="${esc(x.id)}" title="이 스냅샷과 지금 상태 비교, ALTER SQL, 부분 복구">비교</button> <button class="btn sm" data-act="snaprestore" data-id="${esc(x.id)}">복원</button> <button class="mini danger" data-act="snapdel" data-id="${esc(x.id)}" title="삭제"><span class="material-icons">delete_outline</span></button></span></li>`).join('') || '<li class="muted">아직 스냅샷이 없습니다.</li>'}</ul></div>`;
 }
 
 function panelHistory() {
@@ -3411,6 +3413,7 @@ function wirePanel() {
         renderAll();
         break;
       }
+      case 'snapcompare': compareDialog(b.dataset.id); break;
       case 'snapdel': { const x = snapStore.get(b.dataset.id); if (x && confirm(`스냅샷 "${x.name}"을(를) 지울까요?`)) snapStore.remove(x.id); break; }
       case 'logrevert': revertLog(b.dataset.id); break;
       case 'entsort': entSort = { k: b.dataset.k, dir: entSort.k === b.dataset.k ? -entSort.dir : 1 }; renderPanel(); break;
@@ -4284,6 +4287,128 @@ function fkSyncDialog() {
     };
   };
   draw();
+}
+
+// ------------------------------------------------------------------ comparing two versions
+// marks on the canvas from the last comparison: which tables and columns differ
+let diffMarks = null;
+function applyDiffMarks() {
+  const old = document.querySelector('.diff-bar');
+  if (!diffMarks) {
+    old?.remove();
+    $('nodes').querySelectorAll('.d-added, .d-changed, .d-col-added, .d-col-changed').forEach((el) => el.classList.remove('d-added', 'd-changed', 'd-col-added', 'd-col-changed'));
+    return;
+  }
+  $('nodes').querySelectorAll('.erd-table').forEach((el) => {
+    const st = diffMarks.tables.get(el.dataset.id);
+    el.classList.toggle('d-added', st === 'added');
+    el.classList.toggle('d-changed', st === 'changed');
+    el.querySelectorAll('tr[data-col]').forEach((tr) => {
+      const c = diffMarks.cols.get(tr.dataset.col);
+      tr.classList.toggle('d-col-added', c === 'added');
+      tr.classList.toggle('d-col-changed', c === 'changed');
+    });
+  });
+  const gone = diffMarks.removed.length ? ` · 지워진 테이블: ${diffMarks.removed.map(esc).join(', ')}` : '';
+  const html = `<span><b>${esc(diffMarks.label)}</b>과(와) 비교 중 — <i class="dm-a"></i>추가 <i class="dm-c"></i>수정${gone}</span><button class="mini" data-act="diffoff" title="표시 끄기"><span class="material-icons">close</span></button>`;
+  if (old && old.innerHTML === html) return;
+  old?.remove();
+  $('canvas').insertAdjacentHTML('beforeend', `<div class="diff-bar">${html}</div>`);
+  const bar = document.querySelector('.diff-bar');
+  // the canvas takes presses for itself: this bar keeps its own
+  bar.addEventListener('pointerdown', (e) => e.stopPropagation());
+  bar.querySelector('[data-act=diffoff]').addEventListener('click', (e) => { e.stopPropagation(); diffMarks = null; applyDiffMarks(); });
+}
+
+function compareDialog(fromId, toId = '__now') {
+  const snaps = snapStore.list();
+  const label = (id) => (id === '__now' ? '지금 상태' : snapStore.get(id)?.name || '스냅샷');
+  const version = (id) => {
+    if (id === '__now') return D;
+    const x = snapStore.get(id);
+    try { return ensureShape(JSON.parse(x.data)); } catch { return null; }
+  };
+  const opts = (v) => [['__now', '지금 상태'], ...snaps.map((x) => [x.id, `${x.name} (${new Date(x.at).toLocaleString()})`])]
+    .map(([id, n]) => `<option value="${esc(id)}"${id === v ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  let dialect = D.settings?.dialect || 'mysql';
+  let tab = 'diff';
+  const body = modal('버전 비교', `<div class="cmp-pick"><label>이전 <select id="cmpFrom">${opts(fromId)}</select></label><span class="material-icons">arrow_forward</span><label>새 버전 <select id="cmpTo">${opts(toId)}</select></label></div><div id="cmpBody"></div>`, { wide: true });
+  const draw = () => {
+    fromId = body.querySelector('#cmpFrom').value; toId = body.querySelector('#cmpTo').value;
+    const A = version(fromId), B = version(toId);
+    const box = body.querySelector('#cmpBody');
+    if (!A || !B) { box.innerHTML = '<p class="muted">스냅샷을 읽지 못했어요.</p>'; return; }
+    const x = diffErd(A, B);
+    const live = toId === '__now' && fromId !== '__now';
+    const sign = { added: '+', removed: '-', changed: '~' };
+    const rb = (what, title) => (live ? `<button class="mini cmp-rs" data-rs='${esc(JSON.stringify(what))}' title="${esc(title)}"><span class="material-icons">settings_backup_restore</span></button>` : '');
+    const typeOf = (d, c) => esc(c.type || d.domains?.find((m) => m.id === c.domainId)?.type || '');
+    const tableRows = x.tables.map((t) => {
+      const id = t.b?.id || t.a.id;
+      const cols = t.status === 'changed' ? t.columns.map((c) => `<li class="cs-${c.status}"><code>${sign[c.status]}</code> ${esc(c.name)} ${c.status === 'changed' ? `<small>${c.changes.map((k) => esc(changeText(k))).join(' · ')}</small>` : `<small>${typeOf(c.a ? A : B, c.a || c.b)}</small>`}${rb({ table: id, column: (c.b || c.a).id }, '이 컬럼만 이전 버전으로')}</li>`).join('') : '';
+      const cons = t.constraints.map((k) => `<li class="cs-${k.status}"><code>${sign[k.status]}</code> ${esc(k.label)}${k.status === 'changed' ? ` <small>${k.changes.map((c) => esc(changeText(c))).join(' · ')}</small>` : ''}</li>`).join('');
+      const own = t.changes.map((k) => `<li class="cs-changed"><code>~</code> 테이블 <small>${esc(changeText(k))}</small></li>`).join('');
+      return `<li class="ct ct-${t.status}"><div class="ct-h"><code>${sign[t.status]}</code><b>${esc(t.name)}</b><span class="muted">${{ added: '추가된 테이블', removed: '지워진 테이블', changed: '수정된 테이블' }[t.status]}</span>${rb({ table: id }, '이 테이블을 이전 버전으로')}</div>${own || cols || cons ? `<ul>${own}${cols}${cons}</ul>` : ''}</li>`;
+    }).join('');
+    const rels = x.relations.map((r) => `<li class="cs-${r.status}"><code>${sign[r.status]}</code> ${esc(r.label)}${r.cols ? ` <small>(${esc(r.cols)})</small>` : ''}${r.changes.length ? ` <small>${r.changes.map((c) => esc(changeText(c))).join(' · ')}</small>` : ''}</li>`).join('');
+    const sum = summaryLines(x.summary).filter(([, , n]) => n).map(([s, k, n]) => `<div class="cs-${s === '+' ? 'added' : s === '-' ? 'removed' : 'changed'}"><code>${s}</code> ${k}<b>${n}개</b></div>`).join('');
+    box.innerHTML = `${x.total ? `<div class="cmp-sum">${sum}</div>` : '<p class="muted">두 버전의 테이블·컬럼·관계·제약조건이 같아요. (위치·색·메모만 다를 수 있어요)</p>'}
+      <div class="tabs"><button data-ctab="diff"${tab === 'diff' ? ' class="on"' : ''}>변경 내용</button><button data-ctab="sql"${tab === 'sql' ? ' class="on"' : ''}>ALTER SQL</button></div>
+      <div data-cpane="diff"${tab === 'diff' ? '' : ' hidden'}>
+        ${live && x.total ? '<p class="muted"><span class="material-icons" style="font-size:16px;vertical-align:-3px">settings_backup_restore</span> 버튼으로 그 테이블이나 컬럼만 이전 버전으로 되돌릴 수 있어요. 되돌리기 전에 함께 바뀌는 관계를 먼저 보여 드려요.</p>' : ''}
+        ${tableRows ? `<ul class="cmp-list">${tableRows}</ul>` : ''}
+        ${rels ? `<h4>관계</h4><ul class="cmp-list cmp-rels">${rels}</ul>` : ''}
+        <div class="row-btns">${toId === '__now' && x.total ? '<button class="btn" id="cmpMark"><span class="material-icons">highlight</span>캔버스에 표시</button>' : ''}<button class="btn" data-close>닫기</button></div>
+      </div>
+      <div data-cpane="sql"${tab === 'sql' ? '' : ' hidden'}>
+        <div class="opts"><label>데이터베이스 <select id="cmpDialect">${DIALECTS.map(([v, n]) => `<option value="${v}"${v === dialect ? ' selected' : ''}>${n}</option>`).join('')}</select></label></div>
+        <p class="muted">이전 버전으로 만든 데이터베이스를 새 버전에 맞추는 SQL이에요. 지우기 → 이름 바꾸기 → 추가 순서로 써 있어요. 실행 전에 백업하고, 끝의 확인 사항을 읽어 보세요.</p>
+        <textarea id="cmpSql" class="code" readonly rows="16">${esc(alterSql(A, B, dialect, x))}</textarea>
+        <div class="row-btns"><button class="btn" id="cmpCopy"><span class="material-icons">content_copy</span>복사</button><button class="btn" id="cmpSave"><span class="material-icons">download</span>.sql 저장</button></div>
+      </div>`;
+    box.querySelectorAll('[data-ctab]').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.ctab; draw(); }));
+    box.querySelector('#cmpDialect').onchange = (e) => { dialect = e.target.value; draw(); };
+    box.querySelector('#cmpCopy').onclick = async () => { const ta = box.querySelector('#cmpSql'); try { await navigator.clipboard.writeText(ta.value); } catch { ta.select(); document.execCommand('copy'); } toast('ALTER SQL을 복사했어요.'); };
+    box.querySelector('#cmpSave').onclick = () => download(`${fileBase()}_alter_${dialect}.zip`, zip([{ name: `${fileBase()}_alter_${dialect}.sql`, data: box.querySelector('#cmpSql').value }]));
+    box.querySelector('#cmpMark')?.addEventListener('click', () => {
+      const tables = new Map(), cols = new Map();
+      for (const t of x.tables) {
+        if (t.status === 'removed') continue;
+        tables.set(t.b.id, t.status);
+        for (const c of t.columns) if (c.b) cols.set(c.b.id, c.status);
+        if (t.status === 'changed' && !t.columns.length && !t.changes.length && !t.constraints.length) tables.delete(t.b.id);
+      }
+      diffMarks = { label: label(fromId), tables, cols, removed: x.tables.filter((t) => t.status === 'removed').map((t) => t.name) };
+      closeModal();
+    });
+    box.querySelectorAll('[data-rs]').forEach((b) => b.addEventListener('click', () => restoreAsk(JSON.parse(b.dataset.rs), A, label(fromId), () => draw())));
+  };
+  body.querySelector('#cmpFrom').onchange = draw;
+  body.querySelector('#cmpTo').onchange = draw;
+  draw();
+}
+
+// one table or one column back from an older version, after showing what else it touches
+function restoreAsk(what, old, name, redraw) {
+  if (editLock) { lockedToast(); return; }
+  const trial = JSON.parse(JSON.stringify(D));
+  const plan = restorePart(trial, old, what);
+  if (!plan.done.length) { toast(plan.impact[0] || '되돌릴 것이 없어요.'); return; }
+  const box = document.createElement('div');
+  box.className = 'modal-back';
+  box.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="부분 복구"><header><h2>부분 복구 — ${esc(name)}</h2></header><div class="modal-body">
+    <ul class="plain rs-list">${plan.done.map((l) => `<li><span class="material-icons">settings_backup_restore</span>${esc(l)}</li>`).join('')}</ul>
+    ${plan.impact.length ? `<h4>함께 바뀌는 것</h4><ul class="plain rs-list rs-impact">${plan.impact.map((l) => `<li><span class="material-icons">link</span>${esc(l)}</li>`).join('')}</ul>` : '<p class="muted">다른 테이블이나 관계에는 영향이 없어요.</p>'}
+    <p class="muted">실행 취소(Ctrl+Z)로 다시 돌아올 수 있어요.</p>
+    <div class="row-btns"><button class="btn" data-rs-no>취소</button><button class="btn primary" data-rs-go>되돌리기</button></div></div></div>`;
+  $('modalRoot').appendChild(box);
+  box.querySelector('[data-rs-no]').onclick = () => box.remove();
+  box.querySelector('[data-rs-go]').onclick = () => {
+    box.remove();
+    mutate(`부분 복구: ${name}`, () => { restorePart(D, old, what); });
+    toast(plan.done[0], 3500);
+    if (document.querySelector('#cmpBody')) redraw();
+  };
 }
 
 function untangleTables() {

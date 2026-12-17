@@ -9,7 +9,7 @@ import { typescript } from '../exporters.js';
 import { fail, blank, needTable, loadErd, saveErd, createErd } from './erd-api.js';
 import { checkSchema, checkSummary } from '../schemaCheck.js';
 import { exportSql } from '../sql.js';
-import { constraintNames } from '../constraints.js';
+import { constraintNames, cleanConstraints } from '../constraints.js';
 import { fkSyncPlan, applyFkSync } from '../fkSync.js';
 const DIALECTS_ALL = ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'];
 
@@ -17,6 +17,7 @@ const rid = (p) => p + Date.now().toString(36) + Math.random().toString(36).slic
 // times only go up, so two records made in the same millisecond keep their order
 let lastAt = 0;
 const stamp = () => (lastAt = Math.max(Date.now(), lastAt + 1));
+import { diffErd, diffJson, alterSql, restorePart } from '../diff.js';
 const SNAP_MAX = 240000; // what the editor allows for a team snapshot
 const SNAP_KEEP = 40;    // the editor keeps this many
 const when = (t) => (t ? new Date(t).toISOString() : null);
@@ -85,7 +86,7 @@ export async function saveSnapshot(server, s, id, name) {
 }
 
 // snapshot_id 'last_ai' undoes the AI's latest change that is not undone yet
-export async function restoreSnapshot(server, s, id, snapshotId) {
+export async function restoreSnapshot(server, s, id, snapshotId, { tables = null, columns = null, dry_run = false } = {}) {
   const e = await loadErd(server, s, id);
   const all = await list(server, s, `${e.base}/snaps`);
   const undo = !snapshotId || snapshotId === 'last_ai';
@@ -93,12 +94,60 @@ export async function restoreSnapshot(server, s, id, snapshotId) {
   if (!x) fail(undo ? '되돌릴 AI 수정이 없어요.' : '그 스냅샷이 없어요. list_snapshots로 확인하세요.');
   let d;
   try { d = Object.assign(blank(), JSON.parse(x.data)); } catch { fail('스냅샷을 읽지 못했어요.'); }
+  if ((Array.isArray(tables) && tables.length) || (Array.isArray(columns) && columns.length)) return restoreParts(server, s, e, x, d, { tables, columns, dry_run });
   const pre = JSON.stringify(e.d);
   d.settings = { ...e.d.settings, ...(d.settings || {}) };
   e.d = d;
   const saved = await commit(server, s, e, pre, `AI 되돌리기: ${x.name || '스냅샷'}`, { kind: 'restore' });
   if (undo) { const { id: _i, path, ...data } = x; await put(server, s, path, { ...data, undone: true }); }
   return { restored: x.name || x.id, from: when(x.at), ...saved };
+}
+
+// ---------------------------------------------------------------- comparing versions, putting parts back
+async function versionOf(server, s, e, all, v) {
+  if (!v || v === 'current') return { d: e.d, label: '지금 상태' };
+  const x = v === 'latest' ? all[0] : all.find((y) => y.id === v);
+  if (!x) fail(`스냅샷 ${v}이(가) 없어요. list_snapshots로 확인하세요.`);
+  try { return { d: Object.assign(blank(), JSON.parse(x.data)), label: `${x.name || '스냅샷'} (${when(x.at)})` }; } catch { fail('스냅샷을 읽지 못했어요.'); }
+}
+export async function compareVersions(server, s, id, { from = 'latest', to = 'current', dialect = null, sql = true } = {}) {
+  const e = await loadErd(server, s, id);
+  const all = await list(server, s, `${e.base}/snaps`);
+  if (!all.length && from === 'latest') fail('비교할 스냅샷이 없어요. save_snapshot으로 먼저 저장하세요.');
+  const A = await versionOf(server, s, e, all, from), B = await versionOf(server, s, e, all, to);
+  const x = diffErd(A.d, B.d);
+  const dl = dialect || e.d.settings?.dialect || 'mysql';
+  return { erd_id: id, from: A.label, to: B.label, total_changes: x.total, ...diffJson(x),
+    ...(sql && x.total ? { dialect: dl, alter_sql: alterSql(A.d, B.d, dl, x) } : {}),
+    ...(to === 'current' || !to ? { note: '테이블이나 컬럼 하나만 되돌리려면 restore_snapshot에 tables 또는 columns를 주세요. dry_run: true로 영향을 먼저 볼 수 있어요.' } : {}) };
+}
+
+async function restoreParts(server, s, e, x, old, { tables, columns, dry_run }) {
+  const find = (d, name) => d.tables.find((t) => t.physical.toLowerCase() === String(name).toLowerCase() || (t.logical && t.logical === name));
+  const whats = [];
+  for (const name of tables || []) {
+    const t = find(e.d, name) || find(old, name);
+    if (!t) fail(`테이블 ${name}을(를) 지금 상태에서도 스냅샷에서도 찾지 못했어요.`);
+    whats.push({ table: t.id });
+  }
+  for (const c of columns || []) {
+    const tn = c?.table, cn = c?.column;
+    const t = find(e.d, tn);
+    if (!t) fail(`테이블 ${tn}이(가) 지금 없어요. 테이블부터 되돌리세요.`);
+    const ot = old.tables.find((y) => y.id === t.id) || find(old, tn);
+    const hit = (y) => y.physical.toLowerCase() === String(cn).toLowerCase() || (y.logical && y.logical === cn);
+    const col = t.columns.find(hit) || ot?.columns.find(hit);
+    if (!col) fail(`컬럼 ${tn}.${cn}을(를) 찾지 못했어요.`);
+    whats.push({ table: t.id, column: col.id });
+  }
+  const pre = JSON.stringify(e.d);
+  const done = [], impact = [];
+  for (const w of whats) { const r = restorePart(e.d, old, w); done.push(...r.done); impact.push(...r.impact); }
+  if (!done.length) return { restored: 0, note: impact[0] || '고른 부분은 스냅샷과 지금이 같아요.' };
+  if (dry_run) return { dry_run: true, would_do: done, also_changes: impact, note: '괜찮으면 dry_run 없이 다시 부르세요.' };
+  for (const t of e.d.tables) cleanConstraints(t);
+  const saved = await commit(server, s, e, pre, `AI 부분 복구: ${x.name || '스냅샷'}`, { kind: 'restore' });
+  return { done, also_changed: impact, from: x.name || x.id, ...saved };
 }
 
 // ---------------------------------------------------------------- history (the editor's change log)

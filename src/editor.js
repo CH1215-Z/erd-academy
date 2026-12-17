@@ -6,6 +6,8 @@ import {
   THEMES, MEMO_COLORS, CARDS, CARD_ORDER, REL_COLORS, esc, cardIcon, tableHtml, memoHtml, measure, drawRelations, fkColumnIds, colType, showOf, SHOW_DEFAULT,
 } from './render.js';
 import { exportSql, importSql, mapType } from './sql.js';
+import { checkSchema, checkSummary } from './schemaCheck.js';
+import { cleanConstraints, remapConstraints, attachImported, importedFkName, newCheck, newUnique, newIndex, constraintNames, checkColumns } from './constraints.js';
 import { zip, tableWorkbook, typescript, diagramPng } from './exporters.js';
 import { mongoShell, mongoose, mongoExamples } from './mongo.js';
 import { createTeam } from './team.js';
@@ -535,6 +537,7 @@ function normalize() {
     }
     if (!changed) break;
   }
+  for (const t of D.tables) if (t.checks || t.uniques || t.indexes) cleanConstraints(t);
 }
 
 function removeRelation(r) {
@@ -1298,10 +1301,12 @@ function editDetails(t, column) {
       <label>NULL 허용<input type="checkbox" name="nullable" ${column.nn ? '' : 'checked'} ${column.pk ? 'disabled' : ''}></label>
       ${field('def', '기본값', 'list="defList"')}` : ''}
       <label>설명<textarea name="comment" rows="3">${esc(original.comment || '')}</textarea></label>
+      ${column ? '' : `<button class="btn link-cons" type="button" data-cons-open><span class="material-icons">rule</span>CHECK · UNIQUE · 인덱스 ${(t.checks || []).length + (t.uniques || []).length + (t.indexes || []).length}개 — 편집하기</button>`}
       <div class="row-btns"><button class="btn" type="button" data-close>취소</button><button class="btn primary" type="submit">저장</button></div>
     </form>`);
   const form = body.querySelector('form');
   const f = form.elements;
+  body.querySelector('[data-cons-open]')?.addEventListener('click', () => { closeModal(); openConstraints(t.id); });
   if (column) {
     f.type.disabled = fk || !!column.domainId;
     f.domainId.onchange = () => {
@@ -2423,9 +2428,97 @@ function panelTable(t) {
   ${cols || '<p class="muted">아직 컬럼이 없습니다.</p>'}
   <datalist id="typeList">${typeList().map((x) => `<option value="${x}">`).join('')}</datalist>
   <datalist id="defList">${defList().map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+  ${panelConstraints(t)}
   ${rels ? `<div class="lbl">관계</div><ul class="plain">${rels}</ul>` : ''}
   <div class="row-btns"><button class="btn" data-act="dupTable"><span class="material-icons">content_copy</span>복제</button><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>테이블 삭제</button></div>
 </div>`;
+}
+
+// CHECK, UNIQUE over several columns and indexes of one table
+const CK_KINDS = [
+  ['yn', 'Y/N 값만'], ['list', '허용 값 목록'], ['range', '숫자 범위 (BETWEEN)'], ['pos', '0보다 큼'], ['nonneg', '0 이상'],
+  ['ne', '두 컬럼이 서로 다름'], ['order', '두 컬럼 순서 (뒤 ≥ 앞)'], ['json', 'JSON 형식'], ['custom', '직접 입력'],
+];
+function checkExpr(kind, a, b) {
+  const A = a?.physical || 'col', B = b?.physical || 'other_col';
+  switch (kind) {
+    case 'yn': return `${A} IN ('Y', 'N')`;
+    case 'list': return `${A} IN ('ACTIVE', 'INACTIVE')`;
+    case 'range': return `${A} BETWEEN 0 AND 1`;
+    case 'pos': return `${A} > 0`;
+    case 'nonneg': return `${A} >= 0`;
+    case 'ne': return `${A} <> ${B}`;
+    case 'order': return `${B} >= ${A}`;
+    case 'json': return `${A} IS JSON`;
+    default: return '';
+  }
+}
+// FK columns of this table that no key or index starts with
+function fkWithoutIndex(t) {
+  const lead = [];
+  const pk = t.columns.filter((c) => c.pk).map((c) => c.id);
+  if (pk.length) lead.push(pk);
+  for (const c of t.columns) if (c.uq) lead.push([c.id]);
+  for (const u of t.uniques || []) lead.push(u.cols);
+  for (const x of t.indexes || []) if (!x.expr) lead.push(x.cols.map((c) => c.id));
+  return D.relations.filter((r) => r.to === t.id).map((r) => r.cols.map((p) => p.child))
+    .filter((ids) => ids.length && !lead.some((l) => l.length >= ids.length && [...l.slice(0, ids.length)].sort().join() === [...ids].sort().join()));
+}
+function panelConstraints(t) {
+  const N = constraintNames(D, D.settings?.dialect || 'mysql');
+  const cname = (id) => t.columns.find((c) => c.id === id)?.physical || '?';
+  const opts = (skip = []) => t.columns.filter((c) => !skip.includes(c.id)).map((c) => `<option value="${esc(c.id)}">${esc(c.physical)}</option>`).join('');
+  const del = (act, id, title) => `<button class="mini danger" data-act="${act}" data-lid="${esc(id)}" title="${title}" aria-label="${title}"><span class="material-icons">delete_outline</span></button>`;
+  const chips = (list, l) => list.cols.map((c, i) => {
+    const id = typeof c === 'string' ? c : c.id;
+    return `<span class="ccol mono">${i ? `<button class="ccol-mv" data-act="cmove" data-list="${l}" data-lid="${esc(list.id)}" data-col="${esc(id)}" title="앞으로" aria-label="앞으로">‹</button>` : ''}${esc(cname(id))}${l === 'x' ? `<button class="ccol-dir" data-act="cdesc" data-lid="${esc(list.id)}" data-col="${esc(id)}" title="정렬 방향 바꾸기">${c.desc ? 'DESC' : 'ASC'}</button>` : ''}<button class="ccol-x" data-act="cdel" data-list="${l}" data-lid="${esc(list.id)}" data-col="${esc(id)}" title="빼기" aria-label="${esc(cname(id))} 빼기">×</button></span>`;
+  }).join('');
+  const addSel = (l, list) => `<select class="ccol-add" data-addcol="${l}" data-lid="${esc(list.id)}" aria-label="컬럼 더하기"><option value="">+ 컬럼</option>${opts(list.cols.map((c) => (typeof c === 'string' ? c : c.id)))}</select>`;
+  const checks = (t.checks || []).map((k) => `<div class="cons-row">
+    <input data-k="k.expr" data-lid="${esc(k.id)}" value="${esc(k.expr)}" class="mono" placeholder="조건 (예: is_active IN ('Y', 'N'))" aria-label="CHECK 조건">
+    <div class="cons-sub"><input data-k="k.name" data-lid="${esc(k.id)}" value="${esc(k.name)}" class="mono" placeholder="${esc(N.check.get(k.id))}" aria-label="CHECK 제약조건 이름" title="비우면 자동 이름">${del('ckdel', k.id, 'CHECK 삭제')}</div></div>`).join('');
+  const uniques = (t.uniques || []).map((u) => `<div class="cons-row">
+    <div class="ccols">${chips(u, 'u')}${addSel('u', u)}</div>
+    <div class="cons-sub"><input data-k="u.name" data-lid="${esc(u.id)}" value="${esc(u.name)}" class="mono" placeholder="${esc(N.unique.get(u.id))}" aria-label="UNIQUE 제약조건 이름" title="비우면 자동 이름">${del('uqdel', u.id, 'UNIQUE 삭제')}</div></div>`).join('');
+  const indexes = (t.indexes || []).map((x) => `<div class="cons-row">
+    ${x.expr != null && x.expr !== '' ? `<input data-k="x.expr" data-lid="${esc(x.id)}" value="${esc(x.expr)}" class="mono" placeholder="식 (예: LOWER(email))" aria-label="인덱스 식">` : `<div class="ccols">${chips(x, 'x')}${addSel('x', x)}</div>`}
+    <div class="cons-sub"><label class="flag" title="중복 불가 인덱스"><input type="checkbox" data-k="x.unique" data-lid="${esc(x.id)}"${x.unique ? ' checked' : ''}>UNIQUE</label>
+    <input data-k="x.name" data-lid="${esc(x.id)}" value="${esc(x.name)}" class="mono" placeholder="${esc(N.index.get(x.id))}" aria-label="인덱스 이름" title="비우면 자동 이름">${del('ixdel', x.id, '인덱스 삭제')}</div></div>`).join('');
+  const missing = fkWithoutIndex(t);
+  const two = t.columns.length >= 2;
+  return `<details class="cons" data-cons="${esc(t.id)}"${t.checks || t.uniques || t.indexes || consOpen ? ' open' : ''}>
+  <summary>제약조건 · 인덱스 <small class="muted">CHECK ${(t.checks || []).length} · UNIQUE ${(t.uniques || []).length} · 인덱스 ${(t.indexes || []).length}</small></summary>
+  <div class="lbl">CHECK</div>
+  ${checks || '<p class="muted">값의 범위나 허용 값을 정하는 조건입니다.</p>'}
+  <div class="cons-add">
+    <select id="ckKind" aria-label="CHECK 종류">${CK_KINDS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+    <select id="ckCol" aria-label="대상 컬럼">${opts()}</select>
+    <select id="ckCol2" aria-label="비교할 컬럼" hidden>${t.columns.map((c, i) => `<option value="${esc(c.id)}"${i === 1 ? ' selected' : ''}>${esc(c.physical)}</option>`).join('')}</select>
+    <button class="btn sm" data-act="ckadd"${t.columns.length ? '' : ' disabled'}><span class="material-icons">add</span>CHECK</button>
+  </div>
+  <div class="lbl">UNIQUE (여러 컬럼)</div>
+  ${uniques || '<p class="muted">컬럼 하나는 위의 UQ로, 여러 컬럼을 묶은 중복 금지는 여기서 만듭니다.</p>'}
+  <div class="cons-add">
+    <select id="uqCol1" aria-label="첫 컬럼">${opts()}</select><select id="uqCol2" aria-label="둘째 컬럼">${t.columns.map((c, i) => `<option value="${esc(c.id)}"${i === 1 ? ' selected' : ''}>${esc(c.physical)}</option>`).join('')}</select>
+    <button class="btn sm" data-act="uqadd"${two ? '' : ' disabled'}><span class="material-icons">add</span>UNIQUE</button>
+  </div>
+  <div class="lbl">인덱스</div>
+  ${indexes || '<p class="muted">자주 찾거나 조인하는 컬럼에 겁니다. PK와 UNIQUE에는 따로 걸 필요가 없어요.</p>'}
+  <div class="cons-add">
+    <select id="ixCol" aria-label="인덱스 컬럼">${opts()}<option value="__expr">식 (함수 기반)…</option></select>
+    <button class="btn sm" data-act="ixadd"${t.columns.length ? '' : ' disabled'}><span class="material-icons">add</span>인덱스</button>
+    ${missing.length ? `<button class="btn sm" data-act="ixfk" title="외래키 컬럼에 인덱스를 겁니다">외래키 인덱스 ${missing.length}개 추가</button>` : ''}
+  </div>
+</details>`;
+}
+let consOpen = false;
+// the properties panel of one table, scrolled to its constraints
+function openConstraints(tid) {
+  consOpen = true;
+  sel = { type: 'table', ids: [tid] };
+  document.body.classList.add('panel-open');
+  renderAll();
+  requestAnimationFrame(() => $('panelBody').querySelector('details.cons')?.scrollIntoView({ block: 'start' }));
 }
 
 function panelRel(r) {
@@ -2451,6 +2544,7 @@ function panelRel(r) {
   </div>
   <p class="muted">${r.mongo === 'embed' ? `<b>${esc(c.physical)}</b>가 <b>${esc(p.physical)}</b> 문서 안에 ${['z-1', 'o-1', '1'].includes(r.card) ? '하위 문서' : '배열'}로 들어가고, 따로 컬렉션을 만들지 않습니다.` : `<b>${esc(c.physical)}</b>.${esc(r.cols.map((x) => c.columns.find((k) => k.id === x.child)?.physical).filter(Boolean).join(', ') || '외래키')} 필드가 <b>${esc(p.physical)}</b> 문서를 가리킵니다.`}</p>
   <div class="lbl">외래키 컬럼</div><ul class="plain">${pairs || '<li class="muted">부모 테이블에 기본키가 없습니다.</li>'}</ul>
+  <label>제약조건 이름<input data-k="r.name" value="${esc(r.name || '')}" class="mono" placeholder="${esc(constraintNames(D, D.settings?.dialect || 'mysql').fk.get(r.id) || '')}" title="비우면 자식 테이블과 외래키 컬럼 이름으로 지어집니다"></label>
   <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>관계 삭제</button></div>
 </div>`;
 }
@@ -2907,6 +3001,7 @@ function applyAi(j, req) {
     t.physical = String(t.physical || t.logical || 'table').slice(0, 64);
     t.logical = String(t.logical || t.physical); t.comment = String(t.comment || ''); t.color ||= 'default';
     t.columns = arr(t.columns).map((c) => ({ domainId: '', logical: '', type: 'VARCHAR(100)', def: '', comment: '', ...c, id: String(c.id || uid('c')), physical: String(c.physical || c.logical || 'col'), logical: String(c.logical || c.physical || ''), pk: !!c.pk, nn: !!(c.nn || c.pk), uq: !!c.uq, ai: !!c.ai }));
+    cleanConstraints(t);
     if (isNew) place(t, 300, 60 + t.columns.length * 26);
     return t;
   });
@@ -3043,6 +3138,14 @@ function applyField(el) {
     else x[f] = val;
   } else if (k.startsWith('l.')) { const l = D.links.find((y) => y.id === sel.ids[0]); if (l) l[k.slice(2)] = val; }
   else if (k.startsWith('g.')) { const m = D.msgs.find((y) => y.id === sel.ids[0]); if (m) m[k.slice(2)] = val; }
+  else if (k === 'r.name') { const r = D.relations.find((y) => y.id === sel.ids[0]); if (r) { const n = String(val).trim(); if (n) r.name = n; else delete r.name; } }
+  else if (/^[kux]\./.test(k) && t) {
+    const list = { k: t.checks, u: t.uniques, x: t.indexes }[k[0]] || [];
+    const it = list.find((y) => y.id === el.dataset.lid);
+    if (!it) return;
+    const f = k.slice(2);
+    it[f] = f === 'unique' ? !!val : f === 'expr' ? String(val) : String(val).trim();
+  }
   else if (k.startsWith('c.') && t) {
     const c = t.columns.find((x) => x.id === el.dataset.col);
     if (!c) return;
@@ -3071,6 +3174,17 @@ function wirePanel() {
   });
   body.addEventListener('change', (e) => {
     const el = e.target;
+    if (el.id === 'ckKind') { const two = el.value === 'ne' || el.value === 'order'; body.querySelector('#ckCol2').hidden = !two; return; }
+    if (el.dataset.addcol && el.value) {
+      const t = soleTable(); if (!t) return;
+      const id = el.value;
+      mutate('Edit constraint', () => {
+        const list = (el.dataset.addcol === 'u' ? t.uniques : t.indexes) || [];
+        const it = list.find((y) => y.id === el.dataset.lid);
+        if (it) it.cols.push(el.dataset.addcol === 'u' ? id : { id });
+      });
+      return;
+    }
     if (!el.dataset.k) return;
     const before = editBefore ?? snap();
     applyField(el);
@@ -3081,6 +3195,7 @@ function wirePanel() {
     if (el.type === 'checkbox' || el.tagName === 'SELECT') renderPanel();
   });
   body.addEventListener('focusout', e => { stopWatching(e.target); editBefore = null; });
+  body.addEventListener('toggle', (e) => { if (e.target.matches?.('details.cons')) consOpen = e.target.open; }, true);
   body.addEventListener('keydown', (e) => {
     if (e.target.id === 'cmtText' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); body.querySelector('[data-act=cmtadd]')?.click(); return; }
     if (e.target.id === 'cmtRep' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); body.querySelector('[data-act=cmtrepsend]')?.click(); return; }
@@ -3117,6 +3232,49 @@ function wirePanel() {
       case 'colup': if (colIdx > 0) mutate('Move column', () => { const [c] = t.columns.splice(colIdx, 1); t.columns.splice(colIdx - 1, 0, c); }); break;
       case 'coldown': if (colIdx >= 0 && colIdx < t.columns.length - 1) mutate('Move column', () => { const [c] = t.columns.splice(colIdx, 1); t.columns.splice(colIdx + 1, 0, c); }); break;
       case 'coldel': deleteColumn(t, b.dataset.col); break;
+      case 'ckadd': {
+        const kind = $('ckKind').value, a = t.columns.find((c) => c.id === $('ckCol').value), c2 = t.columns.find((c) => c.id === $('ckCol2').value);
+        let expr = checkExpr(kind, a, c2);
+        if (kind === 'json' && D.settings?.dialect === 'mysql') expr = `JSON_VALID(${a?.physical})`;
+        consOpen = true;
+        mutate('Add CHECK', () => { t.checks = [...(t.checks || []), newCheck(expr)]; });
+        requestAnimationFrame(() => { const ins = $('panelBody').querySelectorAll('[data-k="k.expr"]'); const el = ins[ins.length - 1]; if (el) { el.focus(); if (kind === 'custom' || kind === 'list' || kind === 'range') el.select(); } });
+        break;
+      }
+      case 'uqadd': {
+        const a = $('uqCol1').value, c2 = $('uqCol2').value;
+        if (!a || !c2 || a === c2) { toast('서로 다른 두 컬럼을 고르세요. 더 넣을 컬럼은 만든 뒤 + 컬럼으로 더합니다.'); break; }
+        consOpen = true;
+        mutate('Add UNIQUE', () => { t.uniques = [...(t.uniques || []), newUnique([a, c2])]; });
+        break;
+      }
+      case 'ixadd': {
+        const v = $('ixCol').value;
+        consOpen = true;
+        if (v === '__expr') {
+          const first = t.columns.find((c) => !c.pk) || t.columns[0];
+          mutate('Add index', () => { t.indexes = [...(t.indexes || []), newIndex([], { expr: `LOWER(${first.physical})` })]; });
+          requestAnimationFrame(() => { const ins = $('panelBody').querySelectorAll('[data-k="x.expr"]'); const el = ins[ins.length - 1]; if (el) { el.focus(); el.select(); } });
+        } else mutate('Add index', () => { t.indexes = [...(t.indexes || []), newIndex([v])]; });
+        break;
+      }
+      case 'ixfk': consOpen = true; mutate('Add FK indexes', () => { t.indexes = [...(t.indexes || []), ...fkWithoutIndex(t).map((ids) => newIndex(ids))]; }); break;
+      case 'ckdel': mutate('Delete CHECK', () => { t.checks = (t.checks || []).filter((y) => y.id !== b.dataset.lid); }); break;
+      case 'uqdel': mutate('Delete UNIQUE', () => { t.uniques = (t.uniques || []).filter((y) => y.id !== b.dataset.lid); }); break;
+      case 'ixdel': mutate('Delete index', () => { t.indexes = (t.indexes || []).filter((y) => y.id !== b.dataset.lid); }); break;
+      case 'cdel': case 'cmove': {
+        const list = (b.dataset.list === 'u' ? t.uniques : t.indexes) || [];
+        const it = list.find((y) => y.id === b.dataset.lid);
+        if (!it) break;
+        mutate('Edit constraint', () => {
+          const i = it.cols.findIndex((c) => (typeof c === 'string' ? c : c.id) === b.dataset.col);
+          if (i < 0) return;
+          if (act === 'cdel') it.cols.splice(i, 1);
+          else if (i > 0) { const [c] = it.cols.splice(i, 1); it.cols.splice(i - 1, 0, c); }
+        });
+        break;
+      }
+      case 'cdesc': mutate('Edit index', () => { const it = (t.indexes || []).find((y) => y.id === b.dataset.lid); const c = it?.cols.find((y) => y.id === b.dataset.col); if (c) { if (c.desc) delete c.desc; else c.desc = true; } }); break;
       case 'delsel': deleteSelection(); break;
       case 'dupsel': duplicateSelection(); break;
       case 'sicon': mutate('Change icon', () => { const x = shapeById(sel.ids[0]); if (x) x.icon = b.dataset.icon; }); break;
@@ -3245,7 +3403,9 @@ function duplicateTable(t, point) {
     copy.y = point ? snapV(point.y) : t.y + 40;
     copy.physical = nextName(D.tables, `${t.physical}_copy`);
     copy.logical = `Copy Of ${t.logical}`;
-    copy.columns.forEach((c) => { c.id = uid('c'); });
+    const cmap = {};
+    copy.columns.forEach((c) => { cmap[c.id] = c.id = uid('c'); });
+    remapConstraints(copy, cmap);
     D.tables.push(copy);
     sel = { type: 'table', ids: [id] };
   });
@@ -3308,12 +3468,13 @@ function pasteClip(clip, { dx, dy, before, label = 'Paste', note = (n) => `${n}�
       const ph = uniquePhysical(t.physical);
       if (ph !== t.physical) { t.physical = ph; t.logical = `${t.logical} 복사`; }
       t.columns.forEach((c) => { map[c.id] = c.id = uid('c'); });
+      remapConstraints(t, map);
       D.tables.push(t); newT.push(t.id);
     }
     for (const r0 of clip.relations || []) {
       if (!map[r0.from] || !map[r0.to]) continue;
       const r = JSON.parse(JSON.stringify(r0));
-      r.id = uid('r'); r.from = map[r.from]; r.to = map[r.to];
+      r.id = uid('r'); r.from = map[r.from]; r.to = map[r.to]; delete r.name;
       r.cols = (r.cols || []).map((p) => ({ parent: map[p.parent] || p.parent, child: map[p.child] || p.child }));
       D.relations.push(r);
     }
@@ -3355,7 +3516,7 @@ function pasteText(text) {
     applyImport(res, 'merge');
     commit(before, 'Paste SQL');
     renderAll();
-    toast(`붙여 넣은 SQL에서 테이블 ${res.tables.length}개를 추가했어요.`);
+    importReport(res, `붙여 넣은 SQL에서 테이블 ${res.tables.length}개를 추가했어요.`);
     return true;
   }
   return false;
@@ -3562,6 +3723,7 @@ function exportDialog(tab = 'sql') {
       <label class="chk"><input type="checkbox" id="exComments" checked> 주석</label>
       <label class="chk"><input type="checkbox" id="exLogical" checked> 주석이 비면 논리명 사용</label>
     </div>
+    <details class="ex-check" id="exCheck"></details>
     <textarea id="exOut" class="code" spellcheck="false" readonly></textarea>
     <div class="row-btns"><button class="btn" id="exCopy"><span class="material-icons">content_copy</span>복사</button>${DL ? '<button class="btn primary" id="exSave"><span class="material-icons">download</span>.sql 다운로드 (zip)</button>' : ''}</div>
   </div>
@@ -3609,6 +3771,18 @@ function exportDialog(tab = 'sql') {
       comments: body.querySelector('#exComments').checked,
       logicalAsComment: body.querySelector('#exLogical').checked,
     });
+    // would it run? checked on the whole diagram for the chosen DBMS
+    const list = checkSchema(D, sel1.value);
+    const n = checkSummary(list);
+    const box = body.querySelector('#exCheck');
+    const lv = { error: ['오류', 'error'], warn: ['경고', 'warning'], info: ['참고', 'info'] };
+    box.className = `ex-check ${n.errors ? 'bad' : n.warnings ? 'warn' : 'ok'}`;
+    box.open = n.errors > 0;
+    box.innerHTML = `<summary><span class="material-icons">${n.errors ? 'error' : n.warnings ? 'warning' : 'check_circle'}</span>
+      <b>${n.errors ? `실행하면 막힐 곳 ${n.errors}개` : '실행을 막는 문제 없음'}</b>
+      <small>오류 ${n.errors} · 경고 ${n.warnings} · 참고 ${n.notes}${list.length ? ' — 눌러서 보기' : ''}</small></summary>
+      ${list.length ? `<ul>${list.map((x) => `<li class="${x.level}"><span class="material-icons">${lv[x.level][1]}</span><span>${x.table ? `<b class="mono">${esc(x.table)}${x.column ? '.' + esc(x.column) : ''}</b> ` : ''}${esc(x.message)}</span></li>`).join('')}</ul>` : ''}
+      <p class="muted">SQL 문법과 이름을 미리 따져 본 정적 검사예요. 실제 데이터베이스에서 실행한 결과는 아니에요.</p>`;
   };
   gen();
   body.querySelector('#exTs').value = typescript(D);
@@ -3713,8 +3887,20 @@ function importDialog() {
     commit(before, 'Import SQL');
     closeModal();
     fit();
-    toast(`테이블 ${res.tables.length}개, 관계 ${res.fks.length}개를 가져왔어요.`);
+    importReport(res, `테이블 ${res.tables.length}개, 관계 ${res.fks.length}개를 가져왔어요.`);
   });
+}
+
+// what an SQL import brought in, and what it had to leave out and why
+function importReport(res, head) {
+  const n = (k) => res.tables.reduce((a, t) => a + (t[k]?.length || 0), 0);
+  const extra = [['CHECK', n('checks')], ['UNIQUE', n('uniques')], ['인덱스', n('indexes')]].filter(([, c]) => c).map(([l, c]) => `${l} ${c}`).join(', ');
+  const msg = `${head}${extra ? ` (${extra} 포함)` : ''}`;
+  if (!res.warnings.length) { toast(msg, 3500); return; }
+  modal('SQL 가져오기 결과', `<p>${esc(msg)}</p>
+    <p><b>가져오지 못한 것 ${res.warnings.length}개</b> — ERD에 담을 수 없는 문장이라 뺐어요. 원본 SQL에서 따로 관리하세요.</p>
+    <ul class="import-skip">${res.warnings.map((w) => `<li class="mono">${esc(w)}</li>`).join('')}</ul>
+    <div class="row-btns"><button class="btn primary" data-close>확인</button></div>`);
 }
 
 function mergeDiagram(d) {
@@ -3725,11 +3911,12 @@ function mergeDiagram(d) {
     idMap[t.id] = nt.id = uid('t');
     nt.y += offY;
     nt.columns.forEach((c) => { idMap[c.id] = c.id = uid('c'); });
+    remapConstraints(nt, idMap);
     D.tables.push(nt);
   }
   for (const dm of d.domains || []) if (!D.domains.some((x) => x.id === dm.id)) D.domains.push(dm);
   for (const r of d.relations || []) {
-    D.relations.push({ ...r, id: uid('r'), from: idMap[r.from], to: idMap[r.to], cols: r.cols.map((p) => ({ parent: idMap[p.parent], child: idMap[p.child] })) });
+    D.relations.push({ ...r, name: undefined, id: uid('r'), from: idMap[r.from], to: idMap[r.to], cols: r.cols.map((p) => ({ parent: idMap[p.parent], child: idMap[p.child] })) });
   }
   for (const m of d.memos || []) D.memos.push({ ...m, id: uid('m'), y: m.y + offY });
 }
@@ -3762,6 +3949,7 @@ function applyImport(res, mode) {
       x: 40 + (i % perRow) * 380, y: startY + Math.floor(i / perRow) * 260,
       columns: it.columns.map((c) => ({ id: uid('c'), domainId: '', ...c, logical: (asLogical && c.logical) || c.physical })),
     };
+    attachImported(t, it);
     if (existing && mode === 'merge') { t.x = existing.x; t.y = existing.y; t.color = existing.color; kept.add(t); }
     D.tables.push(t);
     created[name.toLowerCase()] = t;
@@ -3780,7 +3968,7 @@ function applyImport(res, mode) {
     // imported relation starts as zero-or-many (1:1 or UNIQUE included), to be changed afterwards if wanted
     const identifying = parent !== child && ccols.every((c) => c.pk);
     if (identifying) identFk.set(child, [...(identFk.get(child) || []), ...ccols]);
-    D.relations.push({ id: uid('r'), from: parent.id, to: child.id, card: 'z-n', identifying, cols: pcols.map((pc, i) => ({ parent: pc.id, child: ccols[i].id })) });
+    D.relations.push({ id: uid('r'), from: parent.id, to: child.id, card: 'z-n', identifying, ...(importedFkName(fk, res.fks) ? { name: importedFkName(fk, res.fks) } : {}), cols: pcols.map((pc, i) => ({ parent: pc.id, child: ccols[i].id })) });
   }
   // inherited key columns go after the child's own key columns
   for (const [t, fkCols] of identFk) {

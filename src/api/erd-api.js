@@ -2,6 +2,7 @@
 // site uses. Runs in the erd-mcp edge function (bundled by scripts/build-mcp.mjs) and in tests.
 // The diagram format is the editor's: one stored item per table / relation / memo (model.js).
 import { importSql, exportSql } from '../sql.js';
+import { cleanConstraints, attachImported, importedFkName, newCheck, newUnique, newIndex, constraintNames } from '../constraints.js';
 import { itemsOf, setItem, parseKey } from '../model.js';
 import { TABLE_COLORS } from '../colors.js';
 import { layout } from './erd-view.js';
@@ -173,11 +174,17 @@ export function view(e, id) {
   const { d } = e;
   const tname = (tid) => d.tables.find((t) => t.id === tid)?.physical;
   const cname = (tid, cid) => d.tables.find((t) => t.id === tid)?.columns.find((c) => c.id === cid)?.physical;
+  const N = constraintNames(d, d.settings?.dialect || 'mysql');
+  const cons = (t) => ({
+    ...(t.checks?.length ? { checks: t.checks.map((k) => ({ name: N.check.get(k.id), expr: k.expr })) } : {}),
+    ...(t.uniques?.length ? { uniques: t.uniques.map((u) => ({ name: N.unique.get(u.id), columns: u.cols.map((cid) => cname(t.id, cid)) })) } : {}),
+    ...(t.indexes?.length ? { indexes: t.indexes.map((x) => ({ name: N.index.get(x.id), ...(x.unique ? { unique: true } : {}), ...(x.expr ? { expr: x.expr } : { columns: x.cols.map((c) => cname(t.id, c.id) + (c.desc ? ' DESC' : '')) }) })) } : {}),
+  });
   return {
     erd_id: id, name: d.name, where: e.where, dialect: d.settings?.dialect || 'mysql',
     ...(d.description ? { description: d.description } : {}), ...(d.tags?.length ? { tags: d.tags } : {}),
-    tables: d.tables.map((t) => ({ name: t.physical, logical: t.logical, ...(t.comment ? { comment: t.comment } : {}), color: t.color || 'default', x: Math.round(t.x || 0), y: Math.round(t.y || 0), columns: t.columns.map((c) => colView(d, t, c)) })),
-    relations: d.relations.map((r) => ({ parent: tname(r.from), child: tname(r.to), identifying: !!r.identifying, cardinality: r.card || 'z-n',
+    tables: d.tables.map((t) => ({ name: t.physical, logical: t.logical, ...(t.comment ? { comment: t.comment } : {}), color: t.color || 'default', x: Math.round(t.x || 0), y: Math.round(t.y || 0), columns: t.columns.map((c) => colView(d, t, c)), ...cons(t) })),
+    relations: d.relations.map((r) => ({ id: r.id, name: N.fk.get(r.id), parent: tname(r.from), child: tname(r.to), identifying: !!r.identifying, cardinality: r.card || 'z-n',
       columns: r.cols.map((p) => ({ parent: cname(r.from, p.parent), child: cname(r.to, p.child) })) })),
     ...(d.domains.length ? { domains: d.domains.map((x) => ({ name: x.name, type: x.type || '', ...(x.def ? { default: x.def } : {}), ...(x.comment ? { comment: x.comment } : {}),
       used: d.tables.reduce((n, t) => n + t.columns.filter((c) => c.domainId === x.id).length, 0) })) } : {}),
@@ -229,6 +236,7 @@ export function applySql(d, sql, mode = 'merge') {
     const old = d.tables.find((t) => t.physical.toLowerCase() === name.toLowerCase());
     const t = { id: uid('t'), logical: name, physical: name, comment: it.comment || '', color: 'default', x: 40, y: 40,
       columns: it.columns.map((c) => ({ id: uid('c'), domainId: '', ...c, logical: c.physical })) };
+    attachImported(t, it);
     if (old) {
       t.x = old.x; t.y = old.y; t.color = old.color; t.logical = old.logical !== old.physical ? old.logical : t.logical;
       for (const c of t.columns) { const oc = colByName(old, c.physical); if (oc && oc.logical && oc.logical !== oc.physical) c.logical = oc.logical; }
@@ -251,7 +259,7 @@ export function applySql(d, sql, mode = 'merge') {
     pcols.forEach((pc) => { pc.pk = true; });
     const identifying = parent !== child && ccols.every((c) => c.pk);
     if (identifying) identFk.set(child, [...(identFk.get(child) || []), ...ccols]);
-    d.relations.push({ id: uid('r'), from: parent.id, to: child.id, card: 'z-n', identifying, cols: pcols.map((pc, i) => ({ parent: pc.id, child: ccols[i].id })) });
+    d.relations.push({ id: uid('r'), from: parent.id, to: child.id, card: 'z-n', identifying, ...(importedFkName(fk, res.fks) ? { name: importedFkName(fk, res.fks) } : {}), cols: pcols.map((pc, i) => ({ parent: pc.id, child: ccols[i].id })) });
   }
   for (const { r, old } of keptRel) {
     const swap = (tid) => (tid === old.id ? created[old.physical.toLowerCase()] : d.tables.find((t) => t.id === tid));
@@ -268,7 +276,8 @@ export function applySql(d, sql, mode = 'merge') {
     t.columns = [...own, ...inherited, ...t.columns.filter((c) => !c.pk)];
   }
   place(d, fresh);
-  return { tables: res.tables.length, relations: res.fks.length, new_tables: fresh.map((t) => t.physical), skipped: res.warnings.length };
+  return { tables: res.tables.length, relations: res.fks.length, new_tables: fresh.map((t) => t.physical), skipped: res.warnings.length, ...(res.warnings.length ? { skipped_list: res.warnings.slice(0, 30) } : {}),
+    checks: res.tables.reduce((n, t) => n + t.checks.length, 0), uniques: res.tables.reduce((n, t) => n + t.uniques.length, 0), indexes: res.tables.reduce((n, t) => n + t.indexes.length, 0) };
 }
 
 const domainByName = (d, n) => d.domains.find((x) => x.name.toLowerCase() === String(n ?? '').trim().toLowerCase());
@@ -291,18 +300,23 @@ const colFields = (c, o) => {
   if (c.pk) c.nn = true;
 };
 // child key columns for a new relation: the parent's key, reusing a child column of that name
-function fkColumns(p, c, identifying) {
+function fkColumns(p, c, identifying, names = null) {
   const pks = p.columns.filter((x) => x.pk);
   if (!pks.length) fail(`${p.physical}에 기본키(PK)가 없어서 관계를 만들 수 없어요. 먼저 PK 컬럼을 정하세요.`);
-  return pks.map((pc) => {
-    const name = pc.physical === 'id' ? `${p.physical}_id` : pc.physical;
-    let cc = p === c ? null : colByName(c, name);
-    if (p === c) {
+  if (names && names.length !== pks.length) fail(`columns는 ${p.physical}의 PK(${pks.map((x) => x.physical).join(', ')})와 개수가 같아야 해요.`);
+  return pks.map((pc, i) => {
+    const name = names ? String(names[i]) : pc.physical === 'id' ? `${p.physical}_id` : pc.physical;
+    let cc = p === c && !names ? null : colByName(c, name);
+    if (names && cc && cc === pc) fail(`${name}은(는) 참조되는 PK 자신이라 외래키로 쓸 수 없어요.`);
+    if (names && !cc) {
+      cc = { id: uid('c'), physical: name, logical: pc.logical || name, type: pc.type, domainId: pc.domainId || '', pk: false, nn: p !== c, uq: false, ai: false, def: '', comment: '' };
+      if (identifying && p !== c) c.columns.splice(c.columns.filter((x) => x.pk).length, 0, cc); else c.columns.push(cc);
+    } else if (p === c && !cc) {
       let n2 = `parent_${pc.physical}`, i = 2;
       while (colByName(c, n2)) n2 = `parent_${pc.physical}_${i++}`;
       cc = { id: uid('c'), physical: n2, logical: `상위 ${pc.logical || pc.physical}`, type: pc.type, domainId: pc.domainId || '', pk: false, nn: false, uq: false, ai: false, def: '', comment: '' };
       c.columns.push(cc);
-    } else if (!cc) {
+    } else if (!cc && !names) {
       cc = { id: uid('c'), physical: name, logical: pc.logical || name, type: pc.type, domainId: pc.domainId || '', pk: false, nn: true, uq: false, ai: false, def: '', comment: '' };
       if (identifying) c.columns.splice(c.columns.filter((x) => x.pk).length, 0, cc); else c.columns.push(cc);
     }
@@ -311,6 +325,42 @@ function fkColumns(p, c, identifying) {
     return { parent: pc.id, child: cc.id };
   });
 }
+
+// one relation: by relation (its id or constraint name), else parent + child, narrowed by the
+// child's foreign key columns when the two tables are linked more than once
+function findRelation(d, o) {
+  if (o.relation != null) {
+    const N = constraintNames(d, d.settings?.dialect || 'mysql');
+    const k = String(o.relation).toLowerCase();
+    return d.relations.find((r) => r.id === o.relation || (N.fk.get(r.id) || '').toLowerCase() === k) || fail(`관계 "${o.relation}"이(가) 없어요. get_erd relations의 id나 name을 쓰세요.`);
+  }
+  const p = needTable(d, o.parent), c = needTable(d, o.child);
+  let list = d.relations.filter((x) => x.from === p.id && x.to === c.id);
+  if (!list.length) fail(`${p.physical} → ${c.physical} 관계가 없어요.`);
+  if (Array.isArray(o.columns) && o.columns.length) {
+    const want = o.columns.map((n) => String(n).toLowerCase()).sort().join(',');
+    list = list.filter((r) => r.cols.map((x) => c.columns.find((k) => k.id === x.child)?.physical.toLowerCase()).sort().join(',') === want);
+    if (!list.length) fail(`${p.physical} → ${c.physical} 관계 중 외래키 컬럼이 ${o.columns.join(', ')}인 것이 없어요.`);
+  }
+  if (list.length > 1) {
+    const names = list.map((r) => r.cols.map((x) => c.columns.find((k) => k.id === x.child)?.physical).join('+')).join(', ');
+    fail(`${p.physical} → ${c.physical} 관계가 ${list.length}개예요 (${names}). columns(자식 외래키 컬럼)나 relation(get_erd의 관계 id·이름)으로 골라 주세요.`);
+  }
+  return list[0];
+}
+const findIn = (list, o, key, label, t, N, nameMap) => {
+  const v = o[key];
+  if (v == null && !o.columns && o.expr == null) fail(`${key}(이름)나 columns를 주세요.`);
+  const cn = (id) => t.columns.find((c) => c.id === id)?.physical.toLowerCase();
+  const hit = list.find((x) => (v != null && ((nameMap.get(x.id) || '').toLowerCase() === String(v).toLowerCase() || x.id === v))
+    || (v == null && o.expr != null && String(x.expr || '').replace(/\s+/g, ' ').trim().toLowerCase() === String(o.expr).replace(/\s+/g, ' ').trim().toLowerCase())
+    || (v == null && Array.isArray(o.columns) && (x.cols || []).map((c) => cn(typeof c === 'string' ? c : c.id)).join(',') === o.columns.map((n) => String(n).replace(/\s+(ASC|DESC)$/i, '').toLowerCase()).join(',')));
+  return hit || fail(`${t.physical}에 그 ${label}이(가) 없어요.${list.length ? ` 있는 것: ${list.map((x) => nameMap.get(x.id)).join(', ')}` : ''}`);
+};
+const colIds = (t, names, what) => {
+  if (!Array.isArray(names) || !names.length) fail(`${what}에는 columns 배열이 필요해요.`);
+  return names.map((n) => needCol(t, String(n).replace(/\s+(ASC|DESC)$/i, '')).id);
+};
 
 export function applyOps(d, ops) {
   if (!Array.isArray(ops) || !ops.length) fail('operations가 비어 있어요.');
@@ -350,9 +400,9 @@ export function applyOps(d, ops) {
         break;
       }
       case 'set_relation': case 'remove_relation': {
-        const p = needTable(d, o.parent), c = needTable(d, o.child);
-        const r = d.relations.find((x) => x.from === p.id && x.to === c.id) || fail(`${p.physical} → ${c.physical} 관계가 없어요. 관계는 import_sql의 FOREIGN KEY로 만드세요.`);
+        const r = findRelation(d, o);
         if (o.op === 'remove_relation') { d.relations = d.relations.filter((x) => x !== r); break; }
+        if (o.name !== undefined) { const n = String(o.name || '').trim(); if (n && !/^[A-Za-z_][\w$#]*$/.test(n)) fail('제약조건 이름은 영문자로 시작하고 영문자·숫자·_만 쓸 수 있어요.'); if (n) r.name = n; else delete r.name; }
         if (o.identifying != null) r.identifying = !!o.identifying;
         if (o.cardinality != null) { if (!CARDS.includes(o.cardinality)) fail(`cardinality는 ${CARDS.join(', ')} 중 하나예요.`); r.card = o.cardinality; }
         break;
@@ -379,10 +429,15 @@ export function applyOps(d, ops) {
       }
       case 'add_relation': {
         const p = needTable(d, o.parent), c = needTable(d, o.child);
-        if (d.relations.some((x) => x.from === p.id && x.to === c.id)) fail(`${p.physical} → ${c.physical} 관계가 이미 있어요. 바꾸려면 set_relation을 쓰세요.`);
+        const names = Array.isArray(o.columns) && o.columns.length ? o.columns : null;
+        if (!names && d.relations.some((x) => x.from === p.id && x.to === c.id)) fail(`${p.physical} → ${c.physical} 관계가 이미 있어요. 같은 테이블을 한 번 더 참조하려면 columns에 새 외래키 컬럼 이름을 주세요 (예: START_NODE_ID, END_NODE_ID). 바꾸려면 set_relation을 쓰세요.`);
         if (o.cardinality != null && !CARDS.includes(o.cardinality)) fail(`cardinality는 ${CARDS.join(', ')} 중 하나예요.`);
         const identifying = !!o.identifying && p !== c;
-        d.relations.push({ id: uid('r'), from: p.id, to: c.id, card: o.cardinality || 'z-n', identifying, cols: fkColumns(p, c, identifying) });
+        const cols = fkColumns(p, c, identifying, names);
+        if (d.relations.some((x) => x.to === c.id && x.cols.some((k) => cols.some((y) => y.child === k.child)))) fail(`${names ? names.join(', ') : '그 컬럼'}은(는) 이미 다른 관계의 외래키예요.`);
+        const nm = String(o.name || '').trim();
+        if (nm && !/^[A-Za-z_][\w$#]*$/.test(nm)) fail('제약조건 이름은 영문자로 시작하고 영문자·숫자·_만 쓸 수 있어요.');
+        d.relations.push({ id: uid('r'), from: p.id, to: c.id, card: o.cardinality || 'z-n', identifying, ...(nm ? { name: nm } : {}), cols });
         break;
       }
       case 'move_column': {
@@ -486,11 +541,57 @@ export function applyOps(d, ops) {
         for (const t of list) for (const c of t.columns) { const m = String(c.comment || '').split(/\r?\n/)[0].trim(); if (m) c.logical = m; }
         break;
       }
+      case 'add_check': {
+        const t = needTable(d, o.table);
+        const expr = String(o.expr ?? o.condition ?? '').trim();
+        if (!expr) fail('add_check에는 expr(조건)이 필요해요. 예: is_active IN (\'Y\', \'N\')');
+        t.checks = [...(t.checks || []), newCheck(expr, String(o.name || '').trim())];
+        break;
+      }
+      case 'update_check': case 'remove_check': {
+        const t = needTable(d, o.table);
+        const N = constraintNames(d, d.settings?.dialect || 'mysql');
+        const k = findIn(t.checks || [], { ...o, expr: o.op === 'remove_check' ? o.expr : undefined }, 'check', 'CHECK', t, N, N.check);
+        if (o.op === 'remove_check') { t.checks = t.checks.filter((x) => x !== k); break; }
+        if (o.expr != null) k.expr = String(o.expr);
+        if (o.name !== undefined) k.name = String(o.name || '').trim();
+        break;
+      }
+      case 'add_unique': {
+        const t = needTable(d, o.table);
+        const ids = colIds(t, o.columns, 'add_unique');
+        if (ids.length === 1) { t.columns.find((c) => c.id === ids[0]).uq = true; break; }
+        t.uniques = [...(t.uniques || []), newUnique(ids, String(o.name || '').trim())];
+        break;
+      }
+      case 'remove_unique': {
+        const t = needTable(d, o.table);
+        if (Array.isArray(o.columns) && o.columns.length === 1 && o.unique == null) { needCol(t, o.columns[0]).uq = false; break; }
+        const N = constraintNames(d, d.settings?.dialect || 'mysql');
+        const u = findIn(t.uniques || [], o, 'unique', 'UNIQUE', t, N, N.unique);
+        t.uniques = t.uniques.filter((x) => x !== u);
+        break;
+      }
+      case 'add_index': {
+        const t = needTable(d, o.table);
+        const expr = String(o.expr || '').trim();
+        const cols = expr ? [] : colIds(t, o.columns, 'add_index').map((id, i) => ({ id, ...(/\sDESC$/i.test(String(o.columns[i])) ? { desc: true } : {}) }));
+        t.indexes = [...(t.indexes || []), newIndex(cols, { unique: !!o.unique, name: String(o.name || '').trim(), expr })];
+        break;
+      }
+      case 'remove_index': {
+        const t = needTable(d, o.table);
+        const N = constraintNames(d, d.settings?.dialect || 'mysql');
+        const x = findIn(t.indexes || [], o, 'index', '인덱스', t, N, N.index);
+        t.indexes = t.indexes.filter((y) => y !== x);
+        break;
+      }
       case 'set_dialect': if (!DIALECTS.includes(o.dialect)) fail(`dialect는 ${DIALECTS.join(', ')} 중 하나예요.`); d.settings.dialect = o.dialect; break;
       default: fail(`모르는 op: ${o.op}`);
     }
     done.push(o.op);
   }
+  for (const t of d.tables) if (t.checks || t.uniques || t.indexes) cleanConstraints(t);
   return done;
 }
 

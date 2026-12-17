@@ -7,6 +7,10 @@ import { changesOf } from '../collab.js';
 import { mongoShell, mongoose, mongoExamples } from '../mongo.js';
 import { typescript } from '../exporters.js';
 import { fail, blank, needTable, loadErd, saveErd, createErd } from './erd-api.js';
+import { checkSchema, checkSummary } from '../schemaCheck.js';
+import { exportSql } from '../sql.js';
+import { constraintNames } from '../constraints.js';
+const DIALECTS_ALL = ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'];
 
 const rid = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 // times only go up, so two records made in the same millisecond keep their order
@@ -193,6 +197,9 @@ export function review(e, id) {
   const styles = new Map();
   for (const t of d.tables) for (const n of [t.physical, ...t.columns.map((c) => c.physical)]) { const k = style(n); if (k !== 'other') styles.set(k, (styles.get(k) || 0) + 1); }
   if (styles.size > 1) add('info', `이름 짓는 방식이 섞여 있어요 (${[...styles].map(([k, n]) => `${{ snake: 'snake_case', camel: 'camelCase', upper: 'UPPER_CASE', pascal: 'PascalCase' }[k]} ${n}개`).join(', ')}). 하나로 맞추면 읽기 쉬워요.`);
+  // what the SQL checks add (constraint names, keys, CHECK, indexes, defaults, cycles …)
+  const SAME = new Set(['table_duplicate', 'column_duplicate', 'no_pk', 'no_columns', 'type_missing', 'type_length', 'fk_type', 'fk_nullable']);
+  for (const x of checkSchema(d)) if (!SAME.has(x.code)) out.push({ level: x.level, ...(x.table ? { table: x.table } : {}), ...(x.column ? { column: x.column } : {}), message: x.message });
   const order = { error: 0, warn: 1, info: 2 };
   out.sort((a, b) => order[a.level] - order[b.level]);
   const count = (l) => out.filter((x) => x.level === l).length;
@@ -200,6 +207,25 @@ export function review(e, id) {
 }
 
 // ---------------------------------------------------------------- copy, delete, export
+// would the DDL run? the checks for one DBMS, the constraint names it would use, and what it leaves out
+export function validateSql(e, id, dialect) {
+  const { d } = e;
+  const dl = DIALECTS_ALL.includes(dialect) ? dialect : d.settings?.dialect || 'mysql';
+  const issues = checkSchema(d, dl);
+  const sum = checkSummary(issues);
+  const sql = exportSql(d, dl);
+  const left = sql.split('\n').filter((l) => l.startsWith('--   ')).map((l) => l.slice(5));
+  const N = constraintNames(d, dl);
+  return {
+    erd_id: id, name: d.name, dialect: dl, runnable: sum.errors === 0,
+    summary: { ...sum, tables: d.tables.length, relations: d.relations.length,
+      checks: d.tables.reduce((n, t) => n + (t.checks?.length || 0), 0), uniques: d.tables.reduce((n, t) => n + (t.uniques?.length || 0), 0), indexes: d.tables.reduce((n, t) => n + (t.indexes?.length || 0), 0) },
+    issues, ...(left.length ? { left_out: left } : {}),
+    foreign_keys: d.relations.map((r) => N.fk.get(r.id)).filter(Boolean),
+    note: '정적 검사예요. 실제 데이터베이스에서 실행해 본 결과는 아니에요.',
+  };
+}
+
 export async function copyErd(server, s, id, to, name) {
   const e = await loadErd(server, s, id);
   const e2 = await createErd(server, s, String(name || `${e.d.name || '이름 없는 ERD'} 복사`), to === 'group' ? 'group' : 'mine');

@@ -741,3 +741,39 @@ body.edit-locked .ed-canvas { box-shadow: inset 0 0 0 2px #f5c54266; }
 .ai-mcp .ai-url input { width: auto; }
 .ai-mcp .ai-ex { max-height: 46vh; overflow: auto; }
 .ai-mcp .ai-ex-g { margin-top: 6px; font-size: 12px; font-weight: 700; color: #a99cff; }
+
+/* table constraints: CHECK, UNIQUE over several columns, indexes */
+details.cons { margin: 14px 0 6px; border: 1px solid #ffffff14; border-radius: 4px; padding: 6px 8px; }
+details.cons > summary { cursor: pointer; font-weight: 700; font-size: 14px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+details.cons > summary small { font-weight: 400; font-size: 11.5px; }
+details.cons .lbl { margin-top: 10px; }
+.cons-row { background: #ffffff0a; border: 1px solid #ffffff14; border-radius: 4px; padding: 6px; margin-bottom: 6px; display: flex; flex-direction: column; gap: 5px; }
+.cons-row input:not([type=checkbox]) { width: 100%; min-width: 0; }
+.cons-sub { display: flex; gap: 6px; align-items: center; }
+.cons-sub input:not([type=checkbox]) { flex: 1; }
+.cons-add { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 4px 0 2px; }
+.cons-add select { flex: 1 1 90px; min-width: 0; }
+.ccols { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.ccol { display: inline-flex; align-items: center; gap: 2px; background: #ffffff14; border-radius: 3px; padding: 2px 4px; font-size: 12px; }
+.ccol button { background: none; border: 0; color: inherit; cursor: pointer; padding: 0 2px; font-size: 11px; opacity: .75; }
+.ccol button:hover { opacity: 1; }
+.ccol .ccol-dir { font-size: 10px; border: 1px solid #ffffff33; border-radius: 2px; }
+.ccol-add { font-size: 12px; max-width: 110px; }
+
+/* export: would the SQL run? */
+.ex-check { border: 1px solid #ffffff1f; border-radius: 4px; padding: 6px 10px; margin: 6px 0 8px; font-size: 12.5px; }
+.ex-check > summary { cursor: pointer; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ex-check > summary .material-icons { font-size: 18px; }
+.ex-check.ok > summary .material-icons { color: #4cc38a; }
+.ex-check.warn > summary .material-icons { color: #f0b429; }
+.ex-check.bad { border-color: #e0645b88; }
+.ex-check.bad > summary .material-icons { color: #e0645b; }
+.ex-check ul { list-style: none; margin: 6px 0; padding: 0; max-height: 180px; overflow: auto; }
+.ex-check li { display: flex; gap: 6px; align-items: flex-start; padding: 3px 0; border-top: 1px solid #ffffff0f; }
+.ex-check li .material-icons { font-size: 15px; margin-top: 1px; }
+.ex-check li.error .material-icons { color: #e0645b; }
+.ex-check li.warn .material-icons { color: #f0b429; }
+.ex-check li.info .material-icons { color: #7aa7ff; }
+.ex-check p { margin: 4px 0 0; font-size: 11.5px; }
+.import-skip { max-height: 260px; overflow: auto; font-size: 12px; padding-left: 18px; } .import-skip li { margin: 3px 0; }
+.erd-details .link-cons { justify-content: flex-start; gap: 6px; margin: 4px 0; }

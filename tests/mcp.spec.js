@@ -70,7 +70,7 @@ test('handshake and tool list follow the MCP shape', async () => {
   const note = await handler(new Request('https://x/erd-mcp/' + KEY, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) }));
   expect(note.status).toBe(202);
   const list = await call(handler, 'tools/list', {});
-  expect(list.result.tools.map((t) => t.name)).toEqual(['list_erds', 'get_erd', 'export_sql', 'create_erd', 'import_sql', 'edit_erd', 'view_erd', 'review_erd', 'export_code',
+  expect(list.result.tools.map((t) => t.name)).toEqual(['list_erds', 'get_erd', 'export_sql', 'create_erd', 'import_sql', 'edit_erd', 'view_erd', 'review_erd', 'validate_sql', 'export_code',
     'list_snapshots', 'save_snapshot', 'restore_snapshot', 'get_history', 'list_comments', 'add_comment', 'resolve_comment', 'copy_erd', 'delete_erd']);
   const unknown = await call(handler, 'nope', {});
   expect(unknown.error.code).toBe(-32601);
@@ -327,6 +327,55 @@ test('comments, review, copy, delete and other exports', async () => {
   const del = await tool(handler, 'delete_erd', { erd_id: id, confirm_name: '검토' });
   expect(del.error).toBe(false);
   expect([...docs.keys()].some((k) => k.includes(id))).toBe(false);
+});
+
+test('constraints: two keys to one table, CHECK, UNIQUE, indexes, names and the SQL check', async () => {
+  const { handler } = fakeServer();
+  const made = await tool(handler, 'create_erd', { name: '지도', sql: `CREATE TABLE MAP_NODES (NODE_ID NUMBER(19) PRIMARY KEY, NAME VARCHAR2(50), IS_ACTIVE CHAR(1));
+CREATE TABLE MAP_EDGES (EDGE_ID NUMBER(19) PRIMARY KEY, DISTANCE NUMBER(10,2), CHECK (DISTANCE > 0));
+CREATE SEQUENCE SEQ_EDGES;` });
+  const id = made.data.erd_id;
+  expect(made.data.imported).toMatchObject({ checks: 1, skipped: 1, skipped_list: ['CREATE SEQUENCE SEQ_EDGES — ERD에 담지 않는 객체라 건너뛰었어요.'] });
+  const ok = await tool(handler, 'edit_erd', { erd_id: id, operations: [
+    { op: 'add_relation', parent: 'MAP_NODES', child: 'MAP_EDGES', columns: ['START_NODE_ID'], cardinality: 'o-n' },
+    { op: 'add_relation', parent: 'MAP_NODES', child: 'MAP_EDGES', columns: ['END_NODE_ID'], cardinality: 'o-n' },
+    { op: 'add_check', table: 'MAP_EDGES', expr: 'START_NODE_ID <> END_NODE_ID' },
+    { op: 'add_check', table: 'MAP_NODES', expr: "IS_ACTIVE IN ('Y', 'N')", name: 'CK_NODE_ACTIVE' },
+    { op: 'add_unique', table: 'MAP_EDGES', columns: ['START_NODE_ID', 'END_NODE_ID'] },
+    { op: 'add_index', table: 'MAP_EDGES', columns: ['END_NODE_ID DESC', 'DISTANCE'] },
+    { op: 'set_relation', parent: 'MAP_NODES', child: 'MAP_EDGES', columns: ['END_NODE_ID'], name: 'FK_EDGE_END' },
+  ] });
+  expect(ok.error).toBe(false);
+  // with two relations between the same tables, the AI must say which one
+  const which = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'set_relation', parent: 'MAP_NODES', child: 'MAP_EDGES', identifying: true }] });
+  expect(which.error).toBe(true);
+  expect(which.text).toContain('관계가 2개예요');
+  const erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(erd.relations.map((r) => r.name)).toEqual(['FK_MAP_EDGES_START_NODE_ID', 'FK_EDGE_END']);
+  const edges = erd.tables.find((t) => t.name === 'MAP_EDGES');
+  expect(edges.checks.map((k) => k.expr)).toEqual(['DISTANCE > 0', 'START_NODE_ID <> END_NODE_ID']);
+  expect(edges.uniques).toEqual([{ name: 'UQ_MAP_EDGES_START_NODE_ID_END_NODE_ID', columns: ['START_NODE_ID', 'END_NODE_ID'] }]);
+  expect(edges.indexes).toEqual([{ name: 'IDX_MAP_EDGES_END_NODE_ID_DISTANCE', columns: ['END_NODE_ID DESC', 'DISTANCE'] }]);
+
+  const sql = (await tool(handler, 'export_sql', { erd_id: id, dialect: 'oracle' })).text;
+  expect(sql).toContain('ADD CONSTRAINT FK_MAP_EDGES_START_NODE_ID FOREIGN KEY (START_NODE_ID)');
+  expect(sql).toContain('ADD CONSTRAINT FK_EDGE_END FOREIGN KEY (END_NODE_ID)');
+  expect(sql).toContain("CONSTRAINT CK_NODE_ACTIVE CHECK (IS_ACTIVE IN ('Y', 'N'))");
+  expect(sql).toContain('CREATE INDEX IDX_MAP_EDGES_END_NODE_ID_DISTANCE ON MAP_EDGES (END_NODE_ID DESC, DISTANCE);');
+
+  let v = (await tool(handler, 'validate_sql', { erd_id: id, dialect: 'oracle' })).data;
+  expect(v).toMatchObject({ runnable: true, summary: { errors: 0, checks: 3, uniques: 1, indexes: 1, relations: 2 } });
+  // a name used twice and a typo in a condition stop the script
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_check', table: 'MAP_NODES', check: 'CK_NODE_ACTIVE', name: 'FK_EDGE_END' }, { op: 'add_check', table: 'MAP_NODES', expr: 'NAMEE IS NOT NULL' }] });
+  v = (await tool(handler, 'validate_sql', { erd_id: id, dialect: 'oracle' })).data;
+  expect(v.runnable).toBe(false);
+  expect(v.issues.map((x) => x.code)).toEqual(expect.arrayContaining(['name_duplicate', 'check_no_column']));
+  expect((await tool(handler, 'review_erd', { erd_id: id })).text).toContain('FK_EDGE_END');
+  // and they go again
+  const fixed = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'remove_check', table: 'MAP_NODES', expr: 'NAMEE IS NOT NULL' }, { op: 'update_check', table: 'MAP_NODES', check: 'FK_EDGE_END', name: '' }, { op: 'remove_index', table: 'MAP_EDGES', columns: ['END_NODE_ID', 'DISTANCE'] }, { op: 'remove_unique', table: 'MAP_EDGES', columns: ['START_NODE_ID', 'END_NODE_ID'] }] });
+  expect(fixed.error).toBe(false);
+  v = (await tool(handler, 'validate_sql', { erd_id: id, dialect: 'oracle' })).data;
+  expect(v).toMatchObject({ runnable: true, summary: { checks: 3, uniques: 0, indexes: 0 } });
 });
 
 test('view_erd shows the ERD as a picture and says what overlaps or crosses', async () => {

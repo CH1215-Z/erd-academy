@@ -1,5 +1,6 @@
 // SQL DDL export (MySQL, PostgreSQL, Oracle) and import (CREATE TABLE / ALTER TABLE ... FOREIGN KEY / COMMENT ON).
 import { colType } from './render.js';
+import { constraintNames } from './constraints.js';
 
 const RESERVED = new Set(['user', 'order', 'group', 'table', 'select', 'from', 'where', 'comment', 'date', 'level', 'size', 'number', 'desc', 'key', 'index', 'role', 'file', 'session', 'resource', 'access', 'mode', 'uid']);
 
@@ -15,7 +16,7 @@ const str = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 
 export function mapType(rawType, dialect) {
   const t = String(rawType || 'VARCHAR(255)').trim();
-  const m = t.match(/^([A-Za-z ]+?)\s*(\(([^)]*)\))?\s*(unsigned)?$/i);
+  const m = t.match(/^([A-Za-z][A-Za-z0-9_ ]*?)\s*(\(([^)]*)\))?\s*(unsigned)?$/i);
   if (!m) return t;
   const base = m[1].trim().toUpperCase();
   const args = m[3];
@@ -117,6 +118,8 @@ function mapDefault(def, dialect) {
 
 export function exportSql(d, dialect = 'mysql', opts = {}) {
   const { drop = false, comments = true, logicalAsComment = true, pkConstraint = true, fk = true, fkNon = true, only = null } = opts;
+  // names come from the whole diagram, so a partial export names things as the full one does
+  const N = constraintNames(d, dialect);
   if (only && only.size) {
     d = { ...d, tables: d.tables.filter((t) => only.has(t.id)) };
     d.relations = d.relations.filter((r) => only.has(r.from) && only.has(r.to));
@@ -135,8 +138,10 @@ export function exportSql(d, dialect = 'mysql', opts = {}) {
     const pc = r.cols.map((p) => parent.columns.find((c) => c.id === p.parent)).filter(Boolean);
     const cc = r.cols.map((p) => child.columns.find((c) => c.id === p.child)).filter(Boolean);
     if (!pc.length || pc.length !== cc.length) return null;
-    return { parent, child, pc, cc, name: `FK_${parent.physical}_TO_${child.physical}`.slice(0, dialect === 'oracle' ? 128 : 64) };
+    return { parent, child, pc, cc, name: N.fk.get(r.id) };
   };
+  const notes = []; // what could not be written for this DBMS, listed at the end
+  const commentsOut = [];
   out.push(`-- ${d.name} (${head})`, `-- generated ${new Date().toISOString().slice(0, 19).replace('T', ' ')}`, '');
 
   if (drop) {
@@ -175,9 +180,19 @@ export function exportSql(d, dialect = 'mysql', opts = {}) {
       if (comments && dialect === 'mysql' && cComment(c)) line += ` COMMENT ${str(cComment(c))}`;
       lines.push(line);
     }
-    if (pk.length && !inlinePk) lines.push(`  ${pkConstraint ? `CONSTRAINT ${q('PK_' + t.physical, dialect)} ` : ''}PRIMARY KEY (${pk.map(col).join(', ')})`);
+    if (pk.length && !inlinePk) lines.push(`  ${pkConstraint ? `CONSTRAINT ${q(N.pk.get(t.id), dialect)} ` : ''}PRIMARY KEY (${pk.map(col).join(', ')})`);
     for (const c of t.columns.filter((x) => x.uq && !x.pk)) {
-      lines.push(`  CONSTRAINT ${q(`UQ_${t.physical}_${c.physical}`, dialect)} UNIQUE (${col(c)})`);
+      lines.push(`  CONSTRAINT ${q(N.uq.get(c.id), dialect)} UNIQUE (${col(c)})`);
+    }
+    for (const u of t.uniques || []) {
+      const cs = u.cols.map((id) => t.columns.find((c) => c.id === id)).filter(Boolean);
+      if (cs.length) lines.push(`  CONSTRAINT ${q(N.unique.get(u.id), dialect)} UNIQUE (${cs.map(col).join(', ')})`);
+    }
+    for (const k of t.checks || []) {
+      if (!String(k.expr || '').trim()) continue;
+      const w = checkFor(k.expr, dialect);
+      if (w.sql) lines.push(`  CONSTRAINT ${q(N.check.get(k.id), dialect)} CHECK (${w.sql})`);
+      else notes.push(`${t.physical}의 CHECK (${k.expr}) — ${w.why}`);
     }
     if (dialect === 'sqlite') {
       for (const r of d.relations) {
@@ -194,13 +209,13 @@ export function exportSql(d, dialect = 'mysql', opts = {}) {
     if (comments && dialect === 'sqlite' && tComment(t)) out.splice(out.length - 2, 0, `-- ${tComment(t)}`);
     if (comments && dialect === 'mssql') {
       const ext = (v, extra) => `EXEC sp_addextendedproperty 'MS_Description', ${str(v)}, 'SCHEMA', 'dbo', 'TABLE', ${str(t.physical)}${extra};`;
-      if (tComment(t)) out.push(ext(tComment(t), ''));
-      for (const c of t.columns) if (cComment(c)) out.push(ext(cComment(c), `, 'COLUMN', ${str(c.physical)}`));
-      if (tComment(t) || t.columns.some(cComment)) out.push('');
+      if (tComment(t)) commentsOut.push(ext(tComment(t), ''));
+      for (const c of t.columns) if (cComment(c)) commentsOut.push(ext(cComment(c), `, 'COLUMN', ${str(c.physical)}`));
+      if (tComment(t) || t.columns.some(cComment)) commentsOut.push('');
     } else if (comments && dialect !== 'mysql' && dialect !== 'sqlite') {
-      if (tComment(t)) out.push(`COMMENT ON TABLE ${tbl(t)} IS ${str(tComment(t))};`);
-      for (const c of t.columns) if (cComment(c)) out.push(`COMMENT ON COLUMN ${tbl(t)}.${col(c)} IS ${str(cComment(c))};`);
-      if (tComment(t) || t.columns.some(cComment)) out.push('');
+      if (tComment(t)) commentsOut.push(`COMMENT ON TABLE ${tbl(t)} IS ${str(tComment(t))};`);
+      for (const c of t.columns) if (cComment(c)) commentsOut.push(`COMMENT ON COLUMN ${tbl(t)}.${col(c)} IS ${str(cComment(c))};`);
+      if (tComment(t) || t.columns.some(cComment)) commentsOut.push('');
     }
   }
 
@@ -212,7 +227,53 @@ export function exportSql(d, dialect = 'mysql', opts = {}) {
     const { parent, child, pc, cc, name } = f;
     out.push(`ALTER TABLE ${tbl(child)}\n  ADD CONSTRAINT ${q(name, dialect)} FOREIGN KEY (${cc.map(col).join(', ')})\n  REFERENCES ${tbl(parent)} (${pc.map(col).join(', ')});`, '');
   }
+
+  // indexes, after the keys they may repeat; Oracle refuses an index on a column list that is
+  // already indexed (ORA-01408), so those are left out there and listed below
+  for (const t of d.tables) {
+    const keyed = keyLists(t);
+    for (const x of t.indexes || []) {
+      const name = q(N.index.get(x.id), dialect);
+      const head = `CREATE ${x.unique ? 'UNIQUE ' : ''}INDEX ${name} ON ${tbl(t)}`;
+      if (x.expr) {
+        if (dialect === 'mssql') { notes.push(`${t.physical}의 함수 기반 인덱스 ${N.index.get(x.id)} — SQL Server는 계산 열을 만든 뒤 그 열에 인덱스를 걸어야 해요.`); continue; }
+        out.push(`${head} (${dialect === 'mysql' || dialect === 'postgresql' ? `(${x.expr})` : x.expr});`);
+        continue;
+      }
+      const cs = x.cols.map((p) => ({ c: t.columns.find((c) => c.id === p.id), desc: p.desc })).filter((p) => p.c);
+      if (!cs.length) continue;
+      const k = cs.map((p) => p.c.id + (p.desc ? ' desc' : '')).join(',');
+      if (dialect === 'oracle' && keyed.has(k)) { notes.push(`${t.physical}의 인덱스 ${N.index.get(x.id)} — 같은 컬럼 목록에 이미 인덱스(${keyed.get(k)})가 있어요 (ORA-01408).`); continue; }
+      keyed.set(k, N.index.get(x.id));
+      out.push(`${head} (${cs.map((p) => col(p.c) + (p.desc ? ' DESC' : '')).join(', ')});`);
+    }
+  }
+  if (out[out.length - 1] !== '') out.push('');
+  out.push(...commentsOut);
+  if (notes.length) out.push('-- 이 DBMS로는 만들지 않은 것:', ...notes.map((n) => `--   ${n}`), '');
   return out.join('\n');
+
+  // column lists that already have an index: the key and the UNIQUE constraints
+  function keyLists(t) {
+    const m = new Map();
+    const pk = t.columns.filter((c) => c.pk);
+    if (pk.length) m.set(pk.map((c) => c.id).join(','), N.pk.get(t.id));
+    for (const c of t.columns) if (c.uq && !c.pk) m.set(c.id, N.uq.get(c.id));
+    for (const u of t.uniques || []) m.set(u.cols.join(','), N.unique.get(u.id));
+    return m;
+  }
+}
+
+// a CHECK condition written for one DBMS: JSON checks differ between them
+export function checkFor(expr, dialect) {
+  const e = String(expr || '').trim();
+  const json = /([\w$#."`\[\]]+)\s+IS\s+JSON\b/gi;
+  if (!json.test(e) || dialect === 'oracle') return { sql: e };
+  json.lastIndex = 0;
+  if (dialect === 'mysql') return { sql: e.replace(json, 'JSON_VALID($1)') };
+  if (dialect === 'mssql') return { sql: e.replace(json, 'ISJSON($1) = 1') };
+  if (dialect === 'sqlite') return { sql: e.replace(json, 'json_valid($1)') };
+  return { sql: '', why: 'PostgreSQL 15 이하에는 IS JSON이 없어요. 컬럼 타입을 JSONB로 하면 저장할 때 검사돼요.' };
 }
 
 // ------------------------------------------------------------ import
@@ -266,12 +327,56 @@ function splitTop(s, sep) {
 }
 
 const unq = (n) => {
-  n = String(n).trim();
+  n = String(n ?? '').trim();
+  if (!n) return '';
   const last = splitTop(n, '.').pop().trim();
   return last.replace(/^[`"[]|[`"\]]$/g, '');
 };
 const unstr = (s) => s.replace(/^'|'$/g, '').replace(/''/g, "'").replace(/\\'/g, "'");
 const nameList = (s) => s.split(',').map((x) => unq(x.replace(/\(\d+\)/, '').replace(/\s+(ASC|DESC)$/i, '')));
+
+// what is inside the parenthesis that opens at or after `from` (null if none closes)
+function inParens(s, from = 0) {
+  const open = s.indexOf('(', from);
+  if (open < 0) return null;
+  let depth = 0, quote = '';
+  for (let i = open; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) { if (ch === quote) quote = ''; continue; }
+    if (ch === "'" || ch === '"' || ch === '`') quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) return { inner: s.slice(open + 1, i), end: i + 1 };
+  }
+  return null;
+}
+// every CHECK (...) in a piece of SQL, with the CONSTRAINT name in front of it if there is one
+function checksIn(s) {
+  const out = [];
+  const re = /(?:CONSTRAINT\s+(\S+)\s+)?CHECK\s*\(/gi;
+  let m;
+  while ((m = re.exec(s))) {
+    const p = inParens(s, m.index + m[0].length - 1);
+    if (!p) break;
+    out.push({ name: m[1] ? unq(m[1]) : '', expr: p.inner.trim() });
+    re.lastIndex = p.end;
+  }
+  return out;
+}
+// index columns: a plain list of columns, or else one expression (a function-based index)
+function indexParts(body) {
+  const parts = splitTop(body, ',').map((x) => x.trim()).filter(Boolean);
+  const cols = [];
+  for (const part of parts) {
+    const m = part.match(/^(`[^`]+`|"[^"]+"|\[[^\]]+\]|[\w$#]+)(?:\s*\(\d+\))?(?:\s+(ASC|DESC))?$/i);
+    if (!m) {
+      let e = body.trim();
+      while (e.startsWith('(') && inParens(e)?.end === e.length) e = inParens(e).inner.trim();
+      return { cols: [], expr: e };
+    }
+    cols.push({ name: unq(m[1]), desc: /^DESC$/i.test(m[2] || '') });
+  }
+  return { cols, expr: '' };
+}
 
 const IDPART = '(?:`[^`]+`|"[^"]+"|\\[[^\\]]+\\]|[\\w$]+)';
 const IDENT = `(${IDPART}(?:\\s*\\.\\s*${IDPART}){0,2})`;
@@ -285,6 +390,11 @@ export function importSql(sql) {
   const byName = {};
   const warnings = [];
   const findT = (name) => byName[unq(name).toLowerCase()];
+  // one column: the column flag; more: a UNIQUE constraint of its own
+  const addUnique = (t, ns, cname) => {
+    if (ns.length === 1) { const c = t.columns.find((x) => x.physical.toLowerCase() === ns[0].toLowerCase()); if (c) { c.uq = true; return; } }
+    if (ns.length) t.uniques.push({ name: cname, cols: ns });
+  };
 
   for (const st of stmts) {
     let m;
@@ -298,7 +408,7 @@ export function importSql(sql) {
       }
       const body = st.slice(open + 1, close);
       const tail = st.slice(close + 1);
-      const t = { physical: name, logical: name, comment: '', columns: [] };
+      const t = { physical: name, logical: name, comment: '', columns: [], checks: [], uniques: [], indexes: [] };
       const tc = tail.match(/COMMENT\s*=?\s*('(?:[^']|'')*')/i);
       if (tc) { t.comment = unstr(tc[1]); t.logical = t.comment; }
       for (let part of splitTop(body, ',')) {
@@ -306,13 +416,17 @@ export function importSql(sql) {
         let k;
         if ((k = part.match(/^(?:CONSTRAINT\s+\S+\s+)?PRIMARY\s+KEY\s*(?:\w+\s*)?\(([^)]*)\)/i))) {
           for (const n of nameList(k[1])) { const c = t.columns.find((x) => x.physical.toLowerCase() === n.toLowerCase()); if (c) { c.pk = true; c.nn = true; } }
-        } else if ((k = part.match(new RegExp(`^(?:CONSTRAINT\\s+\\S+\\s+)?FOREIGN\\s+KEY\\s*(?:\\S+\\s*)?\\(([^)]*)\\)\\s*REFERENCES\\s+${IDENT}\\s*\\(([^)]*)\\)`, 'i')))) {
-          fks.push({ child: name, cols: nameList(k[1]), parent: unq(k[2]), pcols: nameList(k[3]) });
-        } else if ((k = part.match(/^(?:CONSTRAINT\s+\S+\s+)?UNIQUE\s*(?:KEY|INDEX)?\s*(?:[^\s(]+\s*)?\(([^)]*)\)/i))) {
-          const ns = nameList(k[1]);
-          if (ns.length === 1) { const c = t.columns.find((x) => x.physical.toLowerCase() === ns[0].toLowerCase()); if (c) c.uq = true; }
-        } else if (/^(KEY|INDEX|FULLTEXT|SPATIAL|CHECK|CONSTRAINT|EXCLUDE|PERIOD)\b/i.test(part)) {
-          // ignored
+        } else if ((k = part.match(new RegExp(`^(?:CONSTRAINT\\s+(\\S+)\\s+)?FOREIGN\\s+KEY\\s*(?:\\S+\\s*)?\\(([^)]*)\\)\\s*REFERENCES\\s+${IDENT}\\s*\\(([^)]*)\\)`, 'i')))) {
+          fks.push({ child: name, cols: nameList(k[2]), parent: unq(k[3]), pcols: nameList(k[4]), name: k[1] ? unq(k[1]) : '' });
+        } else if ((k = part.match(/^(?:CONSTRAINT\s+(\S+)\s+)?UNIQUE\s*(?:KEY|INDEX)?\s*([^\s(]+\s*)?\(([^)]*)\)/i))) {
+          addUnique(t, nameList(k[3]), unq(k[1] || k[2] || ''));
+        } else if (/^(?:CONSTRAINT\s+\S+\s+)?CHECK\b/i.test(part)) {
+          for (const ck of checksIn(part)) t.checks.push(ck);
+        } else if ((k = part.match(/^(?:KEY|INDEX)\s+([^\s(]+\s*)?\(/i))) {
+          const p = inParens(part);
+          if (p) t.indexes.push({ name: k[1] ? unq(k[1]) : '', unique: false, ...indexParts(p.inner) });
+        } else if (/^(KEY|INDEX|FULLTEXT|SPATIAL|CONSTRAINT|EXCLUDE|PERIOD)\b/i.test(part)) {
+          warnings.push(`${name}: ${part.slice(0, 50)} — 지원하지 않는 제약조건이라 뺐어요.`);
         } else {
           const cm = part.match(/^(`[^`]+`|"[^"]+"|\[[^\]]+\]|[\w$]+)\s+(.*)$/s);
           if (!cm) continue;
@@ -332,8 +446,9 @@ export function importSql(sql) {
           if (dm) c.def = dm[1];
           const cc = rest.match(/COMMENT\s+('(?:[^']|'')*')/i);
           if (cc) { c.comment = unstr(cc[1]); c.logical = c.comment; }
-          const rm = rest.match(new RegExp(`REFERENCES\\s+${IDENT}\\s*(?:\\(([^)]*)\\))?`, 'i'));
-          if (rm) fks.push({ child: name, cols: [cname], parent: unq(rm[1]), pcols: rm[2] ? nameList(rm[2]) : null });
+          const rm = rest.match(new RegExp(`(?:CONSTRAINT\\s+(\\S+)\\s+)?REFERENCES\\s+${IDENT}\\s*(?:\\(([^)]*)\\))?`, 'i'));
+          if (rm) fks.push({ child: name, cols: [cname], parent: unq(rm[2]), pcols: rm[3] ? nameList(rm[3]) : null, name: rm[1] ? unq(rm[1]) : '' });
+          for (const ck of checksIn(rest)) t.checks.push(ck);
           t.columns.push(c);
         }
       }
@@ -342,14 +457,32 @@ export function importSql(sql) {
     } else if ((m = st.match(new RegExp(`^ALTER\\s+TABLE\\s+(?:ONLY\\s+)?(?:IF\\s+EXISTS\\s+)?${IDENT}\\s+([\\s\\S]*)$`, 'i')))) {
       const tname = unq(m[1]);
       const rest = m[2];
-      for (const fk of rest.matchAll(new RegExp(`FOREIGN\\s+KEY\\s*\\(([^)]*)\\)\\s*REFERENCES\\s+${IDENT}\\s*\\(([^)]*)\\)`, 'gi'))) {
-        fks.push({ child: tname, cols: nameList(fk[1]), parent: unq(fk[2]), pcols: nameList(fk[3]) });
+      let known = false;
+      for (const fk of rest.matchAll(new RegExp(`(?:CONSTRAINT\\s+(\\S+)\\s+)?FOREIGN\\s+KEY\\s*\\(([^)]*)\\)\\s*REFERENCES\\s+${IDENT}\\s*\\(([^)]*)\\)`, 'gi'))) {
+        fks.push({ child: tname, cols: nameList(fk[2]), parent: unq(fk[3]), pcols: nameList(fk[4]), name: fk[1] ? unq(fk[1]) : '' });
+        known = true;
       }
       const pk = rest.match(/PRIMARY\s+KEY\s*\(([^)]*)\)/i);
       const t = findT(tname);
       if (pk && t) for (const n of nameList(pk[1])) { const c = t.columns.find((x) => x.physical.toLowerCase() === n.toLowerCase()); if (c) { c.pk = true; c.nn = true; } }
-      const uq = rest.match(/UNIQUE\s*\(([^)]*)\)/i);
-      if (uq && t) { const ns = nameList(uq[1]); if (ns.length === 1) { const c = t.columns.find((x) => x.physical.toLowerCase() === ns[0].toLowerCase()); if (c) c.uq = true; } }
+      if (pk) known = true;
+      for (const uq of rest.matchAll(/(?:CONSTRAINT\s+(\S+)\s+)?UNIQUE\s*\(([^)]*)\)/gi)) { if (t) addUnique(t, nameList(uq[2]), uq[1] ? unq(uq[1]) : ''); known = true; }
+      for (const ck of checksIn(rest)) { if (t) t.checks.push(ck); known = true; }
+      if (!t) warnings.push(`ALTER TABLE ${tname} — 이 스크립트에 없는 테이블이라 건너뛰었어요.`);
+      else if (!known && !/^\s*(ENABLE|DISABLE|ADD\s+SUPPLEMENTAL|OWNER\s+TO)/i.test(rest)) warnings.push(`ALTER TABLE ${tname} ${rest.slice(0, 50)} — 지원하지 않는 변경이라 건너뛰었어요.`);
+    } else if ((m = st.match(new RegExp(`^CREATE\\s+(UNIQUE\\s+)?(BITMAP\\s+)?INDEX\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:CONCURRENTLY\\s+)?${IDENT}\\s+ON\\s+(?:ONLY\\s+)?${IDENT}`, 'i')))) {
+      const t = findT(m[4]);
+      let after = st.slice(m.index + m[0].length);
+      const using = after.match(/^\s*USING\s+(\w+)/i);
+      if (using) after = after.slice(using[0].length);
+      const p = inParens(after);
+      if (!t || !p) warnings.push(`CREATE INDEX ${unq(m[3])} — ${t ? '컬럼 목록을 읽지 못해' : '테이블을 찾지 못해'} 건너뛰었어요.`);
+      else {
+        t.indexes.push({ name: unq(m[3]), unique: !!m[1], ...indexParts(p.inner) });
+        if (m[2] || (using && !/^btree$/i.test(using[1]))) warnings.push(`CREATE INDEX ${unq(m[3])} — ${m[2] ? 'BITMAP' : using[1]} 종류는 일반 인덱스로 가져왔어요.`);
+      }
+    } else if ((m = st.match(/^CREATE\s+(?:OR\s+REPLACE\s+)?(?:\w+\s+)*?(SEQUENCE|VIEW|TRIGGER|PROCEDURE|FUNCTION|PACKAGE|TYPE|SYNONYM|SCHEMA|DATABASE|USER|ROLE|MATERIALIZED\s+VIEW)\s+(\S+)/i))) {
+      if (!/^(SCHEMA|DATABASE|USER|ROLE)$/i.test(m[1])) warnings.push(`CREATE ${m[1].toUpperCase()} ${unq(m[2])} — ERD에 담지 않는 객체라 건너뛰었어요.`);
     } else if ((m = st.match(new RegExp(`^COMMENT\\s+ON\\s+TABLE\\s+${IDENT}\\s+IS\\s+('(?:[^']|'')*')`, 'i')))) {
       const t = findT(m[1]);
       if (t) { t.comment = unstr(m[2]); t.logical = t.comment; }
@@ -371,7 +504,7 @@ export function importSql(sql) {
     } else if (/^(CREATE|DROP|SET|USE|INSERT|BEGIN|COMMIT|LOCK|UNLOCK|START|PRAGMA|EXEC|GO)/i.test(st)) {
       // not a table definition: skipped
     } else {
-      warnings.push(st.slice(0, 60));
+      warnings.push(`${st.slice(0, 50).replace(/\s+/g, ' ')} — 읽지 못한 문장이라 건너뛰었어요.`);
     }
   }
   return { tables, fks, warnings, dialect: guessDialect(sql) };

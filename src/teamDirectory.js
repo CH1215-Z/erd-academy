@@ -39,7 +39,7 @@ export function directoryMarkup(esc, team, people, student, query, armed, rooms 
         ${current ? `<button class="btn primary tm-cur" data-tm="resume">${locked ? '계속 보기' : '계속 편집'}</button>` : `<button class="btn primary" data-tm="open" data-id="${id}">${locked ? '열어 보기' : '같이 편집'}</button>`}
         <button class="btn" data-tm="copy" data-id="${id}">내 작업으로 복사</button>
         <button class="btn" data-tm="link" data-id="${id}" title="공유 링크 복사" aria-label="공유 링크 복사"><span class="material-icons">link</span></button>
-        <button class="btn danger" data-tm="del" data-id="${id}" title="공유 프로젝트 삭제" aria-label="공유 프로젝트 삭제">${armed === d.id ? '정말 삭제' : '<span class="material-icons">delete_outline</span>'}</button>
+        ${!team.canDelete || team.canDelete(d) ? `<button class="btn danger" data-tm="del" data-id="${id}" title="공유 프로젝트 삭제" aria-label="공유 프로젝트 삭제">${armed === d.id ? '정말 삭제' : '<span class="material-icons">delete_outline</span>'}</button>` : ''}
       </div></li>`;
   }).join('');
   const empty = !team.listLoaded ? '불러오는 중…' : student || query ? '조건에 맞는 공유 프로젝트가 없습니다.' : '아직 공유된 프로젝트가 없습니다.';

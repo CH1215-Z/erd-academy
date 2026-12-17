@@ -213,11 +213,11 @@ export async function copyErd(server, s, id, to, name) {
 export async function deleteErd(server, s, id, confirmName) {
   if (s.locked) fail('수업이 잠겨 있어 지금은 지울 수 없어요.');
   const e = await loadErd(server, s, id);
-  if (e.where !== 'mine') fail('우리 조 ERD는 AI로 지울 수 없어요. 조원과 상의해서 편집기에서 지우세요.');
   if (String(confirmName ?? '').trim() !== String(e.d.name || '').trim()) fail(`지우려면 confirm_name에 ERD 이름 "${e.d.name}"을(를) 정확히 넣어야 해요. 학생에게 정말 지울지 먼저 물어보세요.`);
-  await server.rpc('my_erd_delete', { p_token: s.token, p_id: id });
+  // My ERD: its owner; a group ERD: only the student who made it (the server checks this)
+  await server.rpc('erd_delete', { p_token: s.token, p_path: e.base });
   await server.announce(s.room, [e.base]);
-  return { deleted: e.d.name, erd_id: id };
+  return { deleted: e.d.name, erd_id: id, where: e.where };
 }
 
 export const FORMATS = ['mongo_schema', 'mongoose', 'mongo_examples', 'typescript'];

@@ -20,6 +20,9 @@ values ('수업 이름', 'CODE123', extensions.crypt('관리자비밀번호', ex
 학생은 수업 코드 없이 가장 최근에 만든 수업으로 들어옵니다. 조 개수는 선생님 관리 화면에서 정합니다(기본 6).
 조 ERD는 `teams/<"N조"의 키>/...`, 내 ERD는 `teams/<"@계정id"의 키>/...`에 저장되고,
 내 ERD 경로(`teams/t40…`)는 서버가 그 계정만 읽고 쓰게 막습니다.
+ERD 문서(`…/diagrams/<id>`)에는 서버가 처음 쓴 계정을 `createdById`로 기록하고 이후에는 바꾸지 못하게 합니다.
+ERD 삭제(`erd_delete`)는 내 ERD면 주인이, 조 ERD면 만든 사람만 할 수 있습니다. 조원은 내용 수정은 그대로 할 수 있습니다
+(`20261217_erd_owner.sql`).
 마이그레이션: `migrations/20261216_accounts.sql`
 
 ## AI connection (MCP server `erd-mcp`)

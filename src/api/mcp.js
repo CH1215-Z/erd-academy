@@ -73,7 +73,7 @@ memo는 get_erd memos의 no(1부터)나 메모 내용 일부입니다. 메모 co
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), comment_id: str('comment_id'), resolved: { type: 'boolean' } }, required: ['erd_id', 'comment_id'] } },
   { name: 'copy_erd', title: 'ERD 복사', description: 'ERD를 통째로 복사합니다. to가 group이면 우리 조 ERD로, mine이면 내 ERD로 복사합니다(조 ERD를 내 ERD로 가져오기도 됨).',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), to: str('mine 또는 group', { enum: ['mine', 'group'] }), name: str('선택: 새 이름 (기본: "원래 이름 복사")') }, required: ['erd_id', 'to'] } },
-  { name: 'delete_erd', title: 'ERD 삭제', description: '내 ERD 하나를 스냅샷·댓글·기록까지 모두 지웁니다. 되돌릴 수 없습니다. 우리 조 ERD는 지울 수 없습니다. confirm_name에 ERD 이름을 정확히 넣어야 하며, 학생에게 먼저 확인받으세요.',
+  { name: 'delete_erd', title: 'ERD 삭제', description: 'ERD 하나를 스냅샷·댓글·기록까지 모두 지웁니다. 되돌릴 수 없습니다. 내 ERD는 지울 수 있고, 우리 조 ERD는 이 학생이 만든 것(list_erds의 made_by_me)만 지울 수 있습니다. confirm_name에 ERD 이름을 정확히 넣어야 하며, 학생에게 먼저 확인받으세요.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), confirm_name: str('지울 ERD의 이름 (확인용)') }, required: ['erd_id', 'confirm_name'] },
     annotations: { destructiveHint: true } },
 ];

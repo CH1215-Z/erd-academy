@@ -54,7 +54,7 @@ export function connect({ url, anonKey, fetchImpl = fetch, renderPng = null }) {
     const body = text ? JSON.parse(text) : null;
     if (!r.ok) {
       const m = String(body?.message || r.status);
-      fail(m.includes('bad_key') ? 'bad_key' : m.includes('locked') ? '수업이 잠겨 있어 지금은 바꿀 수 없어요.' : m.includes('not_owner') ? '이 ERD를 바꿀 권한이 없어요.' : m.includes('too_large') ? '내용이 너무 커서 저장할 수 없어요.' : `서버 오류: ${m}`);
+      fail(m.includes('bad_key') ? 'bad_key' : m.includes('locked') ? '수업이 잠겨 있어 지금은 바꿀 수 없어요.' : m.includes('not_creator') ? '조 ERD는 만든 사람만 지울 수 있어요.' : m.includes('not_owner') ? '이 ERD를 바꿀 권한이 없어요.' : m.includes('too_large') ? '내용이 너무 커서 저장할 수 없어요.' : `서버 오류: ${m}`);
     }
     return body;
   };
@@ -87,7 +87,8 @@ async function listIn(server, s, team) {
 
 export async function listErds(server, s) {
   const [mine, grp] = await Promise.all([listIn(server, s, s.mine), listIn(server, s, s.groupName)]);
-  const row = (where) => (d) => ({ erd_id: d.id, name: d.name || '이름 없는 ERD', where, tables: d.tables ?? 0, updated_by: d.updatedBy || d.createdBy || '', updated_at: d.updatedAt ? new Date(d.updatedAt).toISOString() : null });
+  const mineMade = (d) => (d.createdById ? d.createdById === String(s.account) : !!d.createdBy && d.createdBy.toLowerCase() === String(s.nick || '').toLowerCase());
+  const row = (where) => (d) => ({ erd_id: d.id, name: d.name || '이름 없는 ERD', where, created_by: d.createdBy || '', ...(where === 'group' ? { made_by_me: mineMade(d) } : {}), tables: d.tables ?? 0, updated_by: d.updatedBy || d.createdBy || '', updated_at: d.updatedAt ? new Date(d.updatedAt).toISOString() : null });
   return { student: s.nick, group: s.groupName, class: s.class, locked: s.locked, mine: mine.map(row('mine')), group_erds: grp.map(row('group')) };
 }
 

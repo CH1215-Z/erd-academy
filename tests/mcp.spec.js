@@ -18,9 +18,23 @@ function fakeServer({ png = false } = {}) {
         if (a.p_key !== KEY) { status = 400; result = { message: 'bad_key' }; break; }
         result = { token: 't1', nick: '홍길동', group: 2, account: 'acc-1', class: '테스트', locked: false, room: 'r1' }; break;
       case 'doc_get': result = docs.get(a.p_path) ?? null; break;
-      case 'doc_set': docs.set(a.p_path, a.p_data); break;
+      case 'doc_set': {
+        // like the server: an ERD's own document keeps the creator it was first written by
+        const erd = /^teams\/[^/]+\/diagrams\/[^/]+$/.test(a.p_path);
+        const old = docs.get(a.p_path);
+        const data = { ...a.p_data };
+        delete data.createdById;
+        if (erd) { if (!old) data.createdById = 'acc-1'; else if (old.createdById) data.createdById = old.createdById; }
+        docs.set(a.p_path, data);
+        break;
+      }
       case 'doc_delete': docs.delete(a.p_path); break;
-      case 'my_erd_delete': { const p = `teams/${teamKey('@acc-1')}/diagrams/${a.p_id}`; for (const k of [...docs.keys()]) if (k === p || k.startsWith(p + '/')) docs.delete(k); break; }
+      case 'erd_delete': {
+        const p = a.p_path, d = docs.get(p);
+        if (d && !p.startsWith('teams/t40') && d.createdById !== 'acc-1') { status = 400; result = { message: 'not_creator' }; break; }
+        for (const k of [...docs.keys()]) if (k === p || k.startsWith(p + '/')) docs.delete(k);
+        break;
+      }
       case 'doc_list': result = [...docs].filter(([k]) => k.slice(0, k.lastIndexOf('/')) === a.p_parent).map(([path, data]) => ({ path, data })); break;
     }
     return new Response(JSON.stringify(result), { status });
@@ -297,8 +311,18 @@ test('comments, review, copy, delete and other exports', async () => {
   expect([...docs.keys()].some((k) => k.startsWith(`teams/${teamKey('2조')}/diagrams/${g.erd_id}/items/tb~`))).toBe(true);
   const list = (await tool(handler, 'list_erds', {})).data;
   expect(list.group_erds.map((x) => x.name)).toEqual(['검토 복사']);
-  // delete: only mine, only with the right name
-  expect((await tool(handler, 'delete_erd', { erd_id: g.erd_id, confirm_name: '검토 복사' })).text).toContain('우리 조 ERD는');
+  expect(list.group_erds[0]).toMatchObject({ made_by_me: true, created_by: '홍길동' });
+  // a group ERD someone else made cannot be deleted; one I made can
+  const other = `teams/${teamKey('2조')}/diagrams/dother1`;
+  docs.set(other, { name: '남의 것', createdBy: '김철수', createdById: 'acc-9' });
+  expect((await tool(handler, 'list_erds', {})).data.group_erds.find((x) => x.erd_id === 'dother1').made_by_me).toBe(false);
+  const refused = await tool(handler, 'delete_erd', { erd_id: 'dother1', confirm_name: '남의 것' });
+  expect(refused.error).toBe(true);
+  expect(refused.text).toContain('만든 사람만');
+  expect(docs.has(other)).toBe(true);
+  expect((await tool(handler, 'delete_erd', { erd_id: g.erd_id, confirm_name: '검토 복사' })).error).toBe(false);
+  expect([...docs.keys()].some((k) => k.includes(g.erd_id))).toBe(false);
+  // only with the right name
   expect((await tool(handler, 'delete_erd', { erd_id: id, confirm_name: '틀린 이름' })).text).toContain('"검토"');
   const del = await tool(handler, 'delete_erd', { erd_id: id, confirm_name: '검토' });
   expect(del.error).toBe(false);

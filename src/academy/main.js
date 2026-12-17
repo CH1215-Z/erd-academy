@@ -108,6 +108,10 @@ const when = (t) => {
   const m = Math.round((Date.now() - t) / 60000);
   return m < 1 ? '방금 전' : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : new Date(t).toLocaleDateString('ko-KR');
 };
+// who may delete an ERD: the owner of My ERD, and in a group only the student who made it
+// (the server checks the same; ERDs from before have only the creator's name)
+const madeBy = (s, d) => !!s.account && (d.createdById ? d.createdById === String(s.account) : !!d.createdBy && d.createdBy.toLowerCase() === String(s.nick || '').toLowerCase());
+const deleteErd = (s, team, id) => rpc('erd_delete', { p_token: s.token, p_path: `teams/${teamKey(team)}/diagrams/${id}` });
 const newId = () => 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
 async function listErds(s, team) {
@@ -144,13 +148,13 @@ function homeScreen(s, note) {
   el.classList.add('home-screen');
   const card = (d, team, own) => `<div class="home-card" data-h="open" data-team="${esc(team)}" data-id="${esc(d.id)}" tabindex="0" role="button" aria-label="${esc(d.name || '이름 없는 ERD')} 열기">
       <div class="home-thumb">${d.thumb ? `<img src="${esc(d.thumb)}" alt="">` : `${icon('table')}<span>${Number(d.tables) || 0}개 테이블</span>`}</div>
-      <div class="home-meta"><b>${esc(d.name || '이름 없는 ERD')}</b><small>${esc(d.updatedBy || d.createdBy || '')} · ${esc(when(d.updatedAt))}</small></div>
-      ${own && !s.locked ? `<button class="home-del${armed === d.id ? ' armed' : ''}" data-h="del" data-id="${esc(d.id)}" title="삭제">${armed === d.id ? '정말 삭제' : icon('trash')}</button>` : ''}
+      <div class="home-meta"><b>${esc(d.name || '이름 없는 ERD')}</b><small>${team !== mine && d.createdBy ? `만든 사람 ${esc(d.createdBy)} · ` : ''}${esc(d.updatedBy || d.createdBy || '')} · ${esc(when(d.updatedAt))}</small></div>
+      ${own && !s.locked ? `<button class="home-del${armed === d.id ? ' armed' : ''}" data-h="del" data-team="${esc(team)}" data-id="${esc(d.id)}" title="삭제">${armed === d.id ? '정말 삭제' : icon('trash')}</button>` : ''}
     </div>`;
   let lists = { mine: [], grp: [] };
   const fill = () => {
     el.querySelector('#hMine').innerHTML = lists.mine.map((d) => card(d, mine, true)).join('') || '<p class="home-empty">아직 내 ERD가 없어요. + 를 눌러 만들어 보세요.</p>';
-    el.querySelector('#hGroup').innerHTML = lists.grp.map((d) => card(d, grp, false)).join('') || `<p class="home-empty">${esc(grp)}에 공유된 ERD가 없어요.</p>`;
+    el.querySelector('#hGroup').innerHTML = lists.grp.map((d) => card(d, grp, madeBy(s, d))).join('') || `<p class="home-empty">${esc(grp)}에 공유된 ERD가 없어요.</p>`;
   };
   const load = async () => {
     try {
@@ -183,8 +187,12 @@ function homeScreen(s, note) {
       e.stopPropagation();
       if (armed !== b.dataset.id) { armed = b.dataset.id; fill(); return; }
       armed = null;
-      try { await rpc('my_erd_delete', { p_token: s.token, p_id: b.dataset.id }); lists.mine = lists.mine.filter((d) => d.id !== b.dataset.id); fill(); }
-      catch { alertOnce('삭제하지 못했어요. 잠시 뒤 다시 시도하세요.'); }
+      const team = b.dataset.team, id = b.dataset.id;
+      try {
+        await deleteErd(s, team, id);
+        lists = { mine: lists.mine.filter((d) => d.id !== id), grp: lists.grp.filter((d) => d.id !== id) };
+        fill();
+      } catch (err) { alertOnce(String(err.message || '').includes('not_creator') ? '조 ERD는 만든 사람만 지울 수 있어요.' : '삭제하지 못했어요. 잠시 뒤 다시 시도하세요.'); }
     }
   });
 }
@@ -218,7 +226,7 @@ function wireAi(box, s, { examples = true } = {}) {
     box.innerHTML = `
       <p class="ai-lead">Claude · ChatGPT · Gemini에게 "내 쇼핑몰 ERD에 주문 테이블 추가해 줘"처럼 말하면 내 ERD와 우리 조 ERD를 직접 읽고 고치게 할 수 있어요.</p>
       ${examples ? `<details class="ai-examples"><summary>이렇게 말해 보세요</summary>${aiExamples().map(([g, list]) => `<h4>${esc(g)}</h4><ul>${list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`).join('')}
-        <p class="ai-note">AI가 바꾸기 직전 상태는 스냅샷으로 저장돼서 언제든 되돌릴 수 있어요. 우리 조 ERD는 AI로 지울 수 없어요.</p></details>` : ''}
+        <p class="ai-note">AI가 바꾸기 직전 상태는 스냅샷으로 저장돼서 언제든 되돌릴 수 있어요. 조 ERD는 만든 사람만 지울 수 있어요.</p></details>` : ''}
       ${shown ? `<div class="ai-url"><input id="aiUrl" readonly value="${esc(shown)}"><button class="g-btn primary" data-ai="copy">복사</button></div>
         <p class="ai-warn">이 주소는 비밀번호와 같아요. 다른 사람에게 보여 주지 마세요. 이 화면을 벗어나면 다시 볼 수 없고, 잊어버리면 새 주소를 만들면 돼요(예전 주소는 끊겨요).</p>`
         : info.exists ? `<p class="ai-state">● 연결 주소 있음 · 만든 때 ${esc(when2(info.created))} · 마지막 사용 ${esc(when2(info.used))}</p>`
@@ -363,7 +371,8 @@ async function start(s, team) {
   const kicked = () => { ls.del(SKEY); alertOnce('선생님이 참여자를 정리했습니다. 다시 로그인해 주세요.'); setTimeout(() => location.reload(), 2500); };
   const be = createBackend({ token: s.token, roomKey: s.room, onKicked: kicked, onLockedWrite: () => setLocked(true, s.cls) });
   window.claude = { use: async (n) => (n === 'db' ? be.db : n === 'room' ? be.room : n === 'downloads' ? be.downloads : null) };
-  window.ACADEMY = { cls: s.cls, nick: s.nick, personal: s.account ? personalTeam(s) : null, group: s.account && s.group ? groupName(s.group) : null,
+  window.ACADEMY = { cls: s.cls, nick: s.nick, account: s.account ? String(s.account) : null,
+    madeBy: (d) => madeBy(s, d), deleteErd: s.account ? (team, id) => deleteErd(s, team, id) : null, personal: s.account ? personalTeam(s) : null, group: s.account && s.group ? groupName(s.group) : null,
     leave: () => { ls.del(SKEY); location.hash = ''; location.reload(); },
     // drop ?id= and #diagram= so the reload lands on the home page, not back in the editor
     home: s.account ? () => { history.replaceState(null, '', location.pathname + '#home'); location.reload(); } : null,

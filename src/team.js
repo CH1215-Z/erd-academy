@@ -531,7 +531,14 @@ export function createTeam(ed) {
     ed.toast(`"${m.name}"을(를) ${T.label()}에 올렸습니다. 같은 팀원이 열면 함께 편집할 수 있습니다.`, 3500);
   }
 
+  // on the academy site a shared ERD is deleted only by the student who made it (server-checked)
+  T.canDelete = (d) => !window.ACADEMY?.madeBy || (T.teamName || '').startsWith('@') || window.ACADEMY.madeBy(d);
   async function remove(id) {
+    if (window.ACADEMY?.deleteErd) {
+      try { await window.ACADEMY.deleteErd(T.teamName, id); ed.toast('팀에서 삭제했습니다.'); }
+      catch (e) { ed.toast(String(e?.message || '').includes('not_creator') ? '만든 사람만 지울 수 있어요.' : '삭제하지 못했습니다 (연결이 끊겼습니다).', 4000); }
+      return;
+    }
     try {
       await parentRef(id).delete();
       const snap = await itemsCol(id).limit(1000).get();
@@ -549,7 +556,7 @@ export function createTeam(ed) {
     } catch { ed.toast('삭제하지 못했습니다 (권한이 없거나 연결이 끊겼습니다).', 4000); }
   }
 
-  const listItem = (d) => { const x = d.data() || {}; return { id: d.id, createdBy: x.createdBy, name: x.name, tables: x.tables, shapes: x.shapes, updatedBy: x.updatedBy, updatedAt: x.updatedAt, thumb: x.thumb || '', tags: Array.isArray(x.tags) ? x.tags : [], desc: x.desc || '' }; };
+  const listItem = (d) => { const x = d.data() || {}; return { id: d.id, createdBy: x.createdBy, createdById: x.createdById || null, name: x.name, tables: x.tables, shapes: x.shapes, updatedBy: x.updatedBy, updatedAt: x.updatedAt, thumb: x.thumb || '', tags: Array.isArray(x.tags) ? x.tags : [], desc: x.desc || '' }; };
   function subscribeList() {
     if (unsubList) { unsubList(); unsubList = null; }
     T.list = []; T.listLoaded = false;

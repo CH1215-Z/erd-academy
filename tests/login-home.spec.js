@@ -23,7 +23,21 @@ function server(page) {
       }
       case 'class_info': result = { class: '테스트 수업', locked: false, room: 'room', nick: [...accounts].find(([, v]) => v === me)?.[0], account: me?.id, group: me?.group, groups: 4 }; break;
       case 'doc_get': result = own(a.p_path) ? docs.get(a.p_path) ?? null : null; break;
-      case 'doc_set': docs.set(a.p_path, a.p_data); break;
+      case 'doc_set': {
+        // like the server: an ERD's own document keeps the account that first wrote it
+        const data = { ...a.p_data }, old = docs.get(a.p_path);
+        delete data.createdById;
+        if (/^teams\/[^/]+\/diagrams\/[^/]+$/.test(a.p_path)) { if (!old) data.createdById = me.id; else if (old.createdById) data.createdById = old.createdById; }
+        docs.set(a.p_path, data);
+        break;
+      }
+      case 'erd_delete': {
+        const p = a.p_path, d = docs.get(p);
+        if (!own(p)) { result = { message: 'not_owner' }; return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify(result) }); }
+        if (d && !p.startsWith('teams/t40') && d.createdById !== me.id) return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ message: 'not_creator', code: 'P0001' }) });
+        for (const k of [...docs.keys()]) if (k === p || k.startsWith(p + '/')) docs.delete(k);
+        break;
+      }
       case 'doc_delete': docs.delete(a.p_path); break;
       case 'doc_list':
         result = own(a.p_parent) ? [...docs].filter(([k]) => k.slice(0, k.lastIndexOf('/')) === a.p_parent).map(([path, data]) => ({ path, data }))
@@ -100,9 +114,23 @@ test('a group ERD is made in the group and opens from the group list', async ({ 
   await expect(page.locator('#teamChipText')).toContainText('2조');
   await page.click('[data-cmd=home]');
   await expect(page.locator('#hGroup .home-card')).toContainText('조 과제');
+  await expect(page.locator('#hGroup .home-card')).toContainText('만든 사람 이학생');
+  // the maker can delete it; another student of the group cannot
+  await expect(page.locator('#hGroup .home-del')).toHaveCount(1);
+  await page.click('#hOut');
+  await login(page, '박학생', '2222', 2);
+  await expect(page.locator('#hGroup .home-card')).toContainText('조 과제');
   await expect(page.locator('#hGroup .home-del')).toHaveCount(0);
+  await page.click('#hOut');
+  await login(page, '이학생', '1111', 2);
   await page.click('#hGroup .home-card');
   await expect(page.locator('#leftbar')).toBeVisible();
+  await page.click('[data-cmd=home]');
+  const del = page.locator('#hGroup .home-del');
+  await del.click();
+  await expect(del).toHaveText('정말 삭제');
+  await del.click();
+  await expect(page.locator('#hGroup .home-card')).toHaveCount(0);
 });
 
 test('the home button goes back to the home page even from a diagram in this browser (?id=)', async ({ page }) => {

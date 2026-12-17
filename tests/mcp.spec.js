@@ -117,6 +117,34 @@ test('create from SQL, read, edit, export, and editors are told', async () => {
   expect(bad.text).toContain('관계');
 });
 
+test('the AI can colour tables and move them', async () => {
+  const { handler } = fakeServer();
+  const id = (await tool(handler, 'create_erd', { name: '색과 위치', sql: SQL })).data.erd_id;
+  const start = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(start.tables[0]).toMatchObject({ color: 'default' });
+  const ok = await tool(handler, 'edit_erd', { erd_id: id, operations: [
+    { op: 'set_color', table: 'member', color: '파랑' },
+    { op: 'set_color', tables: ['orders'], color: 'Mint' },
+    { op: 'move_table', table: 'member', x: 100, y: 200 },
+    { op: 'move_table', table: 'orders', near: 'member', side: 'below' },
+    { op: 'move_table', table: 'orders', dx: 10 },
+  ] });
+  expect(ok.error).toBe(false);
+  const e = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  const [m, o] = e.tables;
+  expect([m.color, o.color]).toEqual(['blue', 'mint']);
+  expect([m.x, m.y]).toEqual([100, 200]);
+  expect(o.x).toBe(110);
+  expect(o.y).toBeGreaterThan(200);
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'set_color', all: true, color: 'red' }, { op: 'arrange' }] });
+  const a = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(a.tables.map((t) => t.color)).toEqual(['red', 'red']);
+  expect(a.tables[0]).toMatchObject({ x: 40, y: 40 });
+  const bad = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'set_color', table: 'member', color: '무지개' }] });
+  expect(bad.error).toBe(true);
+  expect(bad.text).toContain('파랑');
+});
+
 test('group ERDs are made in the group space', async () => {
   const { handler, docs } = fakeServer();
   const made = await tool(handler, 'create_erd', { name: '조 과제', where: 'group' });

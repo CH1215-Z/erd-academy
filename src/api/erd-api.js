@@ -3,12 +3,20 @@
 // The diagram format is the editor's: one stored item per table / relation / memo (model.js).
 import { importSql, exportSql } from '../sql.js';
 import { itemsOf, setItem, parseKey } from '../model.js';
+import { TABLE_COLORS } from '../colors.js';
 
 export const teamKey = (name) => 't' + Array.from(new TextEncoder().encode(name.trim().toLowerCase()))
   .map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 120);
 const uid = (p) => p + Math.random().toString(36).slice(2, 9);
 const DIALECTS = ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'];
 const CARDS = ['z-n', 'oz-n', 'z-1', 'o-n', 'o-1', 'n', '1'];
+// a colour by its key (blue) or Korean name (파랑)
+const colorKey = (v) => {
+  const k = String(v ?? '').trim().toLowerCase();
+  const hit = TABLE_COLORS.find(([key, label]) => key === k || label === k);
+  return hit ? hit[0] : fail(`color는 ${TABLE_COLORS.map(([key, label]) => `${key}(${label})`).join(', ')} 중 하나예요.`);
+};
+const num = (v, what) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : fail(`${what}는 숫자여야 해요.`));
 
 export class ApiError extends Error {}
 const fail = (m) => { throw new ApiError(m); };
@@ -143,7 +151,7 @@ export function view(e, id) {
   const cname = (tid, cid) => d.tables.find((t) => t.id === tid)?.columns.find((c) => c.id === cid)?.physical;
   return {
     erd_id: id, name: d.name, where: e.where, dialect: d.settings?.dialect || 'mysql',
-    tables: d.tables.map((t) => ({ name: t.physical, logical: t.logical, ...(t.comment ? { comment: t.comment } : {}), columns: t.columns.map((c) => colView(d, t, c)) })),
+    tables: d.tables.map((t) => ({ name: t.physical, logical: t.logical, ...(t.comment ? { comment: t.comment } : {}), color: t.color || 'default', x: Math.round(t.x || 0), y: Math.round(t.y || 0), columns: t.columns.map((c) => colView(d, t, c)) })),
     relations: d.relations.map((r) => ({ parent: tname(r.from), child: tname(r.to), identifying: !!r.identifying, cardinality: r.card || 'z-n',
       columns: r.cols.map((p) => ({ parent: cname(r.from, p.parent), child: cname(r.to, p.child) })) })),
     memos: d.memos.map((m) => m.text || ''),
@@ -289,6 +297,37 @@ export function applyOps(d, ops) {
         if (o.op === 'remove_relation') { d.relations = d.relations.filter((x) => x !== r); break; }
         if (o.identifying != null) r.identifying = !!o.identifying;
         if (o.cardinality != null) { if (!CARDS.includes(o.cardinality)) fail(`cardinality는 ${CARDS.join(', ')} 중 하나예요.`); r.card = o.cardinality; }
+        break;
+      }
+      case 'set_color': {
+        const color = colorKey(o.color);
+        const list = o.all ? d.tables : Array.isArray(o.tables) ? o.tables.map((n) => needTable(d, n)) : [needTable(d, o.table)];
+        for (const t of list) t.color = color;
+        break;
+      }
+      case 'move_table': {
+        const t = needTable(d, o.table);
+        if (o.near != null) {
+          // beside another table: right (default), left, below or above, 80px apart
+          const n = needTable(d, o.near), gap = 80;
+          const side = o.side || 'right';
+          if (side === 'right') { t.x = n.x + tableW(n) + gap; t.y = n.y; }
+          else if (side === 'left') { t.x = n.x - tableW(t) - gap; t.y = n.y; }
+          else if (side === 'below') { t.x = n.x; t.y = n.y + tableH(n) + gap; }
+          else if (side === 'above') { t.x = n.x; t.y = n.y - tableH(t) - gap; }
+          else fail('side는 right, left, below, above 중 하나예요.');
+        }
+        if (o.x != null) t.x = num(o.x, 'x');
+        if (o.y != null) t.y = num(o.y, 'y');
+        if (o.dx != null) t.x = (t.x || 0) + num(o.dx, 'dx');
+        if (o.dy != null) t.y = (t.y || 0) + num(o.dy, 'dy');
+        if (o.near == null && o.x == null && o.y == null && o.dx == null && o.dy == null) fail('move_table에는 x·y, dx·dy, near 중 하나가 필요해요.');
+        break;
+      }
+      case 'arrange': {
+        // lay the tables out again on a grid, in the order given (or the current order)
+        const list = Array.isArray(o.tables) && o.tables.length ? o.tables.map((n) => needTable(d, n)) : [...d.tables];
+        place(d, list);
         break;
       }
       case 'add_memo': d.memos.push({ id: uid('m'), x: 40, y: bottomOf(d, new Set()) + 60, w: 260, h: 140, color: 'yellow', text: String(o.text || '') }); break;

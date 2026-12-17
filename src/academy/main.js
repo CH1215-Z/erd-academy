@@ -262,8 +262,7 @@ function adminScreen() {
         <p class="adm-state ${st.locked ? 'on' : ''}">${st.locked ? '🔒 잠김: 모두 읽기 전용입니다. 내보내기만 할 수 있습니다.' : '✏️ 열림: 학생이 이름과 비밀번호로 들어와 함께 편집할 수 있습니다.'}</p>
         ${note ? `<p class="gate-msg ok">${esc(note)}</p>` : ''}
         <div class="adm-btns">
-          ${st.locked ? '<button class="g-btn primary" data-a="unlock">잠금 풀기</button>' : '<button class="g-btn danger" data-a="lock">수업 종료 (지금 잠그기)</button>'}
-          <button class="g-btn" data-a="code">수업 코드 바꾸기</button>
+          ${st.locked ? '<button class="g-btn primary" data-a="unlock">잠금 풀기</button>' : ''}
           <button class="g-btn" data-a="kick">모든 참여자 내보내기</button>
           <button class="g-btn" data-a="refresh">새로고침</button>
         </div>
@@ -273,7 +272,7 @@ function adminScreen() {
           </tbody></table>
           <p class="gate-foot">초기화하면 그 학생이 다음에 로그인할 때 입력한 4자리가 새 비밀번호가 됩니다.</p>
         </details>
-        <p class="gate-foot">잠그면 서버가 모든 저장을 거부하므로 화면을 우회해도 고칠 수 없습니다. 코드를 바꾸면 새로 들어오는 사람만 막고, "모든 참여자 내보내기"는 이미 들어온 사람도 다시 코드를 입력하게 합니다.</p>
+        <p class="gate-foot">"모든 참여자 내보내기"를 누르면 이미 들어온 사람도 다시 로그인해야 합니다.</p>
       </div>`;
   };
   const err = (e) => { out.innerHTML = `<p class="gate-msg">${e.code === 'bad_admin' ? '아이디나 비밀번호가 맞지 않습니다.' : e.code === 'admin_locked' ? '비밀번호를 5번 틀려서 10분 동안 들어올 수 없습니다.' : e.code === 'bad_code_format' ? '코드는 영문 대문자·숫자·하이픈 4~24자로 정하세요.' : e.code === 'bad_group' ? '조 개수는 1~30 사이로 정하세요.' : '서버에 연결하지 못했습니다.'}</p>`; };
@@ -293,19 +292,11 @@ function adminScreen() {
     if (!b) return;
     const a = b.dataset.a;
     try {
-      if (a === 'lock') show(await adm('admin_set_lock', { p_locked: true }), '수업을 잠갔습니다. 열려 있는 화면도 30초 안에 읽기 전용으로 바뀝니다.');
-      else if (a === 'unlock') show(await adm('admin_set_lock', { p_locked: false }), '잠금을 풀었습니다.');
+      if (a === 'unlock') show(await adm('admin_set_lock', { p_locked: false }), '잠금을 풀었습니다.');
       else if (a === 'refresh') show(await adm('admin_status'));
       else if (a === 'groups') show(await adm('admin_set_groups', { p_groups: +out.querySelector('#aGroups').value }), '조 개수를 바꿨습니다.');
       else if (a === 'reset') show(await adm('admin_reset_pin', { p_name: b.dataset.name }), `${b.dataset.name}의 비밀번호를 초기화했습니다.`);
-      else if (a === 'code') {
-        const nc = await ask('새 수업 코드 (영문 대문자·숫자 4~24자)');
-        if (!nc) return;
-        const r = await adm('admin_set_code', { p_new_code: nc });
-        // signed in with the old class code rather than the admin ID: carry on with the new code
-        if (!r.admin || code.toLowerCase() !== String(r.admin).toLowerCase()) { code = r.code; $('aCode').value = code; ls.set('erda:admin', { id: code }); }
-        show(await adm('admin_status'), `수업 코드를 ${r.code}(으)로 바꿨습니다.`);
-      } else if (a === 'kick') {
+      else if (a === 'kick') {
         if ((await ask('모든 참여자를 내보내려면 "내보내기"라고 입력하세요')) !== '내보내기') return;
         show(await adm('admin_kick_all'), '모든 참여자를 내보냈습니다. 학생은 이름과 비밀번호로 다시 로그인해야 합니다.');
       }

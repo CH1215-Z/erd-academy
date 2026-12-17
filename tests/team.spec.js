@@ -141,7 +141,10 @@ test('student projects, presence, concurrent edits, invite and private copy', as
   await other.keyboard.press('Shift+Enter');
   await expect(cell(other, 1)).toHaveText('private_name');
   await expect(cell(page, 1)).toHaveText('display_name');
-  expect(await other.evaluate(() => !!localStorage.getItem('erd:d:schoolSample00001'))).toBe(true);
+  // the copy is kept in this browser; the example the student only looked at is not
+  const copyId = new URL(other.url()).searchParams.get('id');
+  await expect.poll(() => other.evaluate((k) => !!localStorage.getItem(k), `erd:d:${copyId}`)).toBe(true);
+  expect(await other.evaluate(() => !!localStorage.getItem('erd:d:schoolSample00001'))).toBe(false);
   expect(errors).toEqual([]);
   await guest.close();
   await other.close();

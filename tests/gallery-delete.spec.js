@@ -82,3 +82,25 @@ test('settings can delete this diagram too', async ({ page }) => {
   expect(await stored(page, 'erd:d:del-keep')).toBeNull();
   expect(await listed(page)).not.toContain('del-keep');
 });
+
+test('the example or blank page the editor opens on is not kept until it is edited', async ({ page }) => {
+  // the default example, and a blank page for an unknown id
+  await enter(page, 'A2soSyPB2aE2CwXWR');
+  await page.goto('/?id=never-edited');
+  await expect(page.locator('#leftbar')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#leftbar')).toBeVisible();
+  expect(await listed(page)).toEqual(['del-old', 'del-keep']);
+  expect(await stored(page, 'erd:d:A2soSyPB2aE2CwXWR')).toBeNull();
+  expect(await stored(page, 'erd:d:never-edited')).toBeNull();
+  await page.click('[data-cmd=gallery]');
+  await expect(page.locator('.gl-card[data-src="local"]')).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  // the first edit makes it the user's
+  await page.click('#leftbar [data-tool=table]');
+  await page.mouse.click(500, 400);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.erd-table')).toHaveCount(1);
+  await expect.poll(() => listed(page)).toContain('never-edited');
+  expect(await stored(page, 'erd:d:never-edited')).not.toBeNull();
+});

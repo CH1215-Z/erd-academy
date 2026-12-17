@@ -33,6 +33,7 @@ function readTeam(team, list, src, name) {
     src, team: name, id: x.id, name: x.name || '이름 없는 다이어그램', desc: String(x.desc || ''),
     tags: Array.isArray(x.tags) ? x.tags.map(String) : [], thumb: typeof x.thumb === 'string' ? x.thumb : '',
     tables: Number(x.tables) || 0, shapes: Number(x.shapes) || 0, by: x.createdBy || x.updatedBy || '', at: Number(x.updatedAt) || 0,
+    createdBy: x.createdBy || '', createdById: x.createdById || null,
     cur: !!(team.shared && team.isTeam?.(name) && team.shared.id === x.id), data: null,
   }));
 }
@@ -95,12 +96,16 @@ export function createGallery(ed) {
   const state = { q: '', tags: [], src: 'all', sort: 'recent' };
   let body = null;
   let items = [];
-  let armed = null; // local diagram whose delete button was pressed once
+  let armed = null; // 'src:id' of the card whose delete button was pressed once
   let srcs = [];      // [src, label, team name]
   let pending = 0;    // team lists still being read
   const lists = new Map(); // team name -> list read once
 
   const isOpen = () => body && body.isConnected;
+  // on the academy site: My ERD is the student's own; a group ERD only for the student who made it
+  // (the server checks this again). The one open now is deleted from its settings instead.
+  const canDel = (it) => it.src === 'local' || (!it.cur && !!window.ACADEMY?.deleteErd
+    && (it.src === 'mine' || !!window.ACADEMY.madeBy?.(it)));
   const labelOf = (src) => (src === 'local' ? '내 브라우저' : srcs.find(([k]) => k === src)?.[1] || '팀');
 
   // the open team's list is live; the others are read when the gallery opens
@@ -121,6 +126,7 @@ export function createGallery(ed) {
     }));
   }
 
+  const key = (it) => `${it.src}:${it.id}`;
   function card(it) {
     const esc = ed.esc;
     const what = it.shapes && !it.tables ? `도형 ${it.shapes}` : it.shapes ? `요소 ${it.tables + it.shapes}` : `테이블 ${it.tables}`;
@@ -141,7 +147,7 @@ export function createGallery(ed) {
         <div class="gl-acts">
           ${it.cur ? '<span class="muted">지금 보는 중</span>' : `<button class="btn primary" data-gl="open">${it.src === 'local' || it.src === 'mine' ? '열기' : '같이 편집'}</button>`}
           ${it.src !== 'local' && it.src !== 'mine' ? '<button class="btn" data-gl="copy" title="내 브라우저에 사본 만들기">내 작업으로 복사</button>' : ''}
-          ${it.src === 'local' ? `<button class="btn danger gl-del${armed === it.id ? ' armed' : ''}" data-gl="del" title="이 브라우저에서 삭제" aria-label="이 브라우저에서 삭제">${armed === it.id ? '정말 삭제' : '<span class="material-icons">delete_outline</span>'}</button>` : ''}
+          ${canDel(it) ? `<button class="btn danger gl-del${armed === key(it) ? ' armed' : ''}" data-gl="del" title="${it.src === 'local' ? '이 브라우저에서 삭제' : '삭제'}" aria-label="${it.src === 'local' ? '이 브라우저에서 삭제' : '삭제'}">${armed === key(it) ? '정말 삭제' : '<span class="material-icons">delete_outline</span>'}</button>` : ''}
         </div>
       </div></li>`;
   }
@@ -205,8 +211,18 @@ export function createGallery(ed) {
       else if (ed.team.openIn) ed.team.openIn(it.team, id);
       else ed.team.openDiagram(id);
     } else if (kind === 'copy' && it) ed.team.copyToMine(id, it.team);
-    else if (kind === 'del' && src === 'local') {
-      if (armed !== id) { armed = id; fill(); return; }
+    else if (kind === 'del' && it && canDel(it) && src !== 'local') {
+      if (armed !== key(it)) { armed = key(it); fill(); return; }
+      armed = null;
+      window.ACADEMY.deleteErd(it.team, id).then(() => {
+        const l = lists.get(it.team);
+        if (l) lists.set(it.team, l.filter((x) => x.id !== id));
+        if (ed.team.isTeam?.(it.team) && Array.isArray(ed.team.list)) ed.team.list = ed.team.list.filter((x) => x.id !== id);
+        if (isOpen()) { load(); fill(); }
+        ed.toast(`'${it.name}'을(를) 삭제했어요.`);
+      }, (e) => ed.toast(String(e?.message || '').includes('not_creator') ? '만든 사람만 지울 수 있어요.' : '삭제하지 못했습니다 (연결이 끊겼습니다).', 4000));
+    } else if (kind === 'del' && src === 'local') {
+      if (armed !== `local:${id}`) { armed = `local:${id}`; fill(); return; }
       armed = null;
       const it = items.find((x) => x.id === id && x.src === 'local');
       if (ed.deleteLocal(id)) return; // the open diagram: the page moves on

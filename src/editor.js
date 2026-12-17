@@ -135,9 +135,13 @@ function ensureShape(d) {
   return d;
 }
 
+// A diagram enters this browser's list only once it is the user's: already kept here, made
+// with "new", or edited. The example or blank page the editor opens on is not saved by itself.
+let localKept = false;
 function load() {
   let d = null;
   try { d = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { d = null; }
+  localKept = !!d || params.get('new') === '1';
   if (!d) {
     d = getSample(DIAGRAM_ID) || blankDiagram(DIAGRAM_ID);
     if (params.get('new') === '1') d = blankDiagram(DIAGRAM_ID);
@@ -152,6 +156,7 @@ let saveTimer;
 let deletedSelf = false; // this diagram was just deleted: never write it back
 function saveNow() {
   if (deletedSelf) return;
+  if (!team.shared && KEY === LOCAL_KEY && !localKept) { setSaved('고치면 이 브라우저에 저장됩니다'); return; }
   try {
     localStorage.setItem(KEY, JSON.stringify({ ...D, viewport }));
     if (team.shared) { setSaved(team.status()); return; }
@@ -169,7 +174,7 @@ let viewTimer;
 function saveView() {
   clearTimeout(viewTimer);
   viewTimer = setTimeout(() => {
-    if (deletedSelf) return;
+    if (deletedSelf || (!team.shared && KEY === LOCAL_KEY && !localKept)) return;
     try { localStorage.setItem(KEY, JSON.stringify({ ...D, viewport })); } catch { /* storage full: the view is not worth a warning */ }
   }, 400);
 }
@@ -266,6 +271,7 @@ function renderPanelKeep() {
 function commit(before, label = 'Edit') {
   const after = snap();
   if (before === after) return;
+  if (!team.shared) localKept = true;
   undoStack.push({ b: before, a: after, label });
   if (undoStack.length > 200) undoStack.shift();
   logChange(before, after, label);

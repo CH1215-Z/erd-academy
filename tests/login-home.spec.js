@@ -160,8 +160,19 @@ test('the gallery sorts ERDs into My ERD, my group and this browser', async ({ p
   await expect(page.locator('#glSrc')).not.toContainText('수업');
   await chips.nth(2).click();
   await expect(page.locator('.gl-badge')).toHaveText(['3조']);
+  await expect(page.locator('[data-gl=del]')).toHaveCount(1); // I made it
   await page.locator('.btn[data-gl=open]').click();
   await expect(page.locator('#teamChipText')).toContainText('3조');
+  // My ERD cards can be deleted from the gallery too
+  await page.locator('.tb[data-cmd=gallery]').click();
+  await page.locator('#glSrc .chip').nth(1).click();
+  await expect(page.locator('.gl-card')).toContainText('나만의 설계');
+  const del = page.locator('.gl-card [data-gl=del]');
+  await del.click();
+  await expect(del).toHaveText('정말 삭제');
+  await del.click();
+  await expect(page.locator('.gl-card')).toHaveCount(0);
+  await expect(page.locator('#glSrc .chip').nth(1)).toHaveText(/My ERD 0/);
 });
 
 test('the home page makes an AI connection address and shows how to add it', async ({ page }) => {

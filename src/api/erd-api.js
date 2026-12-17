@@ -4,6 +4,7 @@
 import { importSql, exportSql } from '../sql.js';
 import { itemsOf, setItem, parseKey } from '../model.js';
 import { TABLE_COLORS } from '../colors.js';
+import { layout } from './erd-view.js';
 
 export const teamKey = (name) => 't' + Array.from(new TextEncoder().encode(name.trim().toLowerCase()))
   .map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 120);
@@ -42,7 +43,7 @@ export class ApiError extends Error {}
 export const fail = (m) => { throw new ApiError(m); };
 
 // ---------------------------------------------------------------- server access
-export function connect({ url, anonKey, fetchImpl = fetch }) {
+export function connect({ url, anonKey, fetchImpl = fetch, renderPng = null }) {
   const rpc = async (fn, args) => {
     const r = await fetchImpl(`${url}/rest/v1/rpc/${fn}`, {
       method: 'POST',
@@ -67,7 +68,7 @@ export function connect({ url, anonKey, fetchImpl = fetch }) {
       });
     } catch { /* editors catch up on their next refresh */ }
   };
-  return { rpc, announce };
+  return { rpc, announce, renderPng };
 }
 
 export async function session(server, key) {
@@ -190,8 +191,10 @@ export const needTable = (d, n) => tableByName(d, n) || fail(`테이블 "${n}"�
 const colByName = (t, n) => t.columns.find((c) => c.physical.toLowerCase() === String(n || '').toLowerCase())
   || t.columns.find((c) => (c.logical || '').toLowerCase() === String(n || '').toLowerCase());
 const needCol = (t, n) => colByName(t, n) || fail(`${t.physical}에 컬럼 "${n}"이(가) 없어요.`);
-const tableW = (t) => Math.min(560, Math.max(240, 120 + 7 * Math.max(10, ...t.columns.map((c) => (c.logical || '').length + c.physical.length + (c.type || '').length))));
-const tableH = (t) => 44 + Math.max(1, t.columns.length) * 22;
+// sizes as view_erd draws them (close to the editor's)
+const boxOf = (t) => layout({ tables: [t], domains: [], relations: [] })[t.id];
+const tableW = (t) => boxOf(t).w;
+const tableH = (t) => boxOf(t).h;
 const bottomOf = (d, skip) => d.tables.filter((t) => !skip.has(t)).reduce((m, t) => Math.max(m, t.y + tableH(t)), 0);
 
 // lay new tables on a grid under what is there, so nothing overlaps

@@ -3,6 +3,7 @@
 // The student's AI key is part of that URL (…/erd-mcp/erd_…) or an Authorization: Bearer header.
 import { TABLE_COLORS } from '../colors.js';
 import { ApiError, connect, session, listErds, loadErd, saveErd, createErd, view, applySql, applyOps, sqlOf } from './erd-api.js';
+import { toSvg, layoutCheck } from './erd-view.js';
 import { commit, listSnapshots, saveSnapshot, restoreSnapshot, history, listComments, addComment, resolveComment, review, copyErd, deleteErd, exportCode, FORMATS } from './erd-extra.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -11,6 +12,7 @@ const INSTRUCTIONS = `ERD 아카데미의 학생 ERD를 읽고 고치는 도구�
 - 테이블은 edit_erd의 add_table, 관계(외래키)는 add_relation으로 만듭니다. 큰 스키마를 한 번에 만들 때는 CREATE TABLE ... FOREIGN KEY SQL을 import_sql(mode: merge)로 보내도 됩니다.
 - 바꾸기 전에 무엇을 바꿀지 학생에게 짧게 알려 주세요. 편집기를 열어 둔 사람에게는 바뀐 내용이 바로 보입니다.
 - AI가 바꾸기 직전 상태는 스냅샷으로 저장됩니다. 학생이 되돌려 달라고 하면 restore_snapshot(snapshot_id: "last_ai")을 쓰세요.
+- 화면 배치를 바꿨으면 view_erd로 그림과 점검 결과를 보고 겹치거나 얽힌 곳이 없는지 확인하세요.
 - "점검해 줘", "검토해 줘"에는 review_erd 결과를 근거로 설명하세요.
 - ERD 삭제(delete_erd)는 학생이 분명히 원할 때만, ERD 이름을 확인받은 뒤에 하세요.`;
 
@@ -47,6 +49,9 @@ memo는 get_erd memos의 no(1부터)나 메모 내용 일부입니다. 메모 co
 위치는 캔버스 좌표(px, 오른쪽·아래로 커짐)이며 get_erd의 x·y로 지금 위치를 볼 수 있습니다. near는 다른 테이블 옆에 붙이고, arrange는 격자로 다시 배치합니다.`,
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), operations: { type: 'array', items: { type: 'object', properties: { op: str('작업 이름') }, required: ['op'], additionalProperties: true } } }, required: ['erd_id', 'operations'] },
     annotations: { destructiveHint: true } },
+  { name: 'view_erd', title: 'ERD 화면 보기', description: 'ERD를 편집기 화면처럼 그린 그림(PNG)과 화면 점검 결과(겹치는 테이블, 메모에 가린 테이블, 서로 교차하는 관계선, 테이블 위를 지나는 관계선, 각 테이블의 위치·크기)를 돌려줍니다. 배치나 색을 바꾼 뒤 결과를 확인할 때 쓰세요. 테이블이 많으면 focus에 테이블 이름을 주어 그 주변만 크게 볼 수 있습니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), focus: { type: 'array', items: { type: 'string' }, description: '선택: 크게 볼 테이블 이름들 (관계로 이어진 테이블도 함께 그림)' } }, required: ['erd_id'] },
+    annotations: { readOnlyHint: true } },
   { name: 'review_erd', title: 'ERD 점검', description: '설계를 점검해 문제 목록을 돌려줍니다: PK 없음, 관계 없는 테이블, 관계 없이 _id로 끝나는 컬럼, 외래키 타입 불일치, 식별 관계 PK·필수 관계 NOT NULL, 빈 타입, 길이 없는 VARCHAR, 중복 이름, 논리명 누락, 이름 짓기 방식 혼용. level은 error, warn, info.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id') }, required: ['erd_id'] }, annotations: { readOnlyHint: true } },
   { name: 'export_code', title: '다른 형식으로 내보내기', description: 'ERD를 MongoDB($jsonSchema 검증이 있는 mongosh 스크립트), Mongoose 모델, MongoDB 예시 문서, TypeScript 타입으로 만듭니다. SQL은 export_sql을 쓰세요.',
@@ -78,6 +83,11 @@ const json = (body, status = 200, extra = {}) => new Response(body == null ? nul
 });
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, GET, DELETE, OPTIONS', 'Access-Control-Allow-Headers': '*', 'Access-Control-Expose-Headers': 'Mcp-Session-Id' };
 
+function base64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
 const text = (value) => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 1) }] });
 
 async function callTool(server, key, name, a = {}) {
@@ -103,6 +113,18 @@ async function callTool(server, key, name, a = {}) {
       const pre = JSON.stringify(e.d);
       const done = applyOps(e.d, a.operations);
       return text({ done, saved: await commit(server, s, e, pre, `AI 수정: ${[...new Set(done)].slice(0, 3).join(', ')}`) });
+    }
+    case 'view_erd': {
+      const e = await loadErd(server, s, a.erd_id);
+      const check = layoutCheck(e.d);
+      const pic = toSvg(e.d, { focus: Array.isArray(a.focus) ? a.focus : null });
+      if (!pic) throw new ApiError('focus에 준 테이블을 찾지 못했어요.');
+      const content = [];
+      if (server.renderPng) {
+        try { content.push({ type: 'image', data: base64(await server.renderPng(pic.svg)), mimeType: 'image/png' }); } catch (err) { check.image_error = `그림을 만들지 못했어요: ${err.message}`; }
+      } else check.image_error = '이 서버에서는 그림을 만들 수 없어요.';
+      content.push({ type: 'text', text: JSON.stringify({ erd_id: a.erd_id, name: e.d.name, ...check }, null, 1) });
+      return { content };
     }
     case 'review_erd': return text(review(await loadErd(server, s, a.erd_id), a.erd_id));
     case 'export_code': return text(exportCode(await loadErd(server, s, a.erd_id), a.format));

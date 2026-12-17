@@ -114,7 +114,7 @@ function rowCenterY(rects, tableId, colId) {
 
 // Allocate ports per table edge, including connections to different neighbours.
 // The end segments stay perpendicular to the edge so the symbols remain legible.
-function connectionPorts(relations, rects) {
+export function connectionPorts(relations, rects) {
   const ports = new Map(), edges = new Map();
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
   function port(id, box, dx, dy, preferred) {

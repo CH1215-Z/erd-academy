@@ -1,10 +1,11 @@
 import { test, expect } from '@playwright/test';
 import { createHandler } from '../src/api/mcp.js';
 import { teamKey } from '../src/api/erd-api.js';
+import { renderPng } from './png.js';
 
 // The MCP server against an in-memory stand-in for the class server; fake key and names only.
 const KEY = 'erd_' + 'ab'.repeat(24);
-function fakeServer() {
+function fakeServer({ png = false } = {}) {
   const docs = new Map();
   const broadcasts = [];
   const fetchImpl = async (url, init) => {
@@ -24,7 +25,7 @@ function fakeServer() {
     }
     return new Response(JSON.stringify(result), { status });
   };
-  return { docs, broadcasts, handler: createHandler({ url: 'https://x.supabase.co', anonKey: 'pk', fetchImpl }) };
+  return { docs, broadcasts, handler: createHandler({ url: 'https://x.supabase.co', anonKey: 'pk', fetchImpl, ...(png ? { renderPng } : {}) }) };
 }
 let n = 0;
 async function call(h, method, params, key = KEY) {
@@ -33,7 +34,7 @@ async function call(h, method, params, key = KEY) {
 }
 const tool = async (h, name, args, key) => {
   const r = await call(h, 'tools/call', { name, arguments: args }, key);
-  const t = r.result.content[0].text;
+  const t = r.result.content.find((c) => c.type === 'text').text;
   return { error: !!r.result.isError, text: t, data: (() => { try { return JSON.parse(t); } catch { return null; } })() };
 };
 
@@ -55,7 +56,7 @@ test('handshake and tool list follow the MCP shape', async () => {
   const note = await handler(new Request('https://x/erd-mcp/' + KEY, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) }));
   expect(note.status).toBe(202);
   const list = await call(handler, 'tools/list', {});
-  expect(list.result.tools.map((t) => t.name)).toEqual(['list_erds', 'get_erd', 'export_sql', 'create_erd', 'import_sql', 'edit_erd', 'review_erd', 'export_code',
+  expect(list.result.tools.map((t) => t.name)).toEqual(['list_erds', 'get_erd', 'export_sql', 'create_erd', 'import_sql', 'edit_erd', 'view_erd', 'review_erd', 'export_code',
     'list_snapshots', 'save_snapshot', 'restore_snapshot', 'get_history', 'list_comments', 'add_comment', 'resolve_comment', 'copy_erd', 'delete_erd']);
   const unknown = await call(handler, 'nope', {});
   expect(unknown.error.code).toBe(-32601);
@@ -302,6 +303,59 @@ test('comments, review, copy, delete and other exports', async () => {
   const del = await tool(handler, 'delete_erd', { erd_id: id, confirm_name: '검토' });
   expect(del.error).toBe(false);
   expect([...docs.keys()].some((k) => k.includes(id))).toBe(false);
+});
+
+test('view_erd shows the ERD as a picture and says what overlaps or crosses', async () => {
+  const { handler } = fakeServer({ png: true });
+  const id = (await tool(handler, 'create_erd', { name: '화면', sql: SQL })).data.erd_id;
+  // tidy: a PNG of the canvas and no layout problems
+  let r = await call(handler, 'tools/call', { name: 'view_erd', arguments: { erd_id: id } });
+  const img = r.result.content.find((c) => c.type === 'image');
+  expect(img.mimeType).toBe('image/png');
+  const png = Buffer.from(img.data, 'base64');
+  expect(png.subarray(1, 4).toString()).toBe('PNG');
+  expect(png.readUInt32BE(16)).toBeGreaterThan(300); // width
+  let check = JSON.parse(r.result.content.find((c) => c.type === 'text').text);
+  expect(check).toMatchObject({ ok: true, name: '화면' });
+  expect(check.tables.map((t) => t.name)).toEqual(['member', 'orders']);
+  // a table between member and orders, twin on top of orders, and a memo over member
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [
+    { op: 'add_table', name: 'blocker', x: 420, y: 40, columns: [{ name: 'id', type: 'INT', pk: true }] },
+    { op: 'move_table', table: 'member', x: 40, y: 40 }, { op: 'move_table', table: 'orders', x: 800, y: 40 },
+    { op: 'add_memo', text: '가리는 메모', x: 60, y: 50 },
+    { op: 'add_table', name: 'twin', x: 820, y: 60, columns: [{ name: 'id', type: 'INT', pk: true }] },
+  ] });
+  check = JSON.parse((await tool(handler, 'view_erd', { erd_id: id })).text);
+  const kinds = check.issues.map((x) => x.kind);
+  expect(check.ok).toBe(false);
+  expect(kinds).toContain('tables_overlap');
+  expect(kinds).toContain('memo_covers_table');
+  // the member → orders line goes around blocker, as in the editor, so it is not reported
+  expect(kinds).not.toContain('line_through_table');
+  expect(check.tip).toContain('move_table');
+  // two relations whose lines cross
+  const crossing = (await tool(handler, 'create_erd', { name: '교차' })).data.erd_id;
+  await tool(handler, 'edit_erd', { erd_id: crossing, operations: [
+    { op: 'add_table', name: 'a', x: 0, y: 0, columns: [{ name: 'a_id', type: 'INT', pk: true }] },
+    { op: 'add_table', name: 'b', x: 600, y: 400, columns: [{ name: 'b_id', type: 'INT', pk: true }] },
+    { op: 'add_table', name: 'c', x: 600, y: 0, columns: [{ name: 'c_id', type: 'INT', pk: true }] },
+    { op: 'add_table', name: 'e', x: 0, y: 400, columns: [{ name: 'e_id', type: 'INT', pk: true }] },
+    { op: 'add_relation', parent: 'a', child: 'b' }, { op: 'add_relation', parent: 'c', child: 'e' },
+  ] });
+  check = JSON.parse((await tool(handler, 'view_erd', { erd_id: crossing })).text);
+  expect(check.issues.find((x) => x.kind === 'lines_cross')?.count).toBeGreaterThan(0);
+  // focus on one table; an unknown name is an error the AI can read
+  r = await call(handler, 'tools/call', { name: 'view_erd', arguments: { erd_id: id, focus: ['orders'] } });
+  expect(r.result.content[0].type).toBe('image');
+  expect((await tool(handler, 'view_erd', { erd_id: id, focus: ['없는표'] })).text).toContain('찾지 못했어요');
+});
+
+test('without a picture renderer view_erd still answers in words', async () => {
+  const { handler } = fakeServer();
+  const id = (await tool(handler, 'create_erd', { name: '글만', sql: SQL })).data.erd_id;
+  const r = await call(handler, 'tools/call', { name: 'view_erd', arguments: { erd_id: id } });
+  expect(r.result.content.map((c) => c.type)).toEqual(['text']);
+  expect(JSON.parse(r.result.content[0].text)).toMatchObject({ ok: true, image_error: '이 서버에서는 그림을 만들 수 없어요.' });
 });
 
 test('group ERDs are made in the group space', async () => {

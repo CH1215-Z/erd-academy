@@ -308,7 +308,7 @@ const AI_TOOL_KO = { list_erds: 'ERD 목록 보기', get_erd: 'ERD 읽기', expo
   resolve_comment: '댓글 해결', copy_erd: 'ERD 복사', delete_erd: 'ERD 삭제' };
 function wireAi(box, s, { examples = true } = {}) {
   let shown = null; // the address is shown once, right after it is made
-  let opts = { ro: false, days: 7 };
+  let opts = { ro: false };
   const draw = (info) => {
     const when2 = (t) => (t ? new Date(t).toLocaleString('ko-KR') : '아직 없음');
     const day = (t) => new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -319,7 +319,7 @@ function wireAi(box, s, { examples = true } = {}) {
       ${examples ? `<details class="ai-examples"><summary>이렇게 말해 보세요</summary>${aiExamples().map(([g, list]) => `<h4>${esc(g)}</h4><ul>${list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`).join('')}
         <p class="ai-note">AI가 바꾸기 직전 상태는 스냅샷으로 저장돼서 언제든 되돌릴 수 있어요. 조 ERD는 그 조의 조장·조원이 지울 수 있어요.</p></details>` : ''}
       ${shown ? `<div class="ai-url"><input id="aiUrl" readonly value="${esc(shown.url)}"><button class="g-btn primary" data-ai="copy">복사</button></div>
-        <p class="ai-state">${kind(shown.ro)} · ${esc(day(shown.expires))}까지</p>
+        <p class="ai-state">${kind(shown.ro)}${shown.expires ? ` · ${esc(day(shown.expires))}까지` : ''}</p>
         <p class="ai-warn">이 주소는 비밀번호와 같아요. 다른 사람에게 보여 주지 마세요. 이 화면을 벗어나면 다시 볼 수 없고, 잊어버리면 새 주소를 만들면 돼요(예전 주소는 끊겨요).</p>`
         : info.exists ? `<p class="ai-state${info.expired ? ' off' : ''}">${info.expired ? '○ 기간이 끝난 연결 주소' : '● 연결 주소 있음'} <code>erd_…${esc(info.hint || '????')}</code> ${kind(info.read_only)}<br>
           <small>${info.expires ? `${info.expired ? '끝난 때' : '쓸 수 있는 기간'} ${esc(day(info.expires))}${info.expired ? '' : '까지'} · ` : ''}만든 때 ${esc(when2(info.created))} · 마지막 사용 ${esc(when2(info.used))}</small></p>`
@@ -327,7 +327,6 @@ function wireAi(box, s, { examples = true } = {}) {
       <div class="ai-opts" role="group" aria-label="새 연결 주소 설정">
         <label><input type="radio" name="aiMode" value="rw"${opts.ro ? '' : ' checked'}> 고치기 가능</label>
         <label><input type="radio" name="aiMode" value="ro"${opts.ro ? ' checked' : ''}> 읽기 전용 <small>(보기·점검·내보내기만)</small></label>
-        <label>기간 <select id="aiDays">${[[1, '1일'], [7, '7일'], [30, '30일'], [90, '90일']].map(([d, l]) => `<option value="${d}"${opts.days === d ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       </div>
       <div class="ai-btns">
         <button class="g-btn${info.exists && !info.expired ? '' : ' primary'}" data-ai="new">${info.exists ? '새 연결 주소 만들기' : '연결 주소 만들기'}</button>
@@ -340,7 +339,6 @@ function wireAi(box, s, { examples = true } = {}) {
   load();
   box.addEventListener('change', (e) => {
     if (e.target.name === 'aiMode') opts.ro = e.target.value === 'ro';
-    if (e.target.id === 'aiDays') opts.days = +e.target.value;
   });
   box.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-ai]');
@@ -353,7 +351,7 @@ function wireAi(box, s, { examples = true } = {}) {
     b.disabled = true;
     try {
       if (b.dataset.ai === 'new') {
-        const r = await rpc('ai_key_new', { p_token: s.token, p_read_only: opts.ro, p_days: opts.days });
+        const r = await rpc('ai_key_new', { p_token: s.token, p_read_only: opts.ro });
         shown = { url: MCP_BASE + r.key, ro: !!r.read_only, expires: r.expires };
       } else { await rpc('ai_key_revoke', { p_token: s.token }); shown = null; }
       await load();

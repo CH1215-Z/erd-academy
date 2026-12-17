@@ -24,7 +24,7 @@ const INSTRUCTIONS = `ERD 아카데미의 학생 ERD를 읽고 고치는 도구�
 - ERD 삭제(delete_erd)는 학생이 분명히 원할 때만, ERD 이름을 확인받은 뒤에 하세요.
 - get_erd의 version을 고치는 도구(edit_erd, import_sql, sync_foreign_keys, restore_snapshot)에 based_on_version으로 주세요. 그 사이 다른 사람이 ERD를 고쳤으면 아무것도 바꾸지 않고 알려 주니, get_erd로 다시 읽고 학생에게 확인한 뒤 다시 하세요. 다른 사람이 같은 테이블을 동시에 고친 경우에도 저장하지 않고 알려 줍니다.
 - 저장 중에 하나라도 실패하면 그 호출에서 바꾼 것은 모두 원래대로 되돌아갑니다.
-- 연결 주소가 읽기 전용이면(list_erds의 connection.read_only) 읽기·점검·그림·SQL 내보내기만 하고, 고쳐 달라는 요청에는 읽기 전용이라 바꿀 수 없다고 말하세요. 주소에는 만료일(connection.expires)이 있습니다.
+- 연결 주소가 읽기 전용이면(list_erds의 connection.read_only) 읽기·점검·그림·SQL 내보내기만 하고, 고쳐 달라는 요청에는 읽기 전용이라 바꿀 수 없다고 말하세요. 학생이 기간을 정한 주소면 connection.expires에 끝나는 때가 나옵니다.
 - 연결 주소(erd_로 시작하는 키)는 비밀번호와 같으니 답변에 절대 그대로 쓰지 마세요.`;
 
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });

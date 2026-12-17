@@ -3383,7 +3383,14 @@ function modal(title, bodyHtml, { wide = false, sheet = false } = {}) {
   <header><h2>${esc(title)}</h2><button class="mini" data-close aria-label="닫기"><span class="material-icons">close</span></button></header>
   <div class="modal-body">${bodyHtml}</div></div></div>`;
   const back = root.querySelector('.modal-back');
-  back.addEventListener('click', (e) => { if (e.target === back || e.target.closest('[data-close]')) closeModal(); });
+  // close on the backdrop only when the press started there too: selecting text in a field and
+  // letting go outside the dialog must not close it and lose what was typed
+  let downOnBack = false;
+  back.addEventListener('pointerdown', (e) => { downOnBack = e.target === back; });
+  back.addEventListener('click', (e) => {
+    if (e.target.closest('[data-close]') || (e.target === back && downOnBack)) closeModal();
+    downOnBack = false;
+  });
   return root.querySelector('.modal-body');
 }
 function closeModal() { $('modalRoot').innerHTML = ''; renderAll(); }

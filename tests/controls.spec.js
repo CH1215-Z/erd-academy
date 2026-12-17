@@ -397,3 +397,22 @@ test('table colour grid, compact buttons and undo',async ({page})=>{
   await page.reload();
   await expect(t).toHaveCSS('background-color','rgb(84, 40, 133)');
 });
+
+test('selecting text in a dialog and letting go outside keeps the dialog open', async ({page}) => {
+  const t = await entity(page,'reports');
+  await field(page,'report_type',true);
+  await t.locator('td[data-f=physical]').first().click();
+  await page.click('[data-rt=info]');
+  const dlg = page.getByRole('dialog');
+  await expect(dlg).toContainText('컬럼 정보');
+  const box = dlg.locator('textarea, input[name=logical]').first();
+  await box.fill('유형(INCIDENT/WEEKLY)');
+  const b = await box.boundingBox(), d = await dlg.boundingBox();
+  // press inside the field, drag past the dialog's edge, let go over the backdrop
+  await drag(page, b.x + 10, b.y + b.height / 2, d.x + d.width + 80, b.y + b.height / 2);
+  await expect(dlg).toBeVisible();
+  await expect(box).toHaveValue('유형(INCIDENT/WEEKLY)');
+  // a real click on the backdrop still closes it
+  await page.mouse.click(d.x + d.width + 80, d.y + 10);
+  await expect(dlg).toHaveCount(0);
+});

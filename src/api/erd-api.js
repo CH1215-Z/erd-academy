@@ -44,6 +44,8 @@ const needMemo = (d, ref) => {
 const num = (v, what) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : fail(`${what}는 숫자여야 해요.`));
 
 export class ApiError extends Error {}
+export const READ_ONLY = '이 연결 주소는 읽기 전용이라 ERD를 바꿀 수 없어요. 고치려면 학생이 ERD 아카데미 홈의 "AI 연결"에서 "고치기 가능" 주소를 새로 만들어야 해요.';
+export const EXPIRED = 'key_expired';
 export const fail = (m) => { throw new ApiError(m); };
 
 // ---------------------------------------------------------------- server access
@@ -58,7 +60,7 @@ export function connect({ url, anonKey, fetchImpl = fetch, renderPng = null }) {
     const body = text ? JSON.parse(text) : null;
     if (!r.ok) {
       const m = String(body?.message || r.status);
-      fail(m.includes('bad_key') ? 'bad_key' : m.includes('locked') ? '수업이 잠겨 있어 지금은 바꿀 수 없어요.' : m.includes('not_creator') ? '이 ERD를 지울 권한이 없어요.' : m.includes('role_denied') ? '내 역할로는 이 ERD를 바꿀 수 없어요. 조장·조원은 내 ERD와 자기 조 ERD를 고치고 지우며(다른 조는 보기와 댓글만), 검토자는 모든 조에 댓글만, 방문자는 보기만 할 수 있어요.' : m.includes('not_owner') ? '이 ERD를 바꿀 권한이 없어요.' : m.includes('too_large') ? '내용이 너무 커서 저장할 수 없어요.' : `서버 오류: ${m}`);
+      fail(m.includes('bad_key') ? 'bad_key' : m.includes('ai_read_only') ? READ_ONLY : m.includes('locked') ? '수업이 잠겨 있어 지금은 바꿀 수 없어요.' : m.includes('not_creator') ? '이 ERD를 지울 권한이 없어요.' : m.includes('role_denied') ? '내 역할로는 이 ERD를 바꿀 수 없어요. 조장·조원은 내 ERD와 자기 조 ERD를 고치고 지우며(다른 조는 보기와 댓글만), 검토자는 모든 조에 댓글만, 방문자는 보기만 할 수 있어요.' : m.includes('not_owner') ? '이 ERD를 바꿀 권한이 없어요.' : m.includes('too_large') ? '내용이 너무 커서 저장할 수 없어요.' : `서버 오류: ${m}`);
     }
     return body;
   };
@@ -86,11 +88,25 @@ export function connect({ url, anonKey, fetchImpl = fetch, renderPng = null }) {
   return { rpc, announce, renderPng };
 }
 
-export async function session(server, key) {
+// tool: the tool being called, for the student's log of what the AI did
+export async function session(server, key, tool = null) {
   if (!/^erd_[0-9a-f]{48}$/.test(key || '')) fail('bad_key');
-  const s = await server.rpc('ai_session', { p_key: key });
+  const s = await server.rpc('ai_session', { p_key: key, ...(tool ? { p_tool: tool } : {}) });
+  if (s?.error === 'key_expired') fail(EXPIRED);
   return { ...s, mine: '@' + s.account, groupName: `${s.group}조` };
 }
+
+// a short fingerprint of everything stored for an ERD; it changes with any edit by anyone
+export function versionOf(raw) {
+  let h = 0x811c9dc5;
+  for (const k of [...raw.keys()].sort()) {
+    const x = raw.get(k);
+    const str = `${k}=${x?.rev ?? x?.s ?? ''};`;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  }
+  return 'v' + h.toString(16).padStart(8, '0');
+}
+const rawOf = (rows) => new Map((rows || []).filter((r) => typeof r.data?.s === 'string').map((r) => [r.path.slice(r.path.lastIndexOf('/') + 1), r.data]));
 
 // ---------------------------------------------------------------- reading and writing one ERD
 export const blank = () => ({ name: '', description: '', tables: [], relations: [], memos: [], domains: [], shapes: [], links: [], msgs: [], settings: { dialect: 'mysql' } });
@@ -129,40 +145,83 @@ export async function loadErd(server, s, id) {
         try { setItem(d, key, JSON.parse(r.data.s)); } catch { /* skip a broken item */ }
       });
     if (!d.name) d.name = parent.name || '';
-    return { d, parent, base, where, team, before: itemsOf(d), order };
+    const raw = rawOf(rows);
+    return { d, parent, base, where, team, before: itemsOf(d), order, raw, version: versionOf(raw) };
   }
   fail('그 ERD를 찾지 못했어요. 내 ERD나 우리 조 ERD만 열 수 있어요.');
 }
 
+export class Conflict extends ApiError {}
+const itemLabel = (key, data) => {
+  try { const o = JSON.parse(data?.s || 'null'); const n = o && (o.physical || o.logical || o.name || o.text); if (n) return `${key.split('~')[0] === 'tb' ? '테이블' : key.split('~')[0] === 'rl' ? '관계' : '항목'} ${String(n).slice(0, 24)}`; } catch { /* unreadable */ }
+  return key;
+};
+
+// Writes the change item by item. Before writing it checks that nobody else changed the same
+// items since the ERD was read (then nothing is written: Conflict). If a write fails half way,
+// everything already written goes back to how it was, so the ERD is never left half changed.
 export async function saveErd(server, s, e) {
   if (s.locked) fail('수업이 잠겨 있어 지금은 바꿀 수 없어요.');
+  if (s.read_only) fail(READ_ONLY);
   const after = itemsOf(e.d);
   const now = Date.now();
   const writes = [], gone = [];
   let n = 0;
   for (const [key, L] of after) {
     if (e.before.get(key) === L) continue;
-    writes.push([key, { s: L, rev: `ai:${now}:${++n}`, prev: '', clock: now, k: key.split('~')[0], by: `${s.nick} · AI`, at: now, c: 'ai', o: e.order.get(key) ?? now + n }]);
+    writes.push([key, { s: L, rev: `ai:${now}:${++n}`, prev: e.raw?.get(key)?.rev || '', clock: now, k: key.split('~')[0], by: `${s.nick} · AI`, at: now, c: 'ai', o: e.order.get(key) ?? now + n }]);
   }
   for (const key of e.before.keys()) if (!after.has(key)) gone.push(key);
+
+  // the same items changed by someone else meanwhile?
+  if (e.raw) {
+    const rows = await server.rpc('doc_list', { p_token: s.token, p_parent: `${e.base}/items`, p_limit: 2000 });
+    const now2 = rawOf(rows);
+    const same = (a, b) => (a?.rev ?? a?.s ?? null) === (b?.rev ?? b?.s ?? null);
+    const clash = [...writes.map(([k]) => k), ...gone].filter((k) => !same(e.raw.get(k), now2.get(k)));
+    if (clash.length) {
+      const who = [...new Set(clash.map((k) => now2.get(k)?.by).filter(Boolean))];
+      throw new Conflict(`다른 사람이 같은 부분을 먼저 고쳤어요${who.length ? ` (${who.join(', ')})` : ''}: ${clash.slice(0, 5).map((k) => itemLabel(k, now2.get(k) || e.raw.get(k))).join(', ')}${clash.length > 5 ? ` 외 ${clash.length - 5}개` : ''}. 아무것도 저장하지 않았어요. get_erd로 다시 읽고 다시 시도하세요.`);
+    }
+  }
+
   const paths = [];
+  const done = []; // [key, 'set' | 'del'] in the order they went through
   const jobs = [
-    ...writes.map(([key, data]) => () => server.rpc('doc_set', { p_token: s.token, p_path: `${e.base}/items/${key}`, p_data: data }).then(() => paths.push(`${e.base}/items/${key}`))),
-    ...gone.map((key) => () => server.rpc('doc_delete', { p_token: s.token, p_path: `${e.base}/items/${key}` }).then(() => paths.push(`${e.base}/items/${key}`))),
+    ...writes.map(([key, data]) => () => server.rpc('doc_set', { p_token: s.token, p_path: `${e.base}/items/${key}`, p_data: data }).then(() => { done.push(key); paths.push(`${e.base}/items/${key}`); })),
+    ...gone.map((key) => () => server.rpc('doc_delete', { p_token: s.token, p_path: `${e.base}/items/${key}` }).then(() => { done.push(key); paths.push(`${e.base}/items/${key}`); })),
   ];
-  const run = async () => { while (jobs.length) await jobs.shift()(); };
+  let failed = null;
+  const run = async () => { while (jobs.length && !failed) { const job = jobs.shift(); try { await job(); } catch (err) { failed ||= err; } } };
   await Promise.all(Array.from({ length: 6 }, run));
   const meta = { ...e.parent, name: String(e.d.name || '이름 없는 ERD').slice(0, 120), tables: e.d.tables.length, shapes: (e.d.shapes || []).length, updatedBy: `${s.nick} · AI`, updatedAt: now, client: 'ai', v: 2 };
   delete meta.data;
-  await server.rpc('doc_set', { p_token: s.token, p_path: e.base, p_data: meta });
+  if (!failed) await server.rpc('doc_set', { p_token: s.token, p_path: e.base, p_data: meta }).catch((err) => { failed = err; });
+  if (failed) {
+    // put back every item already written: old ones as they were, new ones away
+    const undo = await Promise.allSettled(done.map((key) => {
+      const old = e.raw?.get(key);
+      return old ? server.rpc('doc_set', { p_token: s.token, p_path: `${e.base}/items/${key}`, p_data: old })
+        : server.rpc('doc_delete', { p_token: s.token, p_path: `${e.base}/items/${key}` });
+    }));
+    const left = undo.filter((x) => x.status === 'rejected').length;
+    if (paths.length) await server.announce(s, paths);
+    fail(`저장하다가 멈췄어요 (${failed.message}). ${left ? `이미 쓴 ${done.length}개 중 ${left}개는 되돌리지 못했어요. restore_snapshot의 last_ai로 되돌리세요.` : done.length ? `이미 쓴 ${done.length}개는 모두 원래대로 되돌렸어요.` : '아무것도 바뀌지 않았어요.'}`);
+  }
   paths.push(e.base);
   await server.announce(s, paths);
   e.before = after;
-  return { changed: writes.length, removed: gone.length };
+  if (e.raw) {
+    for (const [key, data] of writes) e.raw.set(key, data);
+    for (const key of gone) e.raw.delete(key);
+    e.version = versionOf(e.raw);
+  }
+  return { changed: writes.length, removed: gone.length, ...(e.version ? { version: e.version } : {}) };
 }
 
 export async function createErd(server, s, name, where) {
   if (s.locked) fail('수업이 잠겨 있어 지금은 만들 수 없어요.');
+  if (s.read_only) fail(READ_ONLY);
   const team = where === 'group' ? s.groupName : s.mine;
   const id = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const base = `teams/${teamKey(team)}/diagrams/${id}`;
@@ -171,7 +230,7 @@ export async function createErd(server, s, name, where) {
   await server.rpc('doc_set', { p_token: s.token, p_path: base, p_data: parent });
   const d = blank();
   d.name = parent.name;
-  return { d, parent, base, where: where === 'group' ? 'group' : 'mine', team, before: new Map(), order: new Map(), id };
+  return { d, parent, base, where: where === 'group' ? 'group' : 'mine', team, before: new Map(), order: new Map(), id, raw: new Map(), version: versionOf(new Map()) };
 }
 
 // ---------------------------------------------------------------- the ERD as an AI reads it
@@ -198,7 +257,7 @@ export function view(e, id) {
     ...(t.indexes?.length ? { indexes: t.indexes.map((x) => ({ name: N.index.get(x.id), ...(x.unique ? { unique: true } : {}), ...(x.expr ? { expr: x.expr } : { columns: x.cols.map((c) => cname(t.id, c.id) + (c.desc ? ' DESC' : '')) }) })) } : {}),
   });
   return {
-    erd_id: id, name: d.name, where: e.where, dialect: d.settings?.dialect || 'mysql',
+    erd_id: id, name: d.name, where: e.where, version: e.version, dialect: d.settings?.dialect || 'mysql',
     ...(d.description ? { description: d.description } : {}), ...(d.tags?.length ? { tags: d.tags } : {}),
     tables: d.tables.map((t) => ({ name: t.physical, logical: t.logical, ...(t.comment ? { comment: t.comment } : {}), ...(t.owner ? { owner: t.owner } : {}), ...(t.locked ? { locked: true } : {}), color: t.color || 'default', x: Math.round(t.x || 0), y: Math.round(t.y || 0), columns: t.columns.map((c) => colView(d, t, c)), ...cons(t) })),
     relations: d.relations.map((r) => ({ id: r.id, name: N.fk.get(r.id), parent: tname(r.from), child: tname(r.to), identifying: !!r.identifying, cardinality: r.card || 'z-n',

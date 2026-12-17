@@ -6,7 +6,7 @@ import { itemsOf, parseKey } from '../model.js';
 import { changesOf } from '../collab.js';
 import { mongoShell, mongoose, mongoExamples } from '../mongo.js';
 import { typescript } from '../exporters.js';
-import { fail, blank, needTable, loadErd, saveErd, createErd } from './erd-api.js';
+import { fail, blank, needTable, loadErd, saveErd, createErd, READ_ONLY } from './erd-api.js';
 import { checkSchema, checkSummary } from '../schemaCheck.js';
 import { exportSql } from '../sql.js';
 import { constraintNames, cleanConstraints } from '../constraints.js';
@@ -53,13 +53,19 @@ export async function commit(server, s, e, pre, label, { kind = 'ai' } = {}) {
   const keys = Object.keys(ch);
   if (!keys.length) return { changed: 0, removed: 0, note: '바뀐 내용이 없어요.' };
   if (s.locked) fail('수업이 잠겨 있어 지금은 바꿀 수 없어요.');
+  if (s.read_only) fail(READ_ONLY);
   let snapshot = null;
   if (pre && pre.length <= SNAP_MAX) {
     snapshot = rid('s');
     const name = `${label} 전`;
     await put(server, s, `${e.base}/snaps/${snapshot}`, { name, by: by(s), data: pre, at: stamp(), ai: kind });
   }
-  const saved = await saveErd(server, s, e);
+  let saved;
+  try { saved = await saveErd(server, s, e); } catch (err) {
+    // nothing (or everything put back) changed: the "before" snapshot would only confuse
+    if (snapshot) await server.rpc('doc_delete', { p_token: s.token, p_path: `${e.base}/snaps/${snapshot}` }).catch(() => {});
+    throw err;
+  }
   const entry = { label, by: by(s), sum: keys.slice(0, 3).map((k) => itemName(k, ch[k][1] ?? ch[k][0])), n: keys.length, at: stamp() };
   if (JSON.stringify(ch).length < 150000) entry.ch = ch;
   const logPath = `${e.base}/log/${rid('l')}`;
@@ -79,6 +85,7 @@ export async function listSnapshots(server, s, id) {
 
 export async function saveSnapshot(server, s, id, name) {
   if (s.locked) fail('수업이 잠겨 있어 지금은 바꿀 수 없어요.');
+  if (s.read_only) fail(READ_ONLY);
   const e = await loadErd(server, s, id);
   const data = JSON.stringify(e.d);
   if (data.length > SNAP_MAX) fail('ERD가 커서 스냅샷(최대 약 240KB)에 담을 수 없어요.');
@@ -179,6 +186,7 @@ export async function listComments(server, s, id, includeResolved) {
 }
 export async function addComment(server, s, id, { text, table, reply_to: re }) {
   if (s.locked) fail('수업이 잠겨 있어 지금은 바꿀 수 없어요.');
+  if (s.read_only) fail(READ_ONLY);
   if (!String(text || '').trim()) fail('댓글 내용(text)이 필요해요.');
   const e = await loadErd(server, s, id);
   let target = null;
@@ -194,6 +202,7 @@ export async function addComment(server, s, id, { text, table, reply_to: re }) {
 }
 export async function resolveComment(server, s, id, cid, resolved = true) {
   if (s.locked) fail('수업이 잠겨 있어 지금은 바꿀 수 없어요.');
+  if (s.read_only) fail(READ_ONLY);
   const e = await loadErd(server, s, id);
   const all = await list(server, s, `${e.base}/comments`, 300);
   const c = all.find((x) => x.id === cid) || fail('그 댓글이 없어요. list_comments로 확인하세요.');

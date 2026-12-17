@@ -87,8 +87,12 @@ function server(page) {
         result = own(a.p_parent) && !hidden(a.p_parent) ? [...docs].filter(([k]) => k.slice(0, k.lastIndexOf('/')) === a.p_parent).map(([path, data]) => ({ path, data }))
           .sort((x, y) => (y.data.updatedAt || 0) - (x.data.updatedAt || 0)) : [];
         break;
-      case 'ai_key_info': result = { exists: !!me?.key, created: me?.key ? '2026-12-16T00:00:00Z' : null, used: null }; break;
-      case 'ai_key_new': me.key = 'erd_' + 'ab'.repeat(24); result = { key: me.key }; break;
+      case 'ai_key_info': result = { exists: !!me?.key, created: me?.key ? '2026-12-16T00:00:00Z' : null, used: null, hint: me?.key ? me.key.slice(-4) : null,
+        read_only: !!me?.keyRo, expires: me?.key ? '2026-12-24T03:00:00Z' : null, expired: false, log: me?.key ? [{ tool: 'edit_erd', at: '2026-12-17T03:00:00Z' }, { tool: 'get_erd', at: '2026-12-17T02:59:00Z' }] : [] }; break;
+      case 'ai_key_new':
+        if (!(a.p_days >= 1 && a.p_days <= 90)) return refuse('bad_days');
+        me.key = 'erd_' + 'ab'.repeat(22) + 'c0d1'; me.keyRo = !!a.p_read_only; me.keyDays = a.p_days;
+        result = { key: me.key, read_only: me.keyRo, expires: '2026-12-24T03:00:00Z' }; break;
       case 'ai_key_revoke': delete me.key; break;
       case 'my_erd_delete': {
         const p = `teams/${personal(me.id)}/diagrams/${a.p_id}`;
@@ -255,6 +259,19 @@ test('the home page makes an AI connection address and shows how to add it', asy
   await page.reload();
   await expect(page.locator('#hAi')).toContainText('연결 주소 있음');
   await expect(page.locator('#aiUrl')).toHaveCount(0);
+  // only the last 4 characters are shown, with what it may do, until when, and what the AI did
+  await expect(page.locator('#hAi .ai-state code')).toHaveText('erd_…c0d1');
+  await expect(page.locator('#hAi .ai-state')).toContainText('고치기 가능');
+  await expect(page.locator('#hAi .ai-state')).toContainText('쓸 수 있는 기간');
+  await page.locator('.ai-log summary').click();
+  await expect(page.locator('.ai-log li').first()).toContainText('ERD 고치기');
+  // a read-only address for 30 days
+  await page.check('input[name=aiMode][value=ro]');
+  await page.selectOption('#aiDays', '30');
+  await page.click('[data-ai=new]');
+  await expect(page.locator('#hAi .ai-state').first()).toContainText('읽기 전용');
+  await page.reload();
+  await expect(page.locator('#hAi .ai-state')).toContainText('읽기 전용');
   await page.click('[data-ai=off]');
   await expect(page.locator('#hAi')).toContainText('아직 연결 주소가 없어요');
 });

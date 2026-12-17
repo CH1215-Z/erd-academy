@@ -299,26 +299,49 @@ const AI_GUIDE = (url) => `
     <li>에이전트에게 "내 ERD 목록 보여 줘"라고 말해 보세요</li></ol></details>`;
 
 // examples: false in the editor, which shows its own with the open ERD's name
+// what the AI did, as the log shows it
+const AI_TOOL_KO = { list_erds: 'ERD 목록 보기', get_erd: 'ERD 읽기', export_sql: 'SQL 내보내기', create_erd: 'ERD 만들기', import_sql: 'SQL 가져오기',
+  edit_erd: 'ERD 고치기', view_erd: '그림으로 보기', review_erd: '설계 점검', validate_sql: 'SQL 검사', sync_foreign_keys: '참조키 맞추기',
+  check_requirements: '요구사항 대조', generate_dummy_data: '테스트 데이터', learn_sql: 'SQL 학습', generate_dictionary: '정의서 만들기',
+  export_code: '코드 내보내기', compare_versions: '버전 비교', list_snapshots: '스냅샷 목록', save_snapshot: '스냅샷 저장',
+  restore_snapshot: '스냅샷으로 되돌리기', get_history: '변경 이력 보기', list_comments: '댓글 보기', add_comment: '댓글 달기',
+  resolve_comment: '댓글 해결', copy_erd: 'ERD 복사', delete_erd: 'ERD 삭제' };
 function wireAi(box, s, { examples = true } = {}) {
   let shown = null; // the address is shown once, right after it is made
+  let opts = { ro: false, days: 7 };
   const draw = (info) => {
     const when2 = (t) => (t ? new Date(t).toLocaleString('ko-KR') : '아직 없음');
+    const day = (t) => new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const kind = (ro) => (ro ? '<span class="ai-tag ro">읽기 전용</span>' : '<span class="ai-tag rw">고치기 가능</span>');
+    const log = (info.log || []).length ? `<details class="ai-log"><summary>최근 AI 사용 기록 ${info.log.length}건</summary><ul>${info.log.map((x) => `<li><span>${esc(AI_TOOL_KO[x.tool] || x.tool)}</span><time>${esc(day(x.at))}</time></li>`).join('')}</ul></details>` : '';
     box.innerHTML = `
       <p class="ai-lead">Claude · ChatGPT · Gemini에게 "내 쇼핑몰 ERD에 주문 테이블 추가해 줘"처럼 말하면 내 ERD와 우리 조 ERD를 직접 읽고 고치게 할 수 있어요.</p>
       ${examples ? `<details class="ai-examples"><summary>이렇게 말해 보세요</summary>${aiExamples().map(([g, list]) => `<h4>${esc(g)}</h4><ul>${list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`).join('')}
         <p class="ai-note">AI가 바꾸기 직전 상태는 스냅샷으로 저장돼서 언제든 되돌릴 수 있어요. 조 ERD는 그 조의 조장·조원이 지울 수 있어요.</p></details>` : ''}
-      ${shown ? `<div class="ai-url"><input id="aiUrl" readonly value="${esc(shown)}"><button class="g-btn primary" data-ai="copy">복사</button></div>
+      ${shown ? `<div class="ai-url"><input id="aiUrl" readonly value="${esc(shown.url)}"><button class="g-btn primary" data-ai="copy">복사</button></div>
+        <p class="ai-state">${kind(shown.ro)} · ${esc(day(shown.expires))}까지</p>
         <p class="ai-warn">이 주소는 비밀번호와 같아요. 다른 사람에게 보여 주지 마세요. 이 화면을 벗어나면 다시 볼 수 없고, 잊어버리면 새 주소를 만들면 돼요(예전 주소는 끊겨요).</p>`
-        : info.exists ? `<p class="ai-state">● 연결 주소 있음 · 만든 때 ${esc(when2(info.created))} · 마지막 사용 ${esc(when2(info.used))}</p>`
+        : info.exists ? `<p class="ai-state${info.expired ? ' off' : ''}">${info.expired ? '○ 기간이 끝난 연결 주소' : '● 연결 주소 있음'} <code>erd_…${esc(info.hint || '????')}</code> ${kind(info.read_only)}<br>
+          <small>${info.expires ? `${info.expired ? '끝난 때' : '쓸 수 있는 기간'} ${esc(day(info.expires))}${info.expired ? '' : '까지'} · ` : ''}만든 때 ${esc(when2(info.created))} · 마지막 사용 ${esc(when2(info.used))}</small></p>`
           : '<p class="ai-state off">아직 연결 주소가 없어요.</p>'}
+      <div class="ai-opts" role="group" aria-label="새 연결 주소 설정">
+        <label><input type="radio" name="aiMode" value="rw"${opts.ro ? '' : ' checked'}> 고치기 가능</label>
+        <label><input type="radio" name="aiMode" value="ro"${opts.ro ? ' checked' : ''}> 읽기 전용 <small>(보기·점검·내보내기만)</small></label>
+        <label>기간 <select id="aiDays">${[[1, '1일'], [7, '7일'], [30, '30일'], [90, '90일']].map(([d, l]) => `<option value="${d}"${opts.days === d ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      </div>
       <div class="ai-btns">
-        <button class="g-btn${info.exists ? '' : ' primary'}" data-ai="new">${info.exists ? '새 연결 주소 만들기' : '연결 주소 만들기'}</button>
+        <button class="g-btn${info.exists && !info.expired ? '' : ' primary'}" data-ai="new">${info.exists ? '새 연결 주소 만들기' : '연결 주소 만들기'}</button>
         ${info.exists ? '<button class="g-btn" data-ai="off">연결 끊기</button>' : ''}
       </div>
-      ${AI_GUIDE(shown)}`;
+      ${log}
+      ${AI_GUIDE(shown && shown.url)}`;
   };
   const load = async () => { try { draw(await rpc('ai_key_info', { p_token: s.token })); } catch { box.innerHTML = '<p class="home-empty">AI 연결 정보를 불러오지 못했어요.</p>'; } };
   load();
+  box.addEventListener('change', (e) => {
+    if (e.target.name === 'aiMode') opts.ro = e.target.value === 'ro';
+    if (e.target.id === 'aiDays') opts.days = +e.target.value;
+  });
   box.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-ai]');
     if (!b) return;
@@ -329,8 +352,10 @@ function wireAi(box, s, { examples = true } = {}) {
     }
     b.disabled = true;
     try {
-      if (b.dataset.ai === 'new') { shown = MCP_BASE + (await rpc('ai_key_new', { p_token: s.token })).key; }
-      else { await rpc('ai_key_revoke', { p_token: s.token }); shown = null; }
+      if (b.dataset.ai === 'new') {
+        const r = await rpc('ai_key_new', { p_token: s.token, p_read_only: opts.ro, p_days: opts.days });
+        shown = { url: MCP_BASE + r.key, ro: !!r.read_only, expires: r.expires };
+      } else { await rpc('ai_key_revoke', { p_token: s.token }); shown = null; }
       await load();
     } catch { b.disabled = false; alertOnce('잠시 뒤 다시 시도하세요.'); }
   });

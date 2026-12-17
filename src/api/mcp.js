@@ -2,7 +2,7 @@
 // JSON, no sessions), so Claude, ChatGPT and Gemini can all add it as a connector by URL.
 // The student's AI key is part of that URL (…/erd-mcp/erd_…) or an Authorization: Bearer header.
 import { TABLE_COLORS } from '../colors.js';
-import { ApiError, connect, session, listErds, loadErd, saveErd, createErd, view, applySql, applyOps, sqlOf } from './erd-api.js';
+import { ApiError, Conflict, connect, session, listErds, loadErd, saveErd, createErd, view, applySql, applyOps, sqlOf, EXPIRED } from './erd-api.js';
 import { toSvg, layoutCheck } from './erd-view.js';
 import { diffErd, diffJson } from '../diff.js';
 import { commit, listSnapshots, saveSnapshot, restoreSnapshot, compareVersions, checkRequirements, dummyData, learnSql, dictionary, history, listComments, addComment, resolveComment, review, validateSql, syncForeignKeys, copyErd, deleteErd, exportCode, FORMATS } from './erd-extra.js';
@@ -21,7 +21,11 @@ const INSTRUCTIONS = `ERD 아카데미의 학생 ERD를 읽고 고치는 도구�
 - 관계선이 얽혔으면 edit_erd의 untangle로 줄이고 view_erd로 확인하세요. 외래키 논리명이 부모 PK와 다르면 sync_foreign_keys로 미리 보여 준 뒤 맞추세요.
 - CHECK, 여러 컬럼 UNIQUE, 인덱스는 edit_erd의 add_check, add_unique, add_index로 넣습니다. 같은 두 테이블 사이 관계가 여럿이면 add_relation에 columns로 외래키 컬럼 이름을 주세요.
 - 학생 역할(list_erds의 role, can)에 따라 서버가 저장을 막습니다: 조장·조원은 내 ERD와 자기 조 ERD를 고치고 지우며(다른 조 ERD는 화면에서 보고 댓글만, 복사·삭제 불가), 검토자는 댓글만, 방문자는 보기만 합니다. AI 연결로는 내 ERD와 우리 조 ERD만 다룹니다. 막히면 우회하지 말고 이유를 설명하세요.
-- ERD 삭제(delete_erd)는 학생이 분명히 원할 때만, ERD 이름을 확인받은 뒤에 하세요.`;
+- ERD 삭제(delete_erd)는 학생이 분명히 원할 때만, ERD 이름을 확인받은 뒤에 하세요.
+- get_erd의 version을 고치는 도구(edit_erd, import_sql, sync_foreign_keys, restore_snapshot)에 based_on_version으로 주세요. 그 사이 다른 사람이 ERD를 고쳤으면 아무것도 바꾸지 않고 알려 주니, get_erd로 다시 읽고 학생에게 확인한 뒤 다시 하세요. 다른 사람이 같은 테이블을 동시에 고친 경우에도 저장하지 않고 알려 줍니다.
+- 저장 중에 하나라도 실패하면 그 호출에서 바꾼 것은 모두 원래대로 되돌아갑니다.
+- 연결 주소가 읽기 전용이면(list_erds의 connection.read_only) 읽기·점검·그림·SQL 내보내기만 하고, 고쳐 달라는 요청에는 읽기 전용이라 바꿀 수 없다고 말하세요. 주소에는 만료일(connection.expires)이 있습니다.
+- 연결 주소(erd_로 시작하는 키)는 비밀번호와 같으니 답변에 절대 그대로 쓰지 마세요.`;
 
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const TOOLS = [
@@ -132,10 +136,22 @@ function base64(bytes) {
 }
 const text = (value) => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 1) }] });
 
+// tools that change an ERD and so take based_on_version
+const VERSIONED = new Set(['edit_erd', 'import_sql', 'sync_foreign_keys', 'restore_snapshot']);
+for (const t of TOOLS) if (VERSIONED.has(t.name)) t.inputSchema.properties.based_on_version = str('선택: get_erd가 준 version. 그 뒤 다른 사람이 ERD를 고쳤으면 아무것도 바꾸지 않고 알려 줍니다');
+const when = (t) => { try { return new Date(t).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }); } catch { return ''; } };
+
 async function callTool(server, key, name, a = {}) {
-  const s = await session(server, key);
+  const s = await session(server, key, name);
+  if (VERSIONED.has(name) && a.based_on_version && a.erd_id) {
+    const cur = await loadErd(server, s, a.erd_id);
+    if (cur.version !== String(a.based_on_version)) {
+      const last = [...cur.raw.values()].filter((x) => x.at).sort((x, y) => y.at - x.at)[0];
+      throw new Conflict(`get_erd로 읽은 뒤(버전 ${a.based_on_version}) ERD가 바뀌었어요 (지금 버전 ${cur.version}${last ? `, 마지막으로 고친 사람 ${last.by || '?'} · ${when(last.at)}` : ''}). 아무것도 바꾸지 않았어요. get_erd로 다시 읽고 바뀐 내용을 반영해서 다시 시도하세요.`);
+    }
+  }
   switch (name) {
-    case 'list_erds': return text(await listErds(server, s));
+    case 'list_erds': return text({ ...(await listErds(server, s)), connection: { read_only: !!s.read_only, ...(s.expires ? { expires: when(s.expires) } : {}) } });
     case 'get_erd': return text(view(await loadErd(server, s, a.erd_id), a.erd_id));
     case 'export_sql': return text(sqlOf(await loadErd(server, s, a.erd_id), a.dialect));
     case 'create_erd': {
@@ -194,6 +210,9 @@ async function callTool(server, key, name, a = {}) {
   }
 }
 
+// a connection key never goes back out whole
+const mask = (m) => String(m).replace(/erd_[0-9a-f]{44}([0-9a-f]{4})/g, 'erd_…$1');
+
 async function answer(server, key, msg) {
   const { id, method, params = {} } = msg || {};
   if (id === undefined || id === null) return null; // a notification
@@ -211,13 +230,14 @@ async function answer(server, key, msg) {
       case 'tools/call':
         try { return ok(await callTool(server, key, params.name, params.arguments || {})); } catch (e) {
           if (!(e instanceof ApiError)) throw e;
-          const m = e.message === 'bad_key' ? 'AI 연결 키가 맞지 않거나 취소되었어요. ERD 아카데미 홈의 "AI 연결"에서 새 주소를 받아 커넥터를 다시 연결하세요.' : e.message;
-          return ok({ ...text(m), isError: true });
+          const m = e.message === 'bad_key' ? 'AI 연결 키가 맞지 않거나 취소되었어요. ERD 아카데미 홈의 "AI 연결"에서 새 주소를 받아 커넥터를 다시 연결하세요.'
+            : e.message === EXPIRED ? 'AI 연결 주소의 기간이 끝났어요. 학생이 ERD 아카데미 홈의 "AI 연결"에서 새 주소를 만들고 커넥터를 다시 연결해야 해요.' : e.message;
+          return ok({ ...text(mask(m)), isError: true });
         }
       default: return err(-32601, `Method not found: ${method}`);
     }
   } catch (e) {
-    return err(-32603, `서버 오류: ${e.message}`);
+    return err(-32603, mask(`서버 오류: ${e.message}`));
   }
 }
 

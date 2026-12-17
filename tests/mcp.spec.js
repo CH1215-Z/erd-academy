@@ -7,6 +7,8 @@ import { renderPng } from './png.js';
 const KEY = 'erd_' + 'ab'.repeat(24);
 function fakeServer({ png = false } = {}) {
   const docs = new Map();
+  // knobs for the safety tests: a read-only or expired address, a write that fails, and a log
+  const state = { readOnly: false, expired: false, failSet: null, tools: [] };
   const broadcasts = [];
   const fetchImpl = async (url, init) => {
     const fn = url.split('/').pop();
@@ -16,10 +18,14 @@ function fakeServer({ png = false } = {}) {
     switch (fn) {
       case 'ai_session':
         if (a.p_key !== KEY) { status = 400; result = { message: 'bad_key' }; break; }
-        result = { token: 't1', nick: '홍길동', group: 2, account: 'acc-1', class: '테스트', locked: false, room: 'r1' }; break;
+        if (state.expired) { result = { error: 'key_expired' }; break; }
+        state.tools.push(a.p_tool);
+        result = { token: 't1', nick: '홍길동', group: 2, account: 'acc-1', class: '테스트', locked: false, room: 'r1', read_only: state.readOnly, expires: '2026-12-24T00:00:00Z' }; break;
       case 'team_room': result = 'room-' + a.p_team; break;
       case 'doc_get': result = docs.get(a.p_path) ?? null; break;
       case 'doc_set': {
+        if (state.readOnly) { status = 400; result = { message: 'ai_read_only' }; break; }
+        if (state.failSet?.(a.p_path)) { status = 500; result = { message: 'network down' }; break; }
         // like the server: an ERD's own document keeps the creator it was first written by
         const erd = /^teams\/[^/]+\/diagrams\/[^/]+$/.test(a.p_path);
         const old = docs.get(a.p_path);
@@ -29,7 +35,7 @@ function fakeServer({ png = false } = {}) {
         docs.set(a.p_path, data);
         break;
       }
-      case 'doc_delete': docs.delete(a.p_path); break;
+      case 'doc_delete': if (state.readOnly) { status = 400; result = { message: 'ai_read_only' }; break; } docs.delete(a.p_path); break;
       case 'erd_delete': {
         const p = a.p_path, d = docs.get(p);
         if (d && !p.startsWith('teams/t40') && d.createdById !== 'acc-1') { status = 400; result = { message: 'not_creator' }; break; }
@@ -40,7 +46,7 @@ function fakeServer({ png = false } = {}) {
     }
     return new Response(JSON.stringify(result), { status });
   };
-  return { docs, broadcasts, handler: createHandler({ url: 'https://x.supabase.co', anonKey: 'pk', fetchImpl, ...(png ? { renderPng } : {}) }) };
+  return { docs, broadcasts, state, handler: createHandler({ url: 'https://x.supabase.co', anonKey: 'pk', fetchImpl, ...(png ? { renderPng } : {}) }) };
 }
 let n = 0;
 async function call(h, method, params, key = KEY) {
@@ -659,4 +665,61 @@ test('owner and position lock: the AI names an owner and does not move locked ta
   erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
   expect(erd.tables.find((t) => t.name === 'member').owner).toBeUndefined();
   expect(erd.tables.find((t) => t.name === 'member').locked).toBeUndefined();
+});
+
+test('AI safety: read-only and expired addresses, version conflicts, and rollback when a save fails', async () => {
+  const { handler, docs, state } = fakeServer();
+  const id = (await tool(handler, 'create_erd', { name: '안전', sql: SQL })).data.erd_id;
+  expect(state.tools).toContain('create_erd');
+
+  // a read-only address reads but never writes
+  state.readOnly = true;
+  const list = (await tool(handler, 'list_erds', {})).data;
+  expect(list.connection).toMatchObject({ read_only: true });
+  expect((await tool(handler, 'get_erd', { erd_id: id })).error).toBe(false);
+  const ro = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'add_memo', text: 'x' }] });
+  expect(ro.error).toBe(true);
+  expect(ro.text).toContain('읽기 전용');
+  state.readOnly = false;
+
+  // based_on_version: a change by someone else since get_erd stops the edit
+  const v1 = (await tool(handler, 'get_erd', { erd_id: id })).data.version;
+  expect(v1).toMatch(/^v[0-9a-f]{8}$/);
+  const ok = await tool(handler, 'edit_erd', { erd_id: id, based_on_version: v1, operations: [{ op: 'add_memo', text: '첫 메모' }] });
+  expect(ok.error).toBe(false);
+  const v2 = ok.data.saved.version;
+  expect(v2).not.toBe(v1);
+  expect((await tool(handler, 'get_erd', { erd_id: id })).data.version).toBe(v2);
+  // a student edits the member table in the editor meanwhile
+  const base = [...docs.keys()].find((k) => k.endsWith(`/diagrams/${id}`));
+  const [tkey, tdoc] = [...docs].find(([k, v]) => k.startsWith(base + '/items/tb') && JSON.parse(v.s).physical === 'member');
+  docs.set(tkey, { ...tdoc, s: JSON.stringify({ ...JSON.parse(tdoc.s), comment: '학생이 고침' }), rev: 'student:1', by: '김학생', at: Date.now() });
+  const stale = await tool(handler, 'edit_erd', { erd_id: id, based_on_version: v2, operations: [{ op: 'add_memo', text: '늦은 메모' }] });
+  expect(stale.error).toBe(true);
+  expect(stale.text).toContain('김학생');
+  expect((await tool(handler, 'get_erd', { erd_id: id })).data.memos.map((m) => m.text)).toEqual(['첫 메모']);
+
+  // rollback: the second item write fails, so the first goes back and nothing is half saved
+  const before = new Map([...docs].filter(([k]) => k.startsWith(base + '/items/')));
+  const snapCount = (await tool(handler, 'list_snapshots', { erd_id: id })).data.snapshots.length;
+  let n = 0;
+  state.failSet = (p) => p.startsWith(base + '/items/') && ++n === 2;
+  const bad = await tool(handler, 'edit_erd', { erd_id: id, operations: [
+    { op: 'update_table', table: 'member', logical: '회원2' }, { op: 'update_table', table: 'orders', logical: '주문2' }, { op: 'add_memo', text: '실패할 메모' },
+  ] });
+  state.failSet = null;
+  expect(bad.error).toBe(true);
+  expect(bad.text).toContain('원래대로 되돌렸어요');
+  const after = new Map([...docs].filter(([k]) => k.startsWith(base + '/items/')));
+  expect([...after.keys()].sort()).toEqual([...before.keys()].sort());
+  for (const [k, v] of before) expect(after.get(k).s).toBe(v.s);
+  // and no "before" snapshot is left behind for a change that did not happen
+  expect((await tool(handler, 'list_snapshots', { erd_id: id })).data.snapshots).toHaveLength(snapCount);
+
+  // an expired address is refused with a clear message, and the key is never echoed
+  state.expired = true;
+  const ex = await tool(handler, 'list_erds', {});
+  expect(ex.error).toBe(true);
+  expect(ex.text).toContain('기간이 끝났어요');
+  expect(ex.text).not.toContain(KEY);
 });

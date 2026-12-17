@@ -105,6 +105,37 @@ test('a group ERD is made in the group and opens from the group list', async ({ 
   await expect(page.locator('#leftbar')).toBeVisible();
 });
 
+test('the home button goes back to the home page even from a diagram in this browser (?id=)', async ({ page }) => {
+  await login(page, '정학생', '3333', 1);
+  await expect(page.locator('.home-hero h1')).toHaveText('정학생');
+  await page.goto('./?id=local-test');
+  await expect(page.locator('#leftbar')).toBeVisible();
+  await page.click('[data-cmd=home]');
+  await expect(page.locator('.home-hero h1')).toHaveText('정학생');
+  expect(new URL(page.url()).search).toBe('');
+});
+
+test('the gallery sorts ERDs into My ERD, my group and this browser', async ({ page }) => {
+  await login(page, '한학생', '4444', 3);
+  await page.locator('[data-h=new][data-team="3조"]').click();
+  await page.fill('.ask input', '조 설계');
+  await page.click('.ask .primary');
+  await expect(page.locator('#teamChipText')).toContainText('3조');
+  await page.click('[data-cmd=home]');
+  await page.locator('[data-h=new]').last().click();
+  await page.fill('.ask input', '나만의 설계');
+  await page.click('.ask .primary');
+  await expect(page.locator('#teamChipText')).toContainText('내 ERD');
+  await page.locator('.tb[data-cmd=gallery]').click();
+  const chips = page.locator('#glSrc .chip');
+  await expect(chips).toHaveText([/전체/, /My ERD 1/, /3조 1/, /내 브라우저/]);
+  await expect(page.locator('#glSrc')).not.toContainText('수업');
+  await chips.nth(2).click();
+  await expect(page.locator('.gl-badge')).toHaveText(['3조']);
+  await page.locator('.btn[data-gl=open]').click();
+  await expect(page.locator('#teamChipText')).toContainText('3조');
+});
+
 test('the home page makes an AI connection address and shows how to add it', async ({ page }) => {
   await login(page, '최학생', '2222', 1);
   await expect(page.locator('#hAi')).toContainText('아직 연결 주소가 없어요');

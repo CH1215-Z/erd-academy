@@ -359,9 +359,10 @@ async function start(s, team) {
   const kicked = () => { ls.del(SKEY); alertOnce('선생님이 참여자를 정리했습니다. 다시 로그인해 주세요.'); setTimeout(() => location.reload(), 2500); };
   const be = createBackend({ token: s.token, roomKey: s.room, onKicked: kicked, onLockedWrite: () => setLocked(true, s.cls) });
   window.claude = { use: async (n) => (n === 'db' ? be.db : n === 'room' ? be.room : n === 'downloads' ? be.downloads : null) };
-  window.ACADEMY = { cls: s.cls, nick: s.nick, personal: s.account ? personalTeam(s) : null,
+  window.ACADEMY = { cls: s.cls, nick: s.nick, personal: s.account ? personalTeam(s) : null, group: s.account && s.group ? groupName(s.group) : null,
     leave: () => { ls.del(SKEY); location.hash = ''; location.reload(); },
-    home: s.account ? () => { location.hash = 'home'; location.reload(); } : null,
+    // drop ?id= and #diagram= so the reload lands on the home page, not back in the editor
+    home: s.account ? () => { history.replaceState(null, '', location.pathname + '#home'); location.reload(); } : null,
     // the editor's AI button shows the same AI connection (MCP) panel as the home page
     aiConnect: s.account ? (box) => wireAi(box, s) : null };
   await import('../editor.js');
@@ -384,7 +385,7 @@ async function boot() {
     const cur = { ...s, locked: r.locked, cls: r.class, nick: r.nick, room: r.room, group: r.group ?? s.group, account: r.account ?? s.account };
     ls.set(SKEY, cur);
     // an ERD link or a diagram in this browser (?id=) opens the editor; otherwise the home page
-    if (location.hash.startsWith('#diagram=') || new URLSearchParams(location.search).has('id') || !cur.account) start(cur);
+    if (!cur.account || (location.hash !== '#home' && (location.hash.startsWith('#diagram=') || new URLSearchParams(location.search).has('id')))) start(cur);
     else { if (location.hash === '#home') history.replaceState(null, '', location.pathname + location.search); homeScreen(cur); }
   } catch (e) {
     if (e.code === 'not_member') { ls.del(SKEY); joinScreen('로그인 정보가 만료되었습니다. 다시 로그인해 주세요.'); }

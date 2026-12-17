@@ -475,11 +475,31 @@ export function createTeam(ed) {
   T.openDiagram = (id) => open(id);
   T.shareNow = () => shareCurrent();
   T.leaveShared = () => { if (T.shared) leave(); };
+  T.isTeam = (name) => !!name && !!tk() && teamKey(name) === tk();
+  // another team's diagrams, read once (the gallery shows My ERD and the group side by side)
+  T.listOf = async (name) => {
+    if (!T.db || !name) return [];
+    if (T.isTeam(name)) return T.list;
+    const snap = await T.db.collection(`teams/${teamKey(name)}/diagrams`).orderBy('updatedAt', 'desc').limit(200).get();
+    return snap.docs.map(listItem);
+  };
+  // open a diagram of that team, moving over to it first
+  T.openIn = async (name, id) => {
+    if (!T.db || !name) return;
+    if (T.isTeam(name)) { await open(id); return; }
+    // leave() sends what is pending first; those writes already hold their own path
+    if (T.shared) leave();
+    T.teamName = name;
+    ls.set('erd:team', name);
+    subscribeList();
+    await open(id);
+  };
   // a personal copy of a team diagram, to keep or to start from
-  T.copyToMine = async (id) => {
+  T.copyToMine = async (id, name) => {
     try {
       const session = T.shared, team = tk();
-      const snap = await itemsCol(id).limit(1000).get();
+      const col = name && !T.isTeam(name) ? T.db.collection(`teams/${teamKey(name)}/diagrams/${id}/items`) : itemsCol(id);
+      const snap = await col.limit(1000).get();
       if (session !== T.shared || team !== tk()) return;
       const items = snap.docs.map((d) => [d.id, (d.data() || {}).s]).filter(([, v]) => typeof v === 'string');
       if (!items.length) { ed.toast('복사할 내용이 없습니다.'); return; }
@@ -529,12 +549,13 @@ export function createTeam(ed) {
     } catch { ed.toast('삭제하지 못했습니다 (권한이 없거나 연결이 끊겼습니다).', 4000); }
   }
 
+  const listItem = (d) => { const x = d.data() || {}; return { id: d.id, createdBy: x.createdBy, name: x.name, tables: x.tables, shapes: x.shapes, updatedBy: x.updatedBy, updatedAt: x.updatedAt, thumb: x.thumb || '', tags: Array.isArray(x.tags) ? x.tags : [], desc: x.desc || '' }; };
   function subscribeList() {
     if (unsubList) { unsubList(); unsubList = null; }
     T.list = []; T.listLoaded = false;
     if (!T.db || !tk()) return;
     unsubList = T.db.collection(`teams/${tk()}/diagrams`).orderBy('updatedAt', 'desc').limit(200).onSnapshot((snap) => {
-      T.list = snap.docs.map((d) => { const x = d.data() || {}; return { id: d.id, createdBy: x.createdBy, name: x.name, tables: x.tables, shapes: x.shapes, updatedBy: x.updatedBy, updatedAt: x.updatedAt, thumb: x.thumb || '', tags: Array.isArray(x.tags) ? x.tags : [], desc: x.desc || '' }; });
+      T.list = snap.docs.map(listItem);
       ed.galleryChanged?.();
       if (!snap.metadata.fromCache) T.listLoaded = true;
       refreshDialog();

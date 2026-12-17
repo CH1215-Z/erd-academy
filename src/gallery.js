@@ -27,14 +27,26 @@ function readLocal(currentId) {
   return out;
 }
 
-function readTeam(team) {
-  if (!team || !team.teamName) return [];
-  return (team.list || []).map((x) => ({
-    src: 'team', id: x.id, name: x.name || '이름 없는 다이어그램', desc: String(x.desc || ''),
+// one team's list; src is the source chip it belongs to, name the team it lives in
+function readTeam(team, list, src, name) {
+  return (list || []).map((x) => ({
+    src, team: name, id: x.id, name: x.name || '이름 없는 다이어그램', desc: String(x.desc || ''),
     tags: Array.isArray(x.tags) ? x.tags.map(String) : [], thumb: typeof x.thumb === 'string' ? x.thumb : '',
     tables: Number(x.tables) || 0, shapes: Number(x.shapes) || 0, by: x.createdBy || x.updatedBy || '', at: Number(x.updatedAt) || 0,
-    cur: !!(team.shared && team.shared.id === x.id), data: null,
+    cur: !!(team.shared && team.isTeam?.(name) && team.shared.id === x.id), data: null,
   }));
+}
+
+// The sources: on the academy site My ERD, the student's group and (when visiting) the team
+// that is open now; elsewhere the one shared team. Each is [src, label, team name].
+function sourcesOf(team) {
+  const A = window.ACADEMY;
+  if (!team || !team.db) return [];
+  if (!A?.personal) return team.teamName ? [['team', '팀', team.teamName]] : [];
+  const out = [['mine', 'My ERD', A.personal]];
+  if (A.group) out.push(['group', A.group, A.group]);
+  if (team.teamName && !out.some(([, , n]) => team.isTeam?.(n))) out.push(['other', team.label(), team.teamName]);
+  return out;
 }
 
 function ago(t) {
@@ -84,11 +96,29 @@ export function createGallery(ed) {
   let body = null;
   let items = [];
   let armed = null; // local diagram whose delete button was pressed once
+  let srcs = [];      // [src, label, team name]
+  let pending = 0;    // team lists still being read
+  const lists = new Map(); // team name -> list read once
 
   const isOpen = () => body && body.isConnected;
+  const labelOf = (src) => (src === 'local' ? '내 브라우저' : srcs.find(([k]) => k === src)?.[1] || '팀');
 
+  // the open team's list is live; the others are read when the gallery opens
   function load() {
-    items = [...readTeam(ed.team), ...readLocal(ed.currentId())];
+    srcs = sourcesOf(ed.team);
+    items = [
+      ...srcs.flatMap(([src, , name]) => readTeam(ed.team, ed.team.isTeam?.(name) || !window.ACADEMY ? ed.team.list : lists.get(name), src, name)),
+      ...readLocal(ed.currentId()),
+    ];
+  }
+  async function fetchOthers() {
+    const others = srcs.filter(([, , name]) => !ed.team.isTeam?.(name));
+    pending = others.length;
+    await Promise.all(others.map(async ([, , name]) => {
+      try { lists.set(name, await ed.team.listOf(name)); } catch { /* shown as empty */ }
+      pending--;
+      if (isOpen()) { load(); fill(); }
+    }));
   }
 
   function card(it) {
@@ -101,7 +131,7 @@ export function createGallery(ed) {
         : `<span class="material-icons">${it.shapes && !it.tables ? 'category' : 'table_chart'}</span>`;
     return `<li class="gl-card${it.cur ? ' cur' : ''}" data-src="${it.src}" data-id="${esc(it.id)}">
       <button class="gl-thumb" data-gl="open" title="열기">${img}
-        <span class="gl-badge ${it.src}">${it.src === 'team' ? (window.ACADEMY ? '수업' : '팀') : '내 브라우저'}</span>
+        <span class="gl-badge ${it.src === 'local' ? 'local' : 'team'}">${esc(labelOf(it.src))}</span>
         ${it.cur ? '<span class="gl-badge now">열려 있음</span>' : ''}</button>
       <div class="gl-info">
         <b class="gl-title" title="${esc(it.name)}">${esc(it.name)}</b>
@@ -109,8 +139,8 @@ export function createGallery(ed) {
         <small class="gl-meta">${meta}</small>
         ${it.tags.length ? `<div class="gl-tags">${it.tags.slice(0, 8).map((t) => `<button class="gl-tag${state.tags.some((x) => tagKey(x) === tagKey(t)) ? ' on' : ''}" data-gl="tag" data-tag="${esc(t.replace(/^#/, ''))}">#${esc(t.replace(/^#/, ''))}</button>`).join('')}</div>` : ''}
         <div class="gl-acts">
-          ${it.cur ? '<span class="muted">지금 보는 중</span>' : `<button class="btn primary" data-gl="open">${it.src === 'team' ? '같이 편집' : '열기'}</button>`}
-          ${it.src === 'team' ? '<button class="btn" data-gl="copy" title="내 브라우저에 사본 만들기">내 작업으로 복사</button>' : ''}
+          ${it.cur ? '<span class="muted">지금 보는 중</span>' : `<button class="btn primary" data-gl="open">${it.src === 'local' || it.src === 'mine' ? '열기' : '같이 편집'}</button>`}
+          ${it.src !== 'local' && it.src !== 'mine' ? '<button class="btn" data-gl="copy" title="내 브라우저에 사본 만들기">내 작업으로 복사</button>' : ''}
           ${it.src === 'local' ? `<button class="btn danger gl-del${armed === it.id ? ' armed' : ''}" data-gl="del" title="이 브라우저에서 삭제" aria-label="이 브라우저에서 삭제">${armed === it.id ? '정말 삭제' : '<span class="material-icons">delete_outline</span>'}</button>` : ''}
         </div>
       </div></li>`;
@@ -140,22 +170,22 @@ export function createGallery(ed) {
     const pool = items.filter((it) => state.src === 'all' || it.src === state.src);
     const list = filterGallery(items, state);
     const tags = tagCounts(pool);
-    const nTeam = items.filter((x) => x.src === 'team').length, nLocal = items.length - nTeam;
-    const teamLabel = window.ACADEMY ? '수업' : '팀';
-    body.querySelector('#glSrc').innerHTML = [['all', `전체 ${items.length}`], ['team', `${teamLabel} ${nTeam}`], ['local', `내 브라우저 ${nLocal}`]]
-      .map(([k, l]) => `<button class="chip${state.src === k ? ' on' : ''}" data-gl="src" data-v="${k}">${l}</button>`).join('');
+    if (state.src !== 'all' && state.src !== 'local' && !srcs.some(([k]) => k === state.src)) state.src = 'all';
+    const n = (k) => items.filter((x) => x.src === k).length;
+    body.querySelector('#glSrc').innerHTML = [['all', '전체', items.length], ...srcs.map(([k, l]) => [k, l, n(k)]), ['local', '내 브라우저', n('local')]]
+      .map(([k, l, c]) => `<button class="chip${state.src === k ? ' on' : ''}" data-gl="src" data-v="${esc(k)}">${esc(l)} ${c}</button>`).join('');
     body.querySelector('#glTags').innerHTML = tags.length
       ? tags.slice(0, 40).map((t) => `<button class="chip${state.tags.some((x) => tagKey(x) === tagKey(t.tag)) ? ' on' : ''}" data-gl="tag" data-tag="${esc(t.tag)}">#${esc(t.tag)} <small>${t.n}</small></button>`).join('')
         + (state.tags.length ? '<button class="chip gl-clear" data-gl="clear"><span class="material-icons">close</span>태그 해제</button>' : '')
       : '<span class="muted">태그가 있는 다이어그램이 없습니다. 설정(⚙)에서 태그를 붙일 수 있어요.</span>';
-    const noTeam = !ed.team || !ed.team.teamName;
+    const noTeam = !srcs.length;
     const filtered = state.q || state.tags.length;
     body.querySelector('#glCount').textContent = filtered ? `${pool.length}개 중 ${list.length}개` : `${list.length}개`;
     body.querySelector('#glGrid').innerHTML = list.length
       ? list.map(card).join('')
       : `<li class="gl-empty">${filtered ? '조건에 맞는 다이어그램이 없습니다.'
-        : state.src === 'team' && noTeam ? '팀 공유에 참여하면 팀 다이어그램이 여기에 보입니다.'
-          : state.src === 'team' && !ed.team.listLoaded ? '불러오는 중…' : '아직 다이어그램이 없습니다.'}</li>`;
+        : state.src !== 'local' && noTeam ? '팀 공유에 참여하면 팀 다이어그램이 여기에 보입니다.'
+          : state.src !== 'local' && (pending || !ed.team.listLoaded) ? '불러오는 중…' : '아직 다이어그램이 없습니다.'}</li>`;
     drawLive();
   }
 
@@ -167,13 +197,14 @@ export function createGallery(ed) {
 
   function act(kind, li) {
     const id = li?.dataset.id, src = li?.dataset.src;
+    const it = items.find((x) => x.id === id && x.src === src);
     if (kind === 'open') {
-      const it = items.find((x) => x.id === id && x.src === src);
       if (!it || it.cur) return;
       ed.closeModal();
-      if (src === 'team') ed.team.openDiagram(id);
-      else ed.openLocal(id);
-    } else if (kind === 'copy') ed.team.copyToMine(id);
+      if (src === 'local') ed.openLocal(id);
+      else if (ed.team.openIn) ed.team.openIn(it.team, id);
+      else ed.team.openDiagram(id);
+    } else if (kind === 'copy' && it) ed.team.copyToMine(id, it.team);
     else if (kind === 'del' && src === 'local') {
       if (armed !== id) { armed = id; fill(); return; }
       armed = null;
@@ -186,6 +217,7 @@ export function createGallery(ed) {
 
   function open() {
     load();
+    fetchOthers();
     body = ed.modal('갤러리', `
       <div class="gl-bar">
         <label class="gl-search"><span class="material-icons">search</span><input id="glQ" type="search" placeholder="제목, 설명, 태그, 작성자로 검색" value="${ed.esc(state.q)}" aria-label="갤러리 검색"></label>

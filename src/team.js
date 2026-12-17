@@ -408,7 +408,7 @@ export function createTeam(ed) {
     clearTimeout(flushTimer); flushTimer = null;
     clearTimeout(metaTimer); metaTimer = null;
     base = new Map(); sent = new Map(); inflight = new Set(); order = new Map(); deferred = [];
-    loaded = false; seeded = false; blankMeta = null; T.readOnly = false; T.readOnlyWhy = ''; errorShown = false;
+    loaded = false; seeded = false; blankMeta = null; T.readOnly = false; T.readOnlyWhy = ''; T.noCopyWhy = ''; errorShown = false;
   }
 
   async function open(id, quiet, seed, existing) {
@@ -419,6 +419,7 @@ export function createTeam(ed) {
     // in the academy a role may only look (reviewer, visitor) or the ERD is another group's
     const why = window.ACADEMY?.readOnlyWhy?.(T.teamName);
     if (why) { T.readOnly = true; T.readOnlyWhy = why; }
+    T.noCopyWhy = window.ACADEMY?.noCopyWhy?.(T.teamName) || '';
     ls.set(`erd:open:${tk()}`, id);
     ed.setKey(`erd:t:${tk()}:${id}`);
     ed.resetHistory();
@@ -501,6 +502,8 @@ export function createTeam(ed) {
   };
   // a personal copy of a team diagram, to keep or to start from
   T.copyToMine = async (id, name) => {
+    const no = window.ACADEMY?.noCopyWhy?.(name || T.teamName);
+    if (no) { ed.toast(no, 4000); return; }
     try {
       const session = T.shared, team = tk();
       const col = name && !T.isTeam(name) ? T.db.collection(`teams/${teamKey(name)}/diagrams/${id}/items`) : itemsCol(id);

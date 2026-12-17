@@ -57,7 +57,7 @@ export function connect({ url, anonKey, fetchImpl = fetch, renderPng = null }) {
     const body = text ? JSON.parse(text) : null;
     if (!r.ok) {
       const m = String(body?.message || r.status);
-      fail(m.includes('bad_key') ? 'bad_key' : m.includes('locked') ? '수업이 잠겨 있어 지금은 바꿀 수 없어요.' : m.includes('not_creator') ? '이 ERD를 지울 권한이 없어요.' : m.includes('role_denied') ? '내 역할로는 이 ERD를 바꿀 수 없어요. 조장·조원은 내 ERD와 자기 조 ERD를 고치고 지우며, 검토자는 모든 조에 댓글만, 방문자는 보기만 할 수 있어요.' : m.includes('not_owner') ? '이 ERD를 바꿀 권한이 없어요.' : m.includes('too_large') ? '내용이 너무 커서 저장할 수 없어요.' : `서버 오류: ${m}`);
+      fail(m.includes('bad_key') ? 'bad_key' : m.includes('locked') ? '수업이 잠겨 있어 지금은 바꿀 수 없어요.' : m.includes('not_creator') ? '이 ERD를 지울 권한이 없어요.' : m.includes('role_denied') ? '내 역할로는 이 ERD를 바꿀 수 없어요. 조장·조원은 내 ERD와 자기 조 ERD를 고치고 지우며(다른 조는 보기와 댓글만), 검토자는 모든 조에 댓글만, 방문자는 보기만 할 수 있어요.' : m.includes('not_owner') ? '이 ERD를 바꿀 권한이 없어요.' : m.includes('too_large') ? '내용이 너무 커서 저장할 수 없어요.' : `서버 오류: ${m}`);
     }
     return body;
   };

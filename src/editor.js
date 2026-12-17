@@ -1925,7 +1925,7 @@ function moveDragged(e) {
   renderMinimap();
 }
 
-const copyableDrag = (d) => ['table', 'memo', 'shape'].includes(d.type) && !readOnlyNow();
+const copyableDrag = (d) => ['table', 'memo', 'shape'].includes(d.type) && !readOnlyNow() && !(team.shared && team.noCopyWhy);
 // the originals go back where they were and copies land where the drag ended, as one undo step
 function dropCopies(d) {
   const it = d.items.find((x) => sel.ids.includes(x.o.id)) || d.items[0];
@@ -2903,6 +2903,7 @@ function deleteLocal(id) {
 }
 
 function copyDiagram() {
+  if (noCopy()) return;
   saveNow();
   const id = newDiagramId();
   const copy = JSON.parse(snap());
@@ -3509,7 +3510,14 @@ function duplicateTable(t, point) {
 // ------------------------------------------------------------------ clipboard
 let CLIP = null, pasteCount = 0;
 const CLIP_TAG = 'erd-studio-clip';
+// another group's ERD in the class: look and comment, but no copies or exports
+function noCopy() {
+  const why = team.shared && team.noCopyWhy;
+  if (why) toast(why, 4000);
+  return !!why;
+}
 function copySelection(cut = false) {
+  if (noCopy()) return false;
   if (!sel.type || !sel.ids.length || ['rel', 'link', 'msg'].includes(sel.type)) { if (sel.type) toast('복사할 테이블·도형·메모를 먼저 선택하세요.'); return false; }
   const ids = new Set(sel.ids);
   const clip = { [CLIP_TAG]: 1, at: Date.now(), tables: [], relations: [], memos: [], domains: [], shapes: [], links: [], msgs: [] };
@@ -3800,6 +3808,7 @@ async function exportPng(scale = 2) {
 
 const DIALECTS = [['mysql', 'MySQL / MariaDB'], ['postgresql', 'PostgreSQL'], ['oracle', 'Oracle'], ['mssql', 'SQL Server (MSSQL)'], ['sqlite', 'SQLite']];
 function exportDialog(tab = 'sql') {
+  if (noCopy()) return;
   const hasTables = D.tables.length > 0;
   const body = modal('내보내기', `
   <div class="tabs"><button data-tab="sql">SQL DDL</button><button data-tab="ts">TypeScript</button><button data-tab="mongo">MongoDB</button><button data-tab="img">이미지 (PNG)</button><button data-tab="xls">엑셀 (.xlsx)</button><button data-tab="docs">정의서·문서</button><button data-tab="json">백업 (JSON)</button></div>

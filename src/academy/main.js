@@ -39,24 +39,25 @@ const personalTeam = (s) => '@' + s.account;
 // same rules on every write; these only decide what the pages offer.
 const ROLE_KO = { leader: '조장', member: '조원', reviewer: '검토자', visitor: '방문자' };
 const ROLE_HELP = {
-  leader: '우리 조 ERD를 만들고 고치고 지우며, 조원의 역할을 정할 수 있어요. 다른 조 ERD는 보이지 않아요.',
-  member: '우리 조 ERD를 만들고 고치고 지울 수 있어요. 다른 조 ERD는 보이지 않아요.',
+  leader: '우리 조 ERD를 만들고 고치고 지우며, 조원의 역할을 정할 수 있어요. 다른 조 ERD는 보고 댓글만 달 수 있어요.',
+  member: '우리 조 ERD를 만들고 고치고 지울 수 있어요. 다른 조 ERD는 보고 댓글만 달 수 있어요.',
   reviewer: '모든 조의 ERD를 보고 댓글을 달 수 있어요. ERD를 만들거나 고치지는 못해요.',
   visitor: '모든 조의 ERD를 볼 수만 있어요.',
 };
 const roleOf = (s) => (s && ROLE_KO[s.role] ? s.role : 'member');
 const writer = (s) => ['leader', 'member'].includes(roleOf(s));
-// leaders and members see their own group only; reviewers and visitors see every group
-const seesAll = (s) => !writer(s);
-const seesTeam = (s, team) => !!team && (team === personalTeam(s) || seesAll(s) || (!!s.group && team === groupName(s.group)));
+// everyone sees every group (another student's My ERD stays private)
+const seesTeam = (s, team) => !!team && (!team.startsWith('@') || team === personalTeam(s));
 // may this student change ERDs of the team (a group name or the personal '@…' space)?
 const canEditTeam = (s, team) => !!team && writer(s) && (team === personalTeam(s) || (!!s.group && team === groupName(s.group)));
 const readOnlyWhy = (s, team) => (canEditTeam(s, team) ? ''
   : roleOf(s) === 'reviewer' ? '검토자는 보기와 댓글만 할 수 있어요.'
     : roleOf(s) === 'visitor' ? '방문자는 보기만 할 수 있어요.'
-      : '다른 조의 ERD는 열 수 없어요.');
+      : '다른 조 ERD는 보기와 댓글만 할 수 있어요.');
 // who may delete an ERD: whoever may change the team's ERDs (My ERD, or one's own group as leader or member)
 const canDeleteErd = (s, team) => canEditTeam(s, team);
+// copying (a copy in My ERD or this browser, Ctrl+C, export) only from what one may change
+const noCopyWhy = (s, team) => (canEditTeam(s, team) ? '' : '다른 조 ERD는 복사하거나 내보낼 수 없어요. 보기와 댓글만 할 수 있어요.');
 
 async function joinScreen(msg) {
   const last = ls.get('erda:last') || {};
@@ -398,7 +399,7 @@ function adminScreen() {
         <details class="adm-acc" id="aAcc"${accOpen ? ' open' : ''}><summary>학생 계정 ${(st.accounts || []).length}명</summary>
           ${accRows(st)}
           <p class="gate-foot">조와 역할을 고르고 "저장"을 누르세요. 조장은 조마다 한 명이라, 다른 학생을 조장으로 정하면 원래 조장은 조원이 됩니다. 조장이 다른 조로 옮기거나 조장이 아니게 되면 그 조에 먼저 들어온 조원이 조장을 이어받습니다.</p>
-          <p class="gate-foot"><b>조장</b> 우리 조 ERD 작성·수정·삭제, 조원 역할 지정 · <b>조원</b> 우리 조 ERD 작성·수정·삭제 (조장·조원은 다른 조가 보이지 않고 내 ERD를 씀) · <b>검토자</b> 모든 조 보기와 댓글 · <b>방문자</b> 모든 조 보기만.</p>
+          <p class="gate-foot"><b>조장</b> 우리 조 ERD 작성·수정·삭제, 조원 역할 지정 · <b>조원</b> 우리 조 ERD 작성·수정·삭제 (조장·조원은 내 ERD도 쓰고, 다른 조 ERD는 보기와 댓글만 · 복사·삭제 불가) · <b>검토자</b> 모든 조 보기와 댓글 · <b>방문자</b> 모든 조 보기만.</p>
           <p class="gate-foot">초기화하면 그 학생이 다음에 로그인할 때 입력한 4자리가 새 비밀번호가 됩니다.</p>
         </details>
         <details class="adm-acc adm-erds" id="aErds"><summary>조 ERD 관리</summary><p class="gate-foot">불러오는 중…</p></details>
@@ -531,6 +532,7 @@ async function start(s, team) {
     readOnlyWhy: s.account ? (team) => readOnlyWhy(s, team) || null : null,
     canDelete: s.account ? (team) => canDeleteErd(s, team) : null,
     seesTeam: s.account ? (team) => seesTeam(s, team) : null,
+    noCopyWhy: s.account ? (team) => noCopyWhy(s, team) || null : null,
     madeBy: (d) => madeBy(s, d), deleteErd: s.account ? (team, id) => deleteErd(s, team, id) : null, personal: s.account ? personalTeam(s) : null, group: s.account && s.group ? groupName(s.group) : null,
     leave: () => { ls.del(SKEY); location.hash = ''; location.reload(); },
     // drop ?id= and #diagram= so the reload lands on the home page, not back in the editor

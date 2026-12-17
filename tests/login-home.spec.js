@@ -12,10 +12,11 @@ function server(page) {
     if (!me || me.role === 'visitor') return true;
     if (me.role === 'reviewer') return p.startsWith('teams/t40') || !(/^teams\/[^/]+\/diagrams\/[^/]+\/comments\/[^/]+$/.test(p) || /^teams\/[^/]+\/notifs\//.test(p));
     if (p.startsWith('teams/t40')) return false;
+    if (/^teams\/[^/]+\/diagrams\/[^/]+\/comments\/[^/]+$/.test(p) || /^teams\/[^/]+\/notifs\//.test(p)) return false;
     return !p.startsWith('teams/' + groupKey(me.group) + '/');
   };
-  // leaders and members read their own group only
-  const hidden = (p) => !p.startsWith('teams/t40') && me && ['leader', 'member'].includes(me.role) && !p.startsWith('teams/' + groupKey(me.group));
+  // everyone reads every group (another student's My ERD is kept apart by own())
+  const hidden = () => false;
   const refuse = (message) => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ message, code: 'P0001' }) });
   const crew = () => ({ group: me.group, role: me.role, members: [...accounts].filter(([, v]) => v.group === me.group).map(([name, v]) => ({ name, role: v.role, me: v === me })) });
   const fillLeader = (g, except) => {
@@ -168,8 +169,22 @@ test('a group ERD is made in the group and opens from the group list', async ({ 
   await expect(page.locator('#hGroup .home-del')).toHaveCount(1);
   await page.click('#hOut');
   await login(page, '다른조학생', '3333', 3);
-  await expect(page.locator('.home-team')).toHaveCount(1);
   await expect(page.locator('#hGroup .home-card')).toHaveCount(0);
+  // another group's ERD: seen and commented on, never changed, deleted, copied or exported
+  await page.click('.home-team[data-team="2조"]');
+  await expect(page.locator('#hGroup .home-card')).toContainText('조 과제');
+  await expect(page.locator('#hGroup .home-del')).toHaveCount(0);
+  await expect(page.locator('#hGroupAdd .home-ro')).toContainText('다른 조 ERD는 보기와 댓글만');
+  await page.click('#hGroup .home-card');
+  await expect(page.locator('#savedState')).toContainText('읽기 전용 · 다른 조 ERD는 보기와 댓글만');
+  await page.click('[data-cmd=export]');
+  await expect(page.locator('.toast').last()).toContainText('복사하거나 내보낼 수 없어요');
+  await expect(page.locator('.modal')).toHaveCount(0);
+  await page.click('[data-cmd=gallery]');
+  await expect(page.locator('.gl-card').filter({ hasText: '조 과제' })).toBeVisible();
+  await expect(page.locator('[data-gl=copy]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.click('[data-cmd=home]');
   await page.click('#hOut');
   await login(page, '이학생', '1111', 2);
   await page.click('#hGroup .home-card');

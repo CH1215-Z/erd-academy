@@ -148,7 +148,7 @@ export function createGallery(ed) {
         ${it.tags.length ? `<div class="gl-tags">${it.tags.slice(0, 8).map((t) => `<button class="gl-tag${state.tags.some((x) => tagKey(x) === tagKey(t)) ? ' on' : ''}" data-gl="tag" data-tag="${esc(t.replace(/^#/, ''))}">#${esc(t.replace(/^#/, ''))}</button>`).join('')}</div>` : ''}
         <div class="gl-acts">
           ${it.cur ? '<span class="muted">지금 보는 중</span>' : `<button class="btn primary" data-gl="open">${it.src === 'local' || it.src === 'mine' ? '열기' : '같이 편집'}</button>`}
-          ${it.src !== 'local' && it.src !== 'mine' ? '<button class="btn" data-gl="copy" title="내 브라우저에 사본 만들기">내 작업으로 복사</button>' : ''}
+          ${it.src !== 'local' && it.src !== 'mine' && !window.ACADEMY?.noCopyWhy?.(it.team) ? '<button class="btn" data-gl="copy" title="내 브라우저에 사본 만들기">내 작업으로 복사</button>' : ''}
         </div>
       </div></li>`;
   }

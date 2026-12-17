@@ -18,6 +18,11 @@ const rid = (p) => p + Date.now().toString(36) + Math.random().toString(36).slic
 let lastAt = 0;
 const stamp = () => (lastAt = Math.max(Date.now(), lastAt + 1));
 import { diffErd, diffJson, alterSql, restorePart } from '../diff.js';
+import { designReview, CATEGORY as REVIEW_CAT } from '../designReview.js';
+import { matchRequirements, REQ_STATUS } from '../requirements.js';
+import { generateDummy } from '../dummy.js';
+import { joinSql, crudSql, explainRelation, explainError } from '../learn.js';
+import { DOC_PARTS, docsMarkdown, docsCsv } from '../docs.js';
 const SNAP_MAX = 240000; // what the editor allows for a team snapshot
 const SNAP_KEEP = 40;    // the editor keeps this many
 const when = (t) => (t ? new Date(t).toISOString() : null);
@@ -253,7 +258,79 @@ export function review(e, id) {
   const order = { error: 0, warn: 1, info: 2 };
   out.sort((a, b) => order[a.level] - order[b.level]);
   const count = (l) => out.filter((x) => x.level === l).length;
-  return { erd_id: id, name: d.name, summary: { errors: count('error'), warnings: count('warn'), notes: count('info'), tables: d.tables.length, relations: d.relations.length }, issues: out };
+  // the design review: normal forms, repeated data, missing relations, cardinality, personal data …
+  const design = designReview(d).map((x) => ({ category: REVIEW_CAT[x.category], level: x.level, ...(x.table ? { table: x.table } : {}), ...(x.column ? { column: x.column } : {}), message: x.message, why: x.why, confirm: x.confirm, ...(x.fix ? { fix: x.fix } : {}) }));
+  return { erd_id: id, name: d.name, summary: { errors: count('error'), warnings: count('warn'), notes: count('info'), design_points: design.length, tables: d.tables.length, relations: d.relations.length }, issues: out, design,
+    ...(design.length ? { design_note: '설계 검토(design)는 이름과 키 구성으로 추정한 것이에요. 각 항목의 confirm을 학생에게 물어 업무 규칙에 맞는지 확인한 뒤 고치세요.' } : {}) };
+}
+
+// ---------------------------------------------------------------- study tools
+export async function checkRequirements(server, s, id, text) {
+  const e = await loadErd(server, s, id);
+  let req = typeof text === 'string' && text.trim() ? text : e.d.settings?.requirements || '';
+  if (!req.trim()) fail('요구사항이 없어요. text에 요구사항을 한 줄에 하나씩 넣어 주세요.');
+  const r = matchRequirements(e.d, req);
+  let saved = null;
+  if (typeof text === 'string' && text.trim() && text !== (e.d.settings?.requirements || '')) {
+    const pre = JSON.stringify(e.d);
+    e.d.settings = { ...e.d.settings, requirements: text.slice(0, 20000) };
+    saved = await commit(server, s, e, pre, 'AI 요구사항 저장');
+  }
+  return { erd_id: id, total: r.total, done: r.done, partial: r.partial, missing: r.missing, ...(r.unknown ? { unknown: r.unknown } : {}),
+    items: r.items.map((x) => ({ no: x.no, requirement: x.text, result: REQ_STATUS[x.status], tables: x.tables, columns: x.columns, why: x.why, ...(x.missing.length ? { not_found: x.missing } : {}) })),
+    note: `${r.note} 미반영·부분 반영 항목은 학생과 함께 테이블·컬럼을 더할지 정하세요.`, ...(saved ? { requirements_saved: true } : {}) };
+}
+
+export function dummyData(e, { rows = 10, tables = null, dialect = null, date_from, date_to, seed } = {}) {
+  const d = e.d;
+  const counts = {};
+  let only = null;
+  if (tables && typeof tables === 'object') {
+    only = new Set();
+    for (const [name, n] of Object.entries(tables)) { const t = needTable(d, name); counts[t.id] = Number(n) || 0; only.add(t.id); }
+    // the parents of the chosen tables come along so the keys point at rows
+    for (let grew = true; grew;) { grew = false; for (const r of d.relations) if (only.has(r.to) && !only.has(r.from)) { only.add(r.from); grew = true; } }
+  }
+  const dl = dialect || d.settings?.dialect || 'mysql';
+  const r = generateDummy(d, { dialect: dl, rows: Math.max(0, Math.min(200, Number(rows) || 10)), counts, tables: only, from: date_from || '2024-01-01', to: date_to || '2024-12-31', seed: Number(seed) || 1 });
+  return { dialect: dl, order: r.order, rows: r.rows, notes: r.notes, sql: r.sql };
+}
+
+export function learnSql(e, { kind = 'join', tables = [], join = 'inner', dialect = null, relation = null, error = '' } = {}) {
+  const d = e.d;
+  const dl = dialect || d.settings?.dialect || 'mysql';
+  if (kind === 'join') {
+    const ids = (tables || []).map((n) => needTable(d, n).id);
+    if (ids.length < 2) fail('tables에 조인할 테이블을 두 개 이상 주세요.');
+    const r = joinSql(d, ids, { kind: join === 'left' ? 'left' : 'inner', dialect: dl });
+    return { kind, join, dialect: dl, sql: r.sql, explain: r.explain };
+  }
+  if (kind === 'crud') {
+    const t = needTable(d, (tables || [])[0]);
+    const r = crudSql(d, t.id, { dialect: dl });
+    return { kind, table: t.physical, dialect: dl, sql: r.sql, explain: r.explain };
+  }
+  if (kind === 'relation') {
+    let rels = d.relations;
+    if (relation) rels = rels.filter((r) => r.id === relation || r.name === relation);
+    else if (tables?.length) { const ids = new Set(tables.map((n) => needTable(d, n).id)); rels = rels.filter((r) => ids.has(r.from) && ids.has(r.to)); }
+    if (!rels.length) fail('그 관계를 찾지 못했어요. tables에 부모와 자식 테이블을 주거나 relation에 관계 id·이름을 주세요.');
+    return { kind, relations: rels.slice(0, 10).map((r) => ({ relation: `${d.tables.find((t) => t.id === r.from)?.physical} → ${d.tables.find((t) => t.id === r.to)?.physical}`, explain: explainRelation(d, r) })) };
+  }
+  if (kind === 'error') {
+    const r = explainError(d, error);
+    if (!r) fail('error에 오류 메시지를 넣어 주세요.');
+    return { kind, ...r };
+  }
+  fail('kind는 join, crud, relation, error 중 하나예요.');
+}
+
+export function dictionary(e, { format = 'markdown', parts = null, dialect = null } = {}) {
+  const keys = DOC_PARTS.map(([k]) => k);
+  const pick = Array.isArray(parts) && parts.length ? parts.filter((k) => keys.includes(k)) : keys;
+  const dl = dialect || e.d.settings?.dialect || 'mysql';
+  if (format === 'csv') return { format, files: docsCsv(e.d, pick, dl).map((f) => ({ name: f.name, csv: f.data.replace(/^\ufeff/, '') })) };
+  return { format: 'markdown', document: docsMarkdown(e.d, pick, dl) };
 }
 
 // ---------------------------------------------------------------- copy, delete, export

@@ -10,6 +10,11 @@ import { checkSchema, checkSummary } from './schemaCheck.js';
 import { untangle, lineStats } from './untangle.js';
 import { fkSyncPlan, applyFkSync, followKeyName } from './fkSync.js';
 import { diffErd, alterSql, restorePart, summaryLines, changeText } from './diff.js';
+import { designReview, CATEGORY as REVIEW_CAT } from './designReview.js';
+import { matchRequirements, REQ_STATUS } from './requirements.js';
+import { generateDummy } from './dummy.js';
+import { joinSql, crudSql, explainRelation, explainError } from './learn.js';
+import { DOC_PARTS, docsMarkdown, docsCsv, docsHtml } from './docs.js';
 import { cleanConstraints, remapConstraints, attachImported, importedFkName, newCheck, newUnique, newIndex, constraintNames, checkColumns } from './constraints.js';
 import { zip, tableWorkbook, typescript, diagramPng } from './exporters.js';
 import { mongoShell, mongoose, mongoExamples } from './mongo.js';
@@ -218,7 +223,7 @@ const LABEL_KO = {
   'Flip connector': '연결선 방향 바꿈', 'Flip message': '메시지 방향 바꿈', 'Import JSON': 'JSON 가져오기', 'Import SQL': 'SQL 가져오기', 'Move column': '컬럼 이동',
   'New diagram': '새 다이어그램', Paste: '붙여넣기', 'Paste SQL': 'SQL 붙여넣기', 'Rename diagram': '이름 변경', Reorder: '순서 변경', 'Reset to example': '예제로 초기화',
   'Rotate shape': '도형 회전', 'Move message': '메시지 이동', Move: '이동', 'Resize memo': '메모 크기 변경', 'Resize shape': '도형 크기 변경', Edit: '속성 수정',
-  'Delete table': '테이블 삭제', 'Delete memo': '메모 삭제', 'Delete shape': '도형 삭제', 'Delete rel': '관계 삭제', 'Delete link': '연결선 삭제', 'Delete msg': '메시지 삭제',
+  Requirements: '요구사항 저장', 'Delete table': '테이블 삭제', 'Delete memo': '메모 삭제', 'Delete shape': '도형 삭제', 'Delete rel': '관계 삭제', 'Delete link': '연결선 삭제', 'Delete msg': '메시지 삭제',
 };
 const koLabel = (l) => { const m = /^(실행 취소|다시 실행|되돌림): (.*)$/.exec(l); if (m) return `${m[1]}: ${koLabel(m[2])}`; return LABEL_KO[l] || (/^Toggle /.test(l) ? '속성 변경' : l); };
 const KIND_NAME = { tb: '테이블', rl: '관계', mm: '메모', dm: '도메인', sh: '도형', ln: '연결선', ms: '메시지', meta: '다이어그램 정보' };
@@ -614,6 +619,7 @@ function buildShell() {
   <button class="tb team-entry" data-cmd="team" title="함께 편집하기" aria-label="함께 편집하기"><span class="material-icons">groups</span>함께 편집하기<span id="teamCount"></span></button>
   <div class="ed-top-right">
     ${window.ACADEMY?.home ? '<button class="tb" data-cmd="home" title="내 ERD 목록 (홈)"><span class="material-icons">home</span></button>' : ''}
+    <button class="tb" data-cmd="study" title="설계 검토 · 요구사항 대조 · 더미 데이터 · SQL 학습"><span class="material-icons">school</span></button>
     <button class="tb ai-btn" data-cmd="ai" title="AI로 그리기·고치기"><span class="material-icons">auto_awesome</span><span class="tb-txt">AI</span></button>
     <button class="tb bell-btn" data-cmd="notifs" title="알림"><span class="material-icons">notifications_none</span><i class="rb-count" id="notifCount"></i></button>
     <button class="tb" data-cmd="gallery" title="갤러리"><span class="material-icons">photo_library</span></button>
@@ -632,6 +638,7 @@ function buildShell() {
     <button data-cmd="copy"><span class="material-icons">content_copy</span>이 다이어그램 복제</button>
     <button data-cmd="editlock"><span class="material-icons">lock</span>편집 잠금 켜기/끄기</button>
     <button data-cmd="settings"><span class="material-icons">settings</span>설정</button>
+    <button data-cmd="study"><span class="material-icons">school</span>설계 검토 · 학습</button>
     <button data-cmd="panel"><span class="material-icons">tune</span>속성 패널</button>
     <button data-cmd="search"><span class="material-icons">search</span>테이블 찾기</button>
   </div>
@@ -3795,7 +3802,7 @@ const DIALECTS = [['mysql', 'MySQL / MariaDB'], ['postgresql', 'PostgreSQL'], ['
 function exportDialog(tab = 'sql') {
   const hasTables = D.tables.length > 0;
   const body = modal('내보내기', `
-  <div class="tabs"><button data-tab="sql">SQL DDL</button><button data-tab="ts">TypeScript</button><button data-tab="mongo">MongoDB</button><button data-tab="img">이미지 (PNG)</button><button data-tab="xls">엑셀 (.xlsx)</button><button data-tab="json">백업 (JSON)</button></div>
+  <div class="tabs"><button data-tab="sql">SQL DDL</button><button data-tab="ts">TypeScript</button><button data-tab="mongo">MongoDB</button><button data-tab="img">이미지 (PNG)</button><button data-tab="xls">엑셀 (.xlsx)</button><button data-tab="docs">정의서·문서</button><button data-tab="json">백업 (JSON)</button></div>
   <div data-pane="sql">
     <div class="opts">
       <label>데이터베이스 <select id="exDialect">${DIALECTS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
@@ -3835,8 +3842,18 @@ function exportDialog(tab = 'sql') {
     <div class="row-btns">${DL ? '<button class="btn primary" id="exPng"><span class="material-icons">image</span>PNG 다운로드</button>' : '<span class="muted">이 화면에서는 다운로드를 쓸 수 없습니다.</span>'}</div>
   </div>
   <div data-pane="xls" hidden>
-    <p class="muted">테이블 목록, 테이블 정의서(컬럼·타입·PK/FK·NOT NULL·기본값·설명), 관계를 시트 세 개로 나눈 엑셀 파일입니다.${hasTables ? '' : ' 지금 다이어그램에는 테이블이 없습니다.'}</p>
+    <p class="muted">테이블 목록, 테이블 정의서, 관계, 컬럼 정의서, 데이터 사전, 제약조건, 인덱스를 시트로 나눈 엑셀 파일입니다.${hasTables ? '' : ' 지금 다이어그램에는 테이블이 없습니다.'}</p>
     <div class="row-btns">${DL ? '<button class="btn primary" id="exXls"><span class="material-icons">table_view</span>.xlsx 다운로드</button>' : '<span class="muted">이 화면에서는 다운로드를 쓸 수 없습니다.</span>'}</div>
+  </div>
+  <div data-pane="docs" hidden>
+    <p class="muted">설계 문서를 골라서 만들어요. PDF는 인쇄 창에서 "PDF로 저장"을 고르세요. Word 파일은 HTML 형식(.doc)이라 Word에서 바로 열려요.</p>
+    <div class="doc-parts">${DOC_PARTS.map(([k, n]) => `<label class="chk"><input type="checkbox" data-doc="${k}" checked> ${n}</label>`).join('')}<label class="chk"><input type="checkbox" id="docImg" checked> ERD 그림 넣기 (PDF·Word)</label></div>
+    <div class="row-btns">
+      <button class="btn" id="docMd"><span class="material-icons">description</span>Markdown</button>
+      <button class="btn" id="docCsv"><span class="material-icons">table_rows</span>CSV</button>
+      <button class="btn" id="docDoc"><span class="material-icons">article</span>Word (.doc)</button>
+      <button class="btn primary" id="docPdf"><span class="material-icons">print</span>PDF (인쇄)</button>
+    </div>
   </div>
   <div data-pane="json" hidden>
     <p class="muted">다이어그램 전체(테이블, 관계, 메모, 도메인, 도형, 위치)를 JSON으로 보관합니다. 가져오기에 붙여 넣으면 그대로 복원됩니다.</p>
@@ -3916,6 +3933,21 @@ function exportDialog(tab = 'sql') {
   // .sql and .ts are not downloadable file types here, so they travel inside a .zip
   body.querySelector('#exSave')?.addEventListener('click', () => download(`${fileBase()}_${sel1.value}.zip`, zip([{ name: `${fileBase()}_${sel1.value}.sql`, data: body.querySelector('#exOut').value }])));
   body.querySelector('#exTsDl')?.addEventListener('click', () => download(`${fileBase()}_types.zip`, zip([{ name: `${fileBase()}.ts`, data: body.querySelector('#exTs').value }])));
+  const docParts = () => [...body.querySelectorAll('[data-doc]:checked')].map((x) => x.dataset.doc);
+  const docImage = async () => {
+    if (!body.querySelector('#docImg').checked || !D.tables.length) return '';
+    try { const b = await exportPng(1.5); return await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(b); }); } catch { return ''; }
+  };
+  body.querySelector('#docMd').addEventListener('click', () => download(`${fileBase()}_설계서.zip`, zip([{ name: `${fileBase()}_설계서.md`, data: docsMarkdown(D, docParts()) }])));
+  body.querySelector('#docCsv').addEventListener('click', () => download(`${fileBase()}_정의서_csv.zip`, zip(docsCsv(D, docParts()))));
+  body.querySelector('#docDoc').addEventListener('click', async () => download(`${fileBase()}_설계서.zip`, zip([{ name: `${fileBase()}_설계서.doc`, data: docsHtml(D, docParts(), { image: await docImage() }) }])));
+  body.querySelector('#docPdf').addEventListener('click', async () => {
+    const html = docsHtml(D, docParts(), { image: await docImage() });
+    const w = window.open('', '_blank');
+    if (!w) { toast('새 창이 막혀 있어요. 팝업을 허용하거나 Word·Markdown으로 받으세요.', 4000); return; }
+    w.document.open(); w.document.write(html); w.document.close();
+    setTimeout(() => { try { w.focus(); w.print(); } catch { /* the reader prints */ } }, 400);
+  });
   body.querySelector('#exXls')?.addEventListener('click', () => download(`${fileBase()}_테이블정의서.xlsx`, tableWorkbook(D)));
   body.querySelector('#exPng')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
@@ -4289,6 +4321,140 @@ function fkSyncDialog() {
   draw();
 }
 
+// ------------------------------------------------------------------ design review and study tools
+let studyTab = 'review';
+function studyDialog(tab = studyTab) {
+  studyTab = tab;
+  const body = modal('설계 검토 · 학습', `<div class="tabs" id="stTabs">
+    <button data-st="review">설계 검토</button><button data-st="req">요구사항 대조</button><button data-st="dummy">더미 데이터</button><button data-st="learn">SQL 학습</button></div><div id="stBody"></div>`, { wide: true });
+  const tabs = body.querySelector('#stTabs');
+  const show = (t) => {
+    studyTab = t;
+    tabs.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.st === t));
+    const box = body.querySelector('#stBody');
+    ({ review: studyReview, req: studyReq, dummy: studyDummy, learn: studyLearn })[t](box);
+  };
+  tabs.addEventListener('click', (e) => { const b = e.target.closest('[data-st]'); if (b) show(b.dataset.st); });
+  show(tab);
+}
+const copyBtn = (box, sel, msg) => box.querySelector(sel.btn).addEventListener('click', async () => {
+  const ta = box.querySelector(sel.ta);
+  try { await navigator.clipboard.writeText(ta.value ?? ta.textContent); } catch { ta.select?.(); document.execCommand('copy'); }
+  toast(msg);
+});
+
+function studyReview(box) {
+  const dialect = D.settings?.dialect || 'mysql';
+  const run = checkSchema(D, dialect).filter((x) => x.level === 'error');
+  const list = designReview(D);
+  const cats = Object.keys(REVIEW_CAT).filter((k) => list.some((x) => x.category === k));
+  const item = (x) => `<li class="rv rv-${x.level}"><div class="rv-h"><span class="material-icons">${x.level === 'warn' ? 'report' : 'info'}</span><span>${esc(x.message)}</span>${x.table ? `<button class="link" data-goto="${esc(x.table)}">보기</button>` : ''}</div>
+    <div class="rv-b"><div><b>근거</b> ${esc(x.why)}</div><div><b>확인할 것</b> ${esc(x.confirm)}</div>${x.fix ? `<div><b>고치는 방법</b> <code>${esc(x.fix)}</code></div>` : ''}</div></li>`;
+  box.innerHTML = !D.tables.length ? '<p class="muted">테이블이 없어요.</p>' : `
+    <p class="muted">정규화, 중복 컬럼, 빠진 관계·제약조건, 카디널리티, 개인정보를 이름과 키 구성으로 살펴봐요. 업무 규칙에 따라 맞을 수도 있으니 <b>확인할 것</b>을 보고 판단하세요.</p>
+    ${run.length ? `<div class="rv-run"><span class="material-icons">error</span>SQL 실행을 막는 문제 ${run.length}개: ${run.slice(0, 3).map((x) => esc(x.message)).join(' · ')}${run.length > 3 ? ' …' : ''} <button class="link" data-act-export>내보내기 검사 보기</button></div>` : ''}
+    <div class="rv-sum">${list.length ? cats.map((k) => `<button class="chip" data-rvcat="${k}">${REVIEW_CAT[k]} <b>${list.filter((x) => x.category === k).length}</b></button>`).join('') : '<span><span class="material-icons" style="color:#4cc38a;vertical-align:-5px">check_circle</span> 살펴볼 곳을 찾지 못했어요.</span>'}</div>
+    ${cats.map((k) => `<h4 id="rv-${k}">${REVIEW_CAT[k]}</h4><ul class="plain rv-list">${list.filter((x) => x.category === k).map(item).join('')}</ul>`).join('')}`;
+  box.querySelectorAll('[data-rvcat]').forEach((b) => b.addEventListener('click', () => box.querySelector(`#rv-${b.dataset.rvcat}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })));
+  box.querySelectorAll('[data-goto]').forEach((b) => b.addEventListener('click', () => { const t = D.tables.find((x) => x.physical === b.dataset.goto); if (t) { closeModal(); gotoTable(t.id); } }));
+  box.querySelector('[data-act-export]')?.addEventListener('click', () => { closeModal(); exportDialog('sql'); });
+}
+
+function studyReq(box) {
+  const saved = D.settings?.requirements || '';
+  box.innerHTML = `<p class="muted">요구사항을 한 줄에 하나씩(번호나 - 로 시작해도 돼요) 붙여 넣으세요. 문장의 낱말을 테이블·컬럼의 논리명·물리명·설명과 견줘요. 요구사항은 이 ERD에 함께 저장돼요.</p>
+    <textarea id="reqText" rows="7" placeholder="1. 회원은 이름, 이메일, 전화번호를 등록한다.&#10;2. 회원은 상품을 주문하고 주문일시와 금액이 저장된다.">${esc(saved)}</textarea>
+    <div class="row-btns"><button class="btn primary" id="reqGo"><span class="material-icons">fact_check</span>대조하기</button></div><div id="reqOut"></div>`;
+  const draw = (text) => {
+    const r = matchRequirements(D, text);
+    const out = box.querySelector('#reqOut');
+    if (!r.total) { out.innerHTML = '<p class="muted">요구사항 문장을 찾지 못했어요.</p>'; return; }
+    out.innerHTML = `<div class="req-sum"><div>전체 요구사항 <b>${r.total}개</b></div><div class="rq-done">반영 <b>${r.done}개</b></div><div class="rq-partial">부분 반영 <b>${r.partial}개</b></div><div class="rq-missing">미반영 <b>${r.missing}개</b></div>${r.unknown ? `<div>판단 못 함 <b>${r.unknown}개</b></div>` : ''}</div>
+      <ul class="plain req-list">${r.items.map((x) => `<li class="rq-${x.status}"><div class="rq-h"><span class="rq-badge">${REQ_STATUS[x.status]}</span><span>${x.no}. ${esc(x.text)}</span></div>
+        <div class="rq-b">${x.tables.length ? `<div><b>관련</b> ${esc(x.tables.join(', '))}${x.columns.length ? ` · ${esc(x.columns.slice(0, 6).join(', '))}` : ''}</div>` : ''}<div><b>근거</b> ${esc(x.why)}</div>${x.found.length ? `<div class="muted">${esc(x.found.join(' / '))}</div>` : ''}</div></li>`).join('')}</ul>
+      <p class="muted">${esc(r.note)}</p>`;
+  };
+  if (saved) draw(saved);
+  box.querySelector('#reqGo').addEventListener('click', () => {
+    const text = box.querySelector('#reqText').value.slice(0, 20000);
+    if (text !== (D.settings?.requirements || '') && !editLock) mutate('Requirements', () => { D.settings = { ...D.settings, requirements: text }; if (!text) delete D.settings.requirements; }, { panel: false });
+    draw(text);
+  });
+}
+
+function studyDummy(box) {
+  const dialect = D.settings?.dialect || 'mysql';
+  box.innerHTML = !D.tables.length ? '<p class="muted">테이블이 없어요.</p>' : `<p class="muted">부모 테이블부터 INSERT 문을 만들어요. 외래키는 실제로 만든 부모 행을 가리키고, 기본키·UNIQUE는 겹치지 않으며, CHECK의 IN 목록·범위·비교·순서 조건을 지켜요.</p>
+    <div class="opts"><label>데이터베이스 <select id="dmDialect">${DIALECTS.map(([v, n]) => `<option value="${v}"${v === dialect ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label>기본 행 수 <input type="number" id="dmRows" value="10" min="0" max="1000" style="width:80px"></label>
+      <label>날짜 <input type="date" id="dmFrom" value="2024-01-01"> ~ <input type="date" id="dmTo" value="2024-12-31"></label></div>
+    <details class="dm-each"><summary>테이블마다 행 수 정하기</summary><div class="dm-grid">${D.tables.map((t) => `<label><span>${esc(t.logical || t.physical)}</span><input type="number" min="0" max="1000" data-dm="${esc(t.id)}" placeholder="기본"></label>`).join('')}</div></details>
+    <div class="row-btns"><button class="btn primary" id="dmGo"><span class="material-icons">dataset</span>만들기</button></div>
+    <div id="dmOut"></div>`;
+  box.querySelector('#dmGo')?.addEventListener('click', () => {
+    const counts = {};
+    box.querySelectorAll('[data-dm]').forEach((i) => { if (i.value !== '') counts[i.dataset.dm] = +i.value; });
+    const dl = box.querySelector('#dmDialect').value;
+    const r = generateDummy(D, { dialect: dl, rows: +box.querySelector('#dmRows').value || 0, counts, from: box.querySelector('#dmFrom').value, to: box.querySelector('#dmTo').value, seed: Date.now() % 100000 });
+    const out = box.querySelector('#dmOut');
+    out.innerHTML = `<p class="muted">${Object.entries(r.rows).map(([k, n]) => `${esc(k)} ${n}행`).join(' · ')}${r.notes.length ? ` — 참고 ${r.notes.length}개는 끝에 적었어요.` : ''}</p>
+      <textarea id="dmSql" class="code" readonly rows="14">${esc(r.sql)}</textarea>
+      <div class="row-btns"><button class="btn" id="dmCopy"><span class="material-icons">content_copy</span>복사</button><button class="btn" id="dmSave"><span class="material-icons">download</span>.sql 저장</button></div>`;
+    copyBtn(out, { btn: '#dmCopy', ta: '#dmSql' }, 'INSERT 문을 복사했어요.');
+    out.querySelector('#dmSave').addEventListener('click', () => download(`${fileBase()}_data_${dl}.zip`, zip([{ name: `${fileBase()}_data_${dl}.sql`, data: r.sql }])));
+  });
+}
+
+let learnMode = 'join';
+function studyLearn(box) {
+  const dialect = D.settings?.dialect || 'mysql';
+  const picked = new Set(sel.type === 'table' ? sel.ids : []);
+  if (!picked.size && D.relations[0]) { picked.add(D.relations[0].from); picked.add(D.relations[0].to); }
+  const relOpts = D.relations.map((r) => { const p = tableById(r.from), c = tableById(r.to); return `<option value="${esc(r.id)}">${esc(p?.physical || '?')} → ${esc(c?.physical || '?')}${r.name ? ` (${esc(r.name)})` : ''}</option>`; }).join('');
+  box.innerHTML = !D.tables.length ? '<p class="muted">테이블이 없어요.</p>' : `
+    <div class="opts"><label>배울 것 <select id="lnMode"><option value="join">JOIN 만들기</option><option value="crud">CRUD (넣기·읽기·고치기·지우기)</option><option value="rel">관계 설명</option><option value="err">SQL 오류 풀이</option></select></label>
+      <label>데이터베이스 <select id="lnDialect">${DIALECTS.map(([v, n]) => `<option value="${v}"${v === dialect ? ' selected' : ''}>${n}</option>`).join('')}</select></label></div>
+    <div data-ln="join"><p class="muted">조인할 테이블을 고르세요. 관계를 따라 가장 짧은 길로 이어요 (캔버스에서 고른 테이블이 미리 체크돼요).</p>
+      <div class="ln-tables">${D.tables.map((t) => `<label class="chk"><input type="checkbox" data-lt="${esc(t.id)}"${picked.has(t.id) ? ' checked' : ''}> ${esc(t.logical || t.physical)}</label>`).join('')}</div>
+      <div class="opts"><label class="chk"><input type="radio" name="lnKind" value="inner" checked> INNER JOIN</label><label class="chk"><input type="radio" name="lnKind" value="left"> LEFT JOIN</label></div></div>
+    <div data-ln="crud" hidden><label>테이블 <select id="lnTable">${D.tables.map((t) => `<option value="${esc(t.id)}"${picked.has(t.id) ? ' selected' : ''}>${esc(t.logical || t.physical)}</option>`).join('')}</select></label></div>
+    <div data-ln="rel" hidden>${relOpts ? `<label>관계 <select id="lnRel">${relOpts}</select></label>` : '<p class="muted">관계가 없어요.</p>'}</div>
+    <div data-ln="err" hidden><textarea id="lnErr" rows="3" placeholder="예: ORA-02291: integrity constraint (FK_ORDERS_MEMBER_ID) violated - parent key not found"></textarea></div>
+    <div class="row-btns"><button class="btn primary" id="lnGo"><span class="material-icons">play_arrow</span>보기</button></div>
+    <div id="lnOut"></div>`;
+  if (!D.tables.length) return;
+  const mode = box.querySelector('#lnMode');
+  mode.value = learnMode;
+  const sync = () => { learnMode = mode.value; box.querySelectorAll('[data-ln]').forEach((p) => { p.hidden = p.dataset.ln !== mode.value; }); box.querySelector('#lnOut').innerHTML = ''; };
+  mode.addEventListener('change', sync);
+  sync();
+  box.querySelector('#lnGo').addEventListener('click', () => {
+    const dl = box.querySelector('#lnDialect').value;
+    const out = box.querySelector('#lnOut');
+    const show = (sql, explain) => {
+      out.innerHTML = `${sql ? `<textarea id="lnSql" class="code" readonly rows="${Math.min(18, sql.split('\n').length + 1)}">${esc(sql)}</textarea><div class="row-btns"><button class="btn" id="lnCopy"><span class="material-icons">content_copy</span>복사</button></div>` : ''}
+        <ul class="ln-explain">${explain.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
+      if (sql) copyBtn(out, { btn: '#lnCopy', ta: '#lnSql' }, 'SQL을 복사했어요.');
+    };
+    if (mode.value === 'join') {
+      const ids = [...box.querySelectorAll('[data-lt]:checked')].map((i) => i.dataset.lt);
+      const kind = box.querySelector('[name=lnKind]:checked').value;
+      const r = joinSql(D, ids, { kind, dialect: dl });
+      show(r.sql, r.explain);
+    } else if (mode.value === 'crud') {
+      const r = crudSql(D, box.querySelector('#lnTable').value, { dialect: dl });
+      show(r.sql, r.explain);
+    } else if (mode.value === 'rel') {
+      const r = D.relations.find((x) => x.id === box.querySelector('#lnRel')?.value);
+      show('', r ? explainRelation(D, r) : ['관계를 고르세요.']);
+    } else {
+      const r = explainError(D, box.querySelector('#lnErr').value);
+      if (!r) { show('', ['오류 메시지를 붙여 넣으세요.']); return; }
+      show('', [`종류: ${r.kind}`, `원인: ${r.cause}`, `해결: ${r.fix}`, ...(r.related.length ? [`이 ERD에서 관련된 것: ${r.related.join(', ')}`] : [])]);
+    }
+  });
+}
+
 // ------------------------------------------------------------------ comparing two versions
 // marks on the canvas from the last comparison: which tables and columns differ
 let diffMarks = null;
@@ -4590,6 +4756,7 @@ function runCmd(cmd) {
     case 'editlock': setEditLock(!editLock); break;
     case 'lock': visibilityDialog(); break;
     case 'ai': aiDialog(); break;
+    case 'study': studyDialog(); break;
     case 'notifs': notifMenu(); break;
     case 'home': saveNow(); team.leaveShared?.(); window.ACADEMY?.home?.(); break;
     case 'settings': settingsDialog(); break;

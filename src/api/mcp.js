@@ -5,7 +5,7 @@ import { TABLE_COLORS } from '../colors.js';
 import { ApiError, connect, session, listErds, loadErd, saveErd, createErd, view, applySql, applyOps, sqlOf } from './erd-api.js';
 import { toSvg, layoutCheck } from './erd-view.js';
 import { diffErd, diffJson } from '../diff.js';
-import { commit, listSnapshots, saveSnapshot, restoreSnapshot, compareVersions, history, listComments, addComment, resolveComment, review, validateSql, syncForeignKeys, copyErd, deleteErd, exportCode, FORMATS } from './erd-extra.js';
+import { commit, listSnapshots, saveSnapshot, restoreSnapshot, compareVersions, checkRequirements, dummyData, learnSql, dictionary, history, listComments, addComment, resolveComment, review, validateSql, syncForeignKeys, copyErd, deleteErd, exportCode, FORMATS } from './erd-extra.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const INSTRUCTIONS = `ERD 아카데미의 학생 ERD를 읽고 고치는 도구입니다. 이 연결은 한 학생 계정으로 동작하며, 그 학생의 "내 ERD"와 "우리 조 ERD"만 다룹니다.
@@ -17,6 +17,7 @@ const INSTRUCTIONS = `ERD 아카데미의 학생 ERD를 읽고 고치는 도구�
 - "점검해 줘", "검토해 줘"에는 review_erd 결과를 근거로 설명하세요.
 - SQL을 내보내기 전이나 "실행되는지 봐 줘"에는 validate_sql로 그 DBMS에서 막히는 곳(제약조건 이름 중복, 외래키 타입·길이, 예약어, CHECK·인덱스 문제)을 먼저 확인하세요. 정적 검사일 뿐 실제 DB 실행 결과는 아니라고 말하세요.
 - 큰 수정은 edit_erd에 dry_run: true로 바뀔 내용을 먼저 보여 주세요. 버전끼리 차이와 ALTER SQL은 compare_versions, 테이블·컬럼 하나만 되돌리기는 restore_snapshot의 tables/columns(먼저 dry_run)로 합니다.
+- 설계 점검은 review_erd(design에 정규화·중복·카디널리티·개인정보 검토), 요구사항 대조는 check_requirements, 테스트 데이터는 generate_dummy_data, 정의서는 generate_dictionary, JOIN·CRUD·관계·오류 설명은 learn_sql을 쓰세요. 학생이 스스로 생각하도록 답만 주지 말고 근거와 확인할 것을 함께 보여 주세요.
 - 관계선이 얽혔으면 edit_erd의 untangle로 줄이고 view_erd로 확인하세요. 외래키 논리명이 부모 PK와 다르면 sync_foreign_keys로 미리 보여 준 뒤 맞추세요.
 - CHECK, 여러 컬럼 UNIQUE, 인덱스는 edit_erd의 add_check, add_unique, add_index로 넣습니다. 같은 두 테이블 사이 관계가 여럿이면 add_relation에 columns로 외래키 컬럼 이름을 주세요.
 - ERD 삭제(delete_erd)는 학생이 분명히 원할 때만, ERD 이름을 확인받은 뒤에 하세요.`;
@@ -64,13 +65,27 @@ memo는 get_erd memos의 no(1부터)나 메모 내용 일부입니다. 메모 co
   { name: 'view_erd', title: 'ERD 화면 보기', description: 'ERD를 편집기 화면처럼 그린 그림(PNG)과 화면 점검 결과(겹치는 테이블, 메모에 가린 테이블, 서로 교차하는 관계선, 테이블 위를 지나는 관계선, 각 테이블의 위치·크기)를 돌려줍니다. 배치나 색을 바꾼 뒤 결과를 확인할 때 쓰세요. 테이블이 많으면 focus에 테이블 이름을 주어 그 주변만 크게 볼 수 있습니다.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), focus: { type: 'array', items: { type: 'string' }, description: '선택: 크게 볼 테이블 이름들 (관계로 이어진 테이블도 함께 그림)' } }, required: ['erd_id'] },
     annotations: { readOnlyHint: true } },
-  { name: 'review_erd', title: 'ERD 점검', description: '설계를 점검해 문제 목록을 돌려줍니다: PK 없음, 관계 없는 테이블, 관계 없이 _id로 끝나는 컬럼, 외래키 타입 불일치, 식별 관계 PK·필수 관계 NOT NULL, 빈 타입, 길이 없는 VARCHAR, 중복 이름, 논리명 누락, 이름 짓기 방식 혼용, 그리고 validate_sql의 SQL 검사 항목(제약조건·인덱스·CHECK·DEFAULT·예약어·순환 참조 등). level은 error, warn, info.',
+  { name: 'review_erd', title: 'ERD 점검', description: '설계를 점검해 문제 목록을 돌려줍니다. design에는 설계 검토(제1·2·3정규형 위반 의심, 부모 데이터를 다시 저장하는 중복 컬럼, 빠진 관계, 키와 맞지 않는 카디널리티, 풀리지 않은 다대다, 순환 참조, 연결 없는 테이블, 빠진 CHECK·UNIQUE, 인덱스, 개인정보)가 근거(why)·확인할 것(confirm)·고치는 방법(fix)과 함께 들어 있습니다. issues: PK 없음, 관계 없는 테이블, 관계 없이 _id로 끝나는 컬럼, 외래키 타입 불일치, 식별 관계 PK·필수 관계 NOT NULL, 빈 타입, 길이 없는 VARCHAR, 중복 이름, 논리명 누락, 이름 짓기 방식 혼용, 그리고 validate_sql의 SQL 검사 항목(제약조건·인덱스·CHECK·DEFAULT·예약어·순환 참조 등). level은 error, warn, info.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id') }, required: ['erd_id'] }, annotations: { readOnlyHint: true } },
   { name: 'validate_sql', title: 'SQL 실행 검사', description: '내보낼 SQL이 그 DBMS에서 실행될지 정적으로 검사합니다: 테이블·컬럼·제약조건 이름 중복과 길이, PK 누락, 외래키 대상이 PK/UNIQUE인지, 외래키 타입·길이, 예약어, DBMS 타입, DEFAULT, CHECK 문법, 자동 증가, 인덱스 중복(Oracle ORA-01408), 순환 참조, 필수 관계와 NULL, 같은 이름 외래키의 논리명. runnable이 false면 error를 먼저 고치세요. 실제 DB에서 실행한 결과는 아닙니다.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), dialect: str('데이터베이스 종류 (기본: ERD 설정값)', { enum: ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'] }) }, required: ['erd_id'] }, annotations: { readOnlyHint: true } },
   { name: 'sync_foreign_keys', title: '참조키 맞추기', description: '외래키 컬럼의 논리명과 타입이 참조하는 부모 PK와 다른 곳을 찾아 맞춥니다. apply가 없거나 false면 바뀔 목록만 보여 줍니다(먼저 학생에게 보여 주세요). 부모 PK와 컬럼 이름이 다른 외래키(START_NODE_ID처럼 역할을 나타내는 이름)는 기본으로 빼고, columns에 "테이블.컬럼"으로 고르면 포함합니다. 설명·NOT NULL·UNIQUE·자동 증가는 바꾸지 않습니다.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), apply: { type: 'boolean', description: 'true면 실제로 바꿈 (기본 false: 미리보기)' }, include_roles: { type: 'boolean', description: '역할 이름인 외래키도 목록에 보이기' }, columns: { type: 'array', items: { type: 'string' }, description: '선택: 맞출 외래키 "테이블.컬럼" 목록' } }, required: ['erd_id'] },
     annotations: { destructiveHint: true } },
+  { name: 'check_requirements', title: '요구사항 대조', description: '프로젝트 요구사항(한 줄에 하나)을 ERD의 테이블·컬럼 이름과 견줘 반영·부분 반영·미반영으로 나누고, 관련 테이블·컬럼과 근거를 돌려줍니다. text를 주면 ERD에 요구사항으로 저장되고, 빼면 저장된 요구사항을 씁니다. 이름만 비교하므로 결과를 학생과 확인하세요.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), text: str('선택: 요구사항 문서 (한 줄에 하나)') }, required: ['erd_id'] } },
+  { name: 'generate_dummy_data', title: '더미 데이터 만들기', description: '테스트용 INSERT 문을 부모 테이블부터 만듭니다. 외래키는 만든 부모 행을 가리키고, 기본키·UNIQUE는 겹치지 않으며, CHECK의 IN 목록·범위·비교·컬럼 순서·IS JSON을 지킵니다. 한글 이름·주소·전화번호, 날짜 범위, DBMS별 문법을 씁니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), rows: { type: 'number', description: '테이블마다 행 수 (기본 10, 최대 200)' }, tables: { type: 'object', additionalProperties: { type: 'number' }, description: '선택: {"테이블": 행 수}. 주면 그 테이블과 부모만 만듭니다' },
+      dialect: str('데이터베이스 종류 (기본: ERD 설정값)', { enum: ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'] }), date_from: str('날짜 범위 시작 YYYY-MM-DD'), date_to: str('날짜 범위 끝 YYYY-MM-DD'), seed: { type: 'number', description: '같은 값이면 같은 데이터' } }, required: ['erd_id'] },
+    annotations: { readOnlyHint: true } },
+  { name: 'learn_sql', title: 'SQL 학습', description: '학생의 ERD로 SQL을 설명합니다. kind: join(tables 2개 이상을 관계를 따라 잇는 SELECT, join: inner|left와 결과 차이 설명) · crud(tables[0]의 INSERT·SELECT·UPDATE·DELETE와 키 때문에 지켜야 할 순서) · relation(관계를 말로 풀고 외래키를 두는 이유) · error(error에 DB 오류 메시지를 주면 원인·해결·관련 테이블).',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), kind: str('join, crud, relation, error', { enum: ['join', 'crud', 'relation', 'error'] }), tables: { type: 'array', items: { type: 'string' }, description: '테이블 이름들' },
+      join: str('inner 또는 left', { enum: ['inner', 'left'] }), relation: str('선택: 관계 id나 제약조건 이름'), error: str('kind가 error일 때 오류 메시지'), dialect: str('데이터베이스 종류', { enum: ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'] }) }, required: ['erd_id', 'kind'] },
+    annotations: { readOnlyHint: true } },
+  { name: 'generate_dictionary', title: '정의서·데이터 사전', description: '설계 문서를 만듭니다: 테이블 목록, 테이블 정의서, 컬럼 정의서, 데이터 사전(같은 용어의 물리명·타입이 다르면 표시), 테이블 관계 정의서, 제약조건 정의서, 인덱스 정의서. format은 markdown(한 문서) 또는 csv(문서마다 하나). 편집기의 내보내기에서는 Excel·Word·PDF로도 받을 수 있습니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), format: str('markdown 또는 csv', { enum: ['markdown', 'csv'] }), parts: { type: 'array', items: { type: 'string', enum: ['tables', 'definition', 'columns', 'dictionary', 'relations', 'constraints', 'indexes'] }, description: '선택: 넣을 문서' },
+      dialect: str('제약조건 이름을 지을 데이터베이스', { enum: ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'] }) }, required: ['erd_id'] },
+    annotations: { readOnlyHint: true } },
   { name: 'export_code', title: '다른 형식으로 내보내기', description: 'ERD를 MongoDB($jsonSchema 검증이 있는 mongosh 스크립트), Mongoose 모델, MongoDB 예시 문서, TypeScript 타입으로 만듭니다. SQL은 export_sql을 쓰세요.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), format: str('형식', { enum: FORMATS }) }, required: ['erd_id', 'format'] }, annotations: { readOnlyHint: true } },
   { name: 'compare_versions', title: '버전 비교', description: '두 버전(스냅샷 또는 지금 상태)을 비교해 추가·삭제·수정된 테이블, 컬럼(타입 전후), 관계, 제약조건을 요약하고, 이전 버전 DB를 새 버전에 맞추는 ALTER SQL을 만듭니다.',
@@ -157,6 +172,10 @@ async function callTool(server, key, name, a = {}) {
     case 'sync_foreign_keys': return text(await syncForeignKeys(server, s, a.erd_id, a));
     case 'validate_sql': return text(validateSql(await loadErd(server, s, a.erd_id), a.erd_id, a.dialect));
     case 'review_erd': return text(review(await loadErd(server, s, a.erd_id), a.erd_id));
+    case 'check_requirements': return text(await checkRequirements(server, s, a.erd_id, a.text));
+    case 'generate_dummy_data': return text(dummyData(await loadErd(server, s, a.erd_id), a));
+    case 'learn_sql': return text(learnSql(await loadErd(server, s, a.erd_id), a));
+    case 'generate_dictionary': return text(dictionary(await loadErd(server, s, a.erd_id), a));
     case 'export_code': return text(exportCode(await loadErd(server, s, a.erd_id), a.format));
     case 'list_snapshots': return text(await listSnapshots(server, s, a.erd_id));
     case 'save_snapshot': return text(await saveSnapshot(server, s, a.erd_id, a.name));

@@ -70,7 +70,7 @@ test('handshake and tool list follow the MCP shape', async () => {
   const note = await handler(new Request('https://x/erd-mcp/' + KEY, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) }));
   expect(note.status).toBe(202);
   const list = await call(handler, 'tools/list', {});
-  expect(list.result.tools.map((t) => t.name)).toEqual(['list_erds', 'get_erd', 'export_sql', 'create_erd', 'import_sql', 'edit_erd', 'view_erd', 'review_erd', 'validate_sql', 'sync_foreign_keys', 'export_code',
+  expect(list.result.tools.map((t) => t.name)).toEqual(['list_erds', 'get_erd', 'export_sql', 'create_erd', 'import_sql', 'edit_erd', 'view_erd', 'review_erd', 'validate_sql', 'sync_foreign_keys', 'check_requirements', 'generate_dummy_data', 'learn_sql', 'generate_dictionary', 'export_code',
     'compare_versions', 'list_snapshots', 'save_snapshot', 'restore_snapshot', 'get_history', 'list_comments', 'add_comment', 'resolve_comment', 'copy_erd', 'delete_erd']);
   const unknown = await call(handler, 'nope', {});
   expect(unknown.error.code).toBe(-32601);
@@ -544,4 +544,50 @@ test('versions are compared with an ALTER script, and one table or column comes 
   expect(erd.relations).toHaveLength(1);
   const m = erd.tables.find((t) => t.name === 'member');
   expect(m.columns.map((c) => `${c.name} ${c.type}`)).toEqual(['member_id BIGINT', 'name VARCHAR(50)', 'phone VARCHAR(20)']);
+});
+
+test('study tools: design review, requirements, test data, SQL lessons and documents', async () => {
+  const { handler } = fakeServer();
+  const id = (await tool(handler, 'create_erd', { name: '학습', sql: `${SQL}
+CREATE TABLE coupon (coupon_id BIGINT PRIMARY KEY, code VARCHAR(20));
+ALTER TABLE orders ADD COLUMN member_name VARCHAR(50);` })).data.erd_id;
+  const ed = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'add_column', table: 'orders', name: 'coupon_id', type: 'BIGINT' }, { op: 'add_column', table: 'member', name: 'password', type: 'VARCHAR(20)' }] });
+  expect(ed.error).toBe(false);
+  const rv = (await tool(handler, 'review_erd', { erd_id: id })).data;
+  const cats = rv.design.map((x) => x.category);
+  for (const c of ['누락된 관계', '개인정보']) expect(cats).toContain(c);
+  expect(rv.design.find((x) => x.category === '누락된 관계')).toMatchObject({ table: 'orders', column: 'coupon_id' });
+  expect(rv.design.every((x) => x.why && x.confirm)).toBe(true);
+
+  const req = (await tool(handler, 'check_requirements', { erd_id: id, text: '1. 회원은 이름을 등록한다.\n2. 회원은 주문을 한다.\n3. 리뷰를 작성할 수 있다.' })).data;
+  expect(req).toMatchObject({ total: 3, done: 2, missing: 1, requirements_saved: true });
+  expect(req.items[2]).toMatchObject({ result: '미반영', not_found: ['리뷰'] });
+  // saved with the ERD: the next call reads it back
+  expect((await tool(handler, 'check_requirements', { erd_id: id })).data.total).toBe(3);
+
+  const dm = (await tool(handler, 'generate_dummy_data', { erd_id: id, tables: { orders: 4 }, dialect: 'oracle' })).data;
+  expect(dm.order).toEqual(['member', 'orders']);
+  expect(dm.rows).toEqual({ member: 10, orders: 4 });
+  expect(dm.sql).toContain('INSERT INTO member (member_id, name, password) VALUES (1,');
+  expect(dm.sql.match(/INSERT INTO orders/g)).toHaveLength(4);
+  expect(dm.sql).toContain('COMMIT;');
+
+  const join = (await tool(handler, 'learn_sql', { erd_id: id, kind: 'join', tables: ['member', 'orders'], join: 'left', dialect: 'postgresql' })).data;
+  expect(join.sql).toContain('LEFT JOIN orders o\n    ON o.member_id = m.member_id');
+  expect(join.explain.at(-1)).toContain('LEFT JOIN은 member의 행을 모두 남겨요');
+  const crud = (await tool(handler, 'learn_sql', { erd_id: id, kind: 'crud', tables: ['member'], dialect: 'oracle' })).data;
+  expect(crud.sql).toContain('DELETE FROM member WHERE member_id = :member_id;');
+  expect(crud.explain.join(' ')).toContain('orders의 행이 이 행을 가리키고 있으면 지울 수 없어요');
+  const rel = (await tool(handler, 'learn_sql', { erd_id: id, kind: 'relation', tables: ['member', 'orders'] })).data;
+  expect(rel.relations[0].explain[0]).toBe('member 하나에 orders는 없거나 여러 개 있을 수 있어요.');
+  const err = (await tool(handler, 'learn_sql', { erd_id: id, kind: 'error', error: 'ORA-02292: integrity constraint violated - child record found (orders)' })).data;
+  expect(err).toMatchObject({ kind: '자식 행 있음 (외래키)', related: ['orders'] });
+
+  const md = (await tool(handler, 'generate_dictionary', { erd_id: id, parts: ['columns', 'constraints'] })).data;
+  expect(md.document).toContain('## 컬럼 정의서');
+  expect(md.document).toContain('| orders | 2 | member_id | member_id | BIGINT |  | member.member_id | Y |');
+  expect(md.document).toContain('| orders | FK_orders_member_id | FOREIGN KEY | member_id | REFERENCES member (member_id) |');
+  const csv = (await tool(handler, 'generate_dictionary', { erd_id: id, format: 'csv', parts: ['dictionary'] })).data;
+  expect(csv.files[0].name).toBe('데이터 사전.csv');
+  expect(csv.files[0].csv.split('\r\n')[0]).toBe('용어 (논리명),물리명,데이터 타입,쓰는 테이블,설명,확인');
 });

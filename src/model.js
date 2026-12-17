@@ -21,7 +21,9 @@ export function parseKey(key) {
 }
 
 // the shared part of the diagram's own settings; view, palette and grid stay personal
-const metaOf = (d) => ({ name: d.name || '', description: d.description || '', seqNumbers: d.seqNumbers !== false, dialect: d.settings?.dialect || 'mysql', tags: d.tags || [], thumb: d.thumb || '' });
+const metaOf = (d) => ({ name: d.name || '', description: d.description || '', seqNumbers: d.seqNumbers !== false, dialect: d.settings?.dialect || 'mysql', tags: d.tags || [], thumb: d.thumb || '',
+  // the project's requirements, only when there are some (older diagrams keep the same meta)
+  ...(d.settings?.requirements ? { requirements: d.settings.requirements } : {}) });
 
 export function itemsOf(d) {
   const m = new Map();
@@ -36,6 +38,7 @@ export function setItem(d, key, obj) {
     if (!obj) return;
     d.name = obj.name; d.description = obj.description; d.seqNumbers = obj.seqNumbers;
     d.settings ||= {}; d.settings.dialect = obj.dialect || 'mysql'; d.tags = obj.tags || []; d.thumb = obj.thumb || '';
+    if (obj.requirements) d.settings.requirements = obj.requirements; else delete d.settings.requirements;
     return;
   }
   const arrName = ARRAYS[prefix];

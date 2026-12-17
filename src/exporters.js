@@ -1,6 +1,7 @@
 // File exports that need no library: a stored (uncompressed) zip, an .xlsx table
 // definition workbook built on it, and TypeScript types for the tables.
 import { colType, fkColumnIds } from './render.js';
+import { designDocs } from './docs.js';
 
 const enc = new TextEncoder();
 const CRC = (() => {
@@ -109,10 +110,17 @@ export function tableWorkbook(d) {
     const cols = r.cols.map((x2) => c.columns.find((k) => k.id === x2.child)?.physical).filter(Boolean).join(', ');
     rels.push([B(p.physical), B(c.physical), B(cols), C(r.card), C(r.identifying ? 'Y' : '')]);
   }
+  // the other design documents, one sheet each
+  const docs = designDocs(d);
+  const sheet = (x, widths) => ({ name: x.title.slice(0, 31), rows: [[{ v: `${d.name || '다이어그램'} — ${x.title}`, s: 3 }], [], x.head.map(H), ...x.rows.map((r) => r.map((v) => (typeof v === 'number' ? C(v) : B(v))))], widths });
   return xlsx([
     { name: '테이블 목록', rows: list, widths: [6, 24, 24, 10, 50] },
     { name: '테이블 정의서', rows: def, widths: [8, 20, 20, 18, 6, 6, 10, 8, 6, 18, 36], merges },
     { name: '관계', rows: rels, widths: [22, 22, 26, 12, 10] },
+    sheet(docs.columns, [18, 6, 20, 20, 16, 5, 22, 8, 7, 8, 14, 22, 12, 30]),
+    sheet(docs.dictionary, [22, 24, 18, 30, 30, 18]),
+    sheet(docs.constraints, [20, 30, 13, 26, 40]),
+    sheet(docs.indexes, [20, 30, 8, 30, 22]),
   ]);
 }
 

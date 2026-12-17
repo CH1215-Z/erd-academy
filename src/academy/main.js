@@ -201,7 +201,13 @@ const AI_GUIDE = (url) => `
     <li>대화창 ＋ → 개발자 모드에서 ERD 아카데미를 켜고 사용하세요</li></ol></details>
   <details class="ai-guide"><summary>Gemini에 연결하기</summary><ol>
     <li>gemini.google.com → <b>설정</b> → <b>앱(연결된 앱)</b> → <b>맞춤 앱 추가</b>에 연결 주소를 MCP 서버 URL로 넣기 (계정·지역에 따라 아직 안 보일 수 있어요)</li>
-    <li>Gemini CLI라면 <code>~/.gemini/settings.json</code>에 아래처럼 넣으세요<pre>{ "mcpServers": { "erd-academy": { "httpUrl": "${esc(url || '연결 주소')}" } } }</pre></li></ol></details>`;
+    <li>Gemini CLI라면 <code>~/.gemini/settings.json</code>에 아래처럼 넣으세요<pre>{ "mcpServers": { "erd-academy": { "httpUrl": "${esc(url || '연결 주소')}" } } }</pre></li></ol></details>
+  <details class="ai-guide"><summary>Antigravity에 연결하기</summary><ol>
+    <li>에이전트 패널 위쪽의 <b>…</b> 메뉴 → <b>MCP Servers</b> → <b>Manage MCP Servers</b> → <b>View raw config</b>로 <code>mcp_config.json</code>을 여세요</li>
+    <li>아래처럼 넣고 저장하세요. 주소 칸 이름은 <code>httpUrl</code>이 아니라 <code>serverUrl</code>이에요<pre>{ "mcpServers": { "erd-academy": { "serverUrl": "${esc(url || '연결 주소')}" } } }</pre></li>
+    <li>이미 다른 서버가 있으면 <code>mcpServers</code> 안에 <code>"erd-academy": {…}</code>만 더하세요</li>
+    <li>프로젝트 폴더 안 설정 파일에는 넣지 마세요. 저장소에 올라가면 다른 사람이 내 ERD를 고칠 수 있어요</li>
+    <li>에이전트에게 "내 ERD 목록 보여 줘"라고 말해 보세요</li></ol></details>`;
 
 function wireAi(box, s) {
   let shown = null; // the address is shown once, right after it is made

@@ -7,7 +7,7 @@ import { TABLE_COLORS } from '../colors.js';
 
 export const teamKey = (name) => 't' + Array.from(new TextEncoder().encode(name.trim().toLowerCase()))
   .map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 120);
-const uid = (p) => p + Math.random().toString(36).slice(2, 9);
+export const uid = (p) => p + Math.random().toString(36).slice(2, 9);
 const DIALECTS = ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'];
 const CARDS = ['z-n', 'oz-n', 'z-1', 'o-n', 'o-1', 'n', '1'];
 // a colour by its key (blue) or Korean name (파랑)
@@ -39,7 +39,7 @@ const needMemo = (d, ref) => {
 const num = (v, what) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : fail(`${what}는 숫자여야 해요.`));
 
 export class ApiError extends Error {}
-const fail = (m) => { throw new ApiError(m); };
+export const fail = (m) => { throw new ApiError(m); };
 
 // ---------------------------------------------------------------- server access
 export function connect({ url, anonKey, fetchImpl = fetch }) {
@@ -77,7 +77,7 @@ export async function session(server, key) {
 }
 
 // ---------------------------------------------------------------- reading and writing one ERD
-const blank = () => ({ name: '', description: '', tables: [], relations: [], memos: [], domains: [], shapes: [], links: [], msgs: [], settings: { dialect: 'mysql' } });
+export const blank = () => ({ name: '', description: '', tables: [], relations: [], memos: [], domains: [], shapes: [], links: [], msgs: [], settings: { dialect: 'mysql' } });
 
 async function listIn(server, s, team) {
   const rows = await server.rpc('doc_list', { p_token: s.token, p_parent: `teams/${teamKey(team)}/diagrams`, p_order: 'updatedAt', p_desc: true, p_limit: 200 });
@@ -163,6 +163,8 @@ const colView = (d, t, c) => {
   if (c.ai) out.auto_increment = true;
   if (c.def) out.default = c.def;
   if (c.comment) out.comment = c.comment;
+  const dm = c.domainId && d.domains.find((x) => x.id === c.domainId);
+  if (dm) out.domain = dm.name;
   return out;
 };
 export function view(e, id) {
@@ -171,9 +173,12 @@ export function view(e, id) {
   const cname = (tid, cid) => d.tables.find((t) => t.id === tid)?.columns.find((c) => c.id === cid)?.physical;
   return {
     erd_id: id, name: d.name, where: e.where, dialect: d.settings?.dialect || 'mysql',
+    ...(d.description ? { description: d.description } : {}), ...(d.tags?.length ? { tags: d.tags } : {}),
     tables: d.tables.map((t) => ({ name: t.physical, logical: t.logical, ...(t.comment ? { comment: t.comment } : {}), color: t.color || 'default', x: Math.round(t.x || 0), y: Math.round(t.y || 0), columns: t.columns.map((c) => colView(d, t, c)) })),
     relations: d.relations.map((r) => ({ parent: tname(r.from), child: tname(r.to), identifying: !!r.identifying, cardinality: r.card || 'z-n',
       columns: r.cols.map((p) => ({ parent: cname(r.from, p.parent), child: cname(r.to, p.child) })) })),
+    ...(d.domains.length ? { domains: d.domains.map((x) => ({ name: x.name, type: x.type || '', ...(x.def ? { default: x.def } : {}), ...(x.comment ? { comment: x.comment } : {}),
+      used: d.tables.reduce((n, t) => n + t.columns.filter((c) => c.domainId === x.id).length, 0) })) } : {}),
     memos: d.memos.map((m, i) => ({ no: i + 1, text: m.text || '', color: m.color || 'yellow', x: Math.round(m.x || 0), y: Math.round(m.y || 0) })),
   };
 }
@@ -181,7 +186,7 @@ export function view(e, id) {
 // ---------------------------------------------------------------- changing it
 const tableByName = (d, n) => d.tables.find((t) => t.physical.toLowerCase() === String(n || '').toLowerCase())
   || d.tables.find((t) => (t.logical || '').toLowerCase() === String(n || '').toLowerCase());
-const needTable = (d, n) => tableByName(d, n) || fail(`테이블 "${n}"이(가) 없어요.`);
+export const needTable = (d, n) => tableByName(d, n) || fail(`테이블 "${n}"이(가) 없어요.`);
 const colByName = (t, n) => t.columns.find((c) => c.physical.toLowerCase() === String(n || '').toLowerCase())
   || t.columns.find((c) => (c.logical || '').toLowerCase() === String(n || '').toLowerCase());
 const needCol = (t, n) => colByName(t, n) || fail(`${t.physical}에 컬럼 "${n}"이(가) 없어요.`);
@@ -262,6 +267,9 @@ export function applySql(d, sql, mode = 'merge') {
   return { tables: res.tables.length, relations: res.fks.length, new_tables: fresh.map((t) => t.physical), skipped: res.warnings.length };
 }
 
+const domainByName = (d, n) => d.domains.find((x) => x.name.toLowerCase() === String(n ?? '').trim().toLowerCase());
+const needDomain = (d, n) => domainByName(d, n) || fail(`도메인 "${n}"이(가) 없어요.${d.domains.length ? ` 있는 도메인: ${d.domains.map((x) => x.name).join(', ')}` : ' add_domain으로 먼저 만드세요.'}`);
+let curD = null; // the diagram colFields works on, for domains
 const colFields = (c, o) => {
   if (o.name != null) c.physical = String(o.name);
   if (o.logical != null) c.logical = String(o.logical);
@@ -272,12 +280,38 @@ const colFields = (c, o) => {
   if (o.auto_increment != null) c.ai = !!o.auto_increment;
   if (o.default != null) c.def = String(o.default);
   if (o.comment != null) c.comment = String(o.comment);
+  if (o.domain !== undefined && curD) {
+    if (o.domain === null || o.domain === '') c.domainId = '';
+    else { const dm = needDomain(curD, o.domain); c.domainId = dm.id; if (dm.type) c.type = dm.type; }
+  }
   if (c.pk) c.nn = true;
 };
+// child key columns for a new relation: the parent's key, reusing a child column of that name
+function fkColumns(p, c, identifying) {
+  const pks = p.columns.filter((x) => x.pk);
+  if (!pks.length) fail(`${p.physical}에 기본키(PK)가 없어서 관계를 만들 수 없어요. 먼저 PK 컬럼을 정하세요.`);
+  return pks.map((pc) => {
+    const name = pc.physical === 'id' ? `${p.physical}_id` : pc.physical;
+    let cc = p === c ? null : colByName(c, name);
+    if (p === c) {
+      let n2 = `parent_${pc.physical}`, i = 2;
+      while (colByName(c, n2)) n2 = `parent_${pc.physical}_${i++}`;
+      cc = { id: uid('c'), physical: n2, logical: `상위 ${pc.logical || pc.physical}`, type: pc.type, domainId: pc.domainId || '', pk: false, nn: false, uq: false, ai: false, def: '', comment: '' };
+      c.columns.push(cc);
+    } else if (!cc) {
+      cc = { id: uid('c'), physical: name, logical: pc.logical || name, type: pc.type, domainId: pc.domainId || '', pk: false, nn: true, uq: false, ai: false, def: '', comment: '' };
+      if (identifying) c.columns.splice(c.columns.filter((x) => x.pk).length, 0, cc); else c.columns.push(cc);
+    }
+    cc.type = pc.type; cc.domainId = pc.domainId || ''; cc.ai = false;
+    if (identifying && p !== c) { cc.pk = true; cc.nn = true; }
+    return { parent: pc.id, child: cc.id };
+  });
+}
 
 export function applyOps(d, ops) {
   if (!Array.isArray(ops) || !ops.length) fail('operations가 비어 있어요.');
   const done = [];
+  curD = d;
   for (const o of ops) {
     switch (o.op) {
       case 'rename_erd': d.name = String(o.name || d.name); break;
@@ -317,6 +351,79 @@ export function applyOps(d, ops) {
         if (o.op === 'remove_relation') { d.relations = d.relations.filter((x) => x !== r); break; }
         if (o.identifying != null) r.identifying = !!o.identifying;
         if (o.cardinality != null) { if (!CARDS.includes(o.cardinality)) fail(`cardinality는 ${CARDS.join(', ')} 중 하나예요.`); r.card = o.cardinality; }
+        break;
+      }
+      case 'add_table': {
+        if (!o.name) fail('add_table에는 name이 필요해요.');
+        if (tableByName(d, o.name)) fail(`테이블 ${o.name}이(가) 이미 있어요.`);
+        const t = { id: uid('t'), physical: String(o.name), logical: String(o.logical || o.name), comment: String(o.comment || ''), color: o.color != null ? colorKey(o.color) : 'default', x: 40, y: 40, columns: [] };
+        for (const c0 of Array.isArray(o.columns) ? o.columns : []) {
+          if (!c0?.name) fail('add_table의 columns 항목에는 name이 필요해요.');
+          if (colByName(t, c0.name)) fail(`${t.physical}에 ${c0.name} 컬럼이 두 번 있어요.`);
+          const c = { id: uid('c'), physical: String(c0.name), logical: String(c0.logical || c0.name), type: String(c0.type || 'VARCHAR(50)'), domainId: '', pk: false, nn: false, uq: false, ai: false, def: '', comment: '' };
+          colFields(c, { ...c0, name: undefined });
+          t.columns.push(c);
+        }
+        t.columns = [...t.columns.filter((c) => c.pk), ...t.columns.filter((c) => !c.pk)];
+        d.tables.push(t);
+        if (o.near != null || o.x != null || o.y != null) {
+          if (o.near != null) { const n = needTable(d, o.near); t.x = n.x + tableW(n) + 80; t.y = n.y; if (o.side === 'below') { t.x = n.x; t.y = n.y + tableH(n) + 80; } }
+          if (o.x != null) t.x = num(o.x, 'x');
+          if (o.y != null) t.y = num(o.y, 'y');
+        } else place(d, [t]);
+        break;
+      }
+      case 'add_relation': {
+        const p = needTable(d, o.parent), c = needTable(d, o.child);
+        if (d.relations.some((x) => x.from === p.id && x.to === c.id)) fail(`${p.physical} → ${c.physical} 관계가 이미 있어요. 바꾸려면 set_relation을 쓰세요.`);
+        if (o.cardinality != null && !CARDS.includes(o.cardinality)) fail(`cardinality는 ${CARDS.join(', ')} 중 하나예요.`);
+        const identifying = !!o.identifying && p !== c;
+        d.relations.push({ id: uid('r'), from: p.id, to: c.id, card: o.cardinality || 'z-n', identifying, cols: fkColumns(p, c, identifying) });
+        break;
+      }
+      case 'move_column': {
+        const t = needTable(d, o.table), c = needCol(t, o.column);
+        const rest = t.columns.filter((x) => x !== c);
+        let at;
+        if (o.first) at = 0;
+        else if (o.last) at = rest.length;
+        else if (o.after != null) at = rest.indexOf(needCol({ ...t, columns: rest }, o.after)) + 1;
+        else if (o.before != null) at = rest.indexOf(needCol({ ...t, columns: rest }, o.before));
+        else if (o.position != null) at = Math.max(0, Math.min(rest.length, num(o.position, 'position') - 1));
+        else fail('move_column에는 first, last, after, before, position 중 하나가 필요해요.');
+        rest.splice(at, 0, c);
+        t.columns = rest;
+        break;
+      }
+      case 'add_domain': {
+        if (!o.name) fail('add_domain에는 name이 필요해요.');
+        if (domainByName(d, o.name)) fail(`도메인 ${o.name}이(가) 이미 있어요.`);
+        d.domains.push({ id: uid('d'), name: String(o.name), type: String(o.type || 'VARCHAR(50)'), def: String(o.default || ''), comment: String(o.comment || '') });
+        break;
+      }
+      case 'update_domain': {
+        const dm = needDomain(d, o.domain);
+        if (o.name != null) { if (domainByName(d, o.name) && domainByName(d, o.name) !== dm) fail(`도메인 ${o.name}이(가) 이미 있어요.`); dm.name = String(o.name); }
+        if (o.type != null) { dm.type = String(o.type); for (const t of d.tables) for (const c of t.columns) if (c.domainId === dm.id) c.type = dm.type; }
+        if (o.default != null) dm.def = String(o.default);
+        if (o.comment != null) dm.comment = String(o.comment);
+        break;
+      }
+      case 'remove_domain': {
+        const dm = needDomain(d, o.domain);
+        for (const t of d.tables) for (const c of t.columns) if (c.domainId === dm.id) c.domainId = '';
+        d.domains = d.domains.filter((x) => x !== dm);
+        break;
+      }
+      case 'set_domain': {
+        const list = Array.isArray(o.columns) ? o.columns : [{ table: o.table, column: o.column }];
+        for (const x of list) colFields(needCol(needTable(d, x.table), x.column), { domain: o.domain ?? null });
+        break;
+      }
+      case 'set_description': d.description = String(o.text ?? o.description ?? '').slice(0, 2000); break;
+      case 'set_tags': {
+        const tags = (Array.isArray(o.tags) ? o.tags : String(o.tags || '').split(',')).map((x) => String(x).trim()).filter(Boolean);
+        d.tags = [...new Set(tags)].slice(0, 12);
         break;
       }
       case 'set_color': {

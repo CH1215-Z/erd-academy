@@ -19,6 +19,7 @@ function fakeServer() {
       case 'doc_get': result = docs.get(a.p_path) ?? null; break;
       case 'doc_set': docs.set(a.p_path, a.p_data); break;
       case 'doc_delete': docs.delete(a.p_path); break;
+      case 'my_erd_delete': { const p = `teams/${teamKey('@acc-1')}/diagrams/${a.p_id}`; for (const k of [...docs.keys()]) if (k === p || k.startsWith(p + '/')) docs.delete(k); break; }
       case 'doc_list': result = [...docs].filter(([k]) => k.slice(0, k.lastIndexOf('/')) === a.p_parent).map(([path, data]) => ({ path, data })); break;
     }
     return new Response(JSON.stringify(result), { status });
@@ -54,7 +55,8 @@ test('handshake and tool list follow the MCP shape', async () => {
   const note = await handler(new Request('https://x/erd-mcp/' + KEY, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) }));
   expect(note.status).toBe(202);
   const list = await call(handler, 'tools/list', {});
-  expect(list.result.tools.map((t) => t.name)).toEqual(['list_erds', 'get_erd', 'export_sql', 'create_erd', 'import_sql', 'edit_erd']);
+  expect(list.result.tools.map((t) => t.name)).toEqual(['list_erds', 'get_erd', 'export_sql', 'create_erd', 'import_sql', 'edit_erd', 'review_erd', 'export_code',
+    'list_snapshots', 'save_snapshot', 'restore_snapshot', 'get_history', 'list_comments', 'add_comment', 'resolve_comment', 'copy_erd', 'delete_erd']);
   const unknown = await call(handler, 'nope', {});
   expect(unknown.error.code).toBe(-32601);
 });
@@ -182,6 +184,126 @@ test('the AI can edit and delete memos', async () => {
   expect(memoItems()).toHaveLength(0);
 });
 
+test('tables and relations are made directly, with key columns, column order and domains', async () => {
+  const { handler } = fakeServer();
+  const id = (await tool(handler, 'create_erd', { name: '직접' })).data.erd_id;
+  const r = await tool(handler, 'edit_erd', { erd_id: id, operations: [
+    { op: 'add_domain', name: '이름', type: 'VARCHAR(40)', comment: '사람 이름' },
+    { op: 'add_table', name: 'member', logical: '회원', color: '파랑', columns: [
+      { name: 'name', domain: '이름', not_null: true }, { name: 'member_id', type: 'BIGINT', pk: true, auto_increment: true }] },
+    { op: 'add_table', name: 'orders', logical: '주문', near: 'member', columns: [{ name: 'order_id', type: 'BIGINT', pk: true }, { name: 'note', type: 'TEXT' }] },
+    { op: 'add_relation', parent: 'member', child: 'orders', cardinality: 'o-n' },
+    { op: 'add_table', name: 'order_item', columns: [{ name: 'line_no', type: 'INT', pk: true }] },
+    { op: 'add_relation', parent: 'orders', child: 'order_item', identifying: true },
+    { op: 'move_column', table: 'orders', column: 'note', first: true },
+    { op: 'move_column', table: 'orders', column: 'note', after: 'order_id' },
+    { op: 'set_description', text: '쇼핑몰 연습' }, { op: 'set_tags', tags: ['연습', '쇼핑몰'] },
+  ] });
+  expect(r.error, r.text).toBe(false);
+  let e = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(e).toMatchObject({ description: '쇼핑몰 연습', tags: ['연습', '쇼핑몰'] });
+  const t = (n) => e.tables.find((x) => x.name === n);
+  expect(t('member').columns.map((c) => c.name)).toEqual(['member_id', 'name']);
+  expect(t('member').columns[1]).toMatchObject({ type: 'VARCHAR(40)', domain: '이름' });
+  expect(t('member').color).toBe('blue');
+  expect(t('orders').x).toBeGreaterThan(t('member').x);
+  expect(t('orders').columns.map((c) => c.name)).toEqual(['order_id', 'note', 'member_id']);
+  expect(t('orders').columns[2]).toMatchObject({ type: 'BIGINT', not_null: true });
+  expect(t('order_item').columns.map((c) => [c.name, !!c.pk])).toEqual([['line_no', true], ['order_id', true]]);
+  expect(e.relations.map((x) => [x.parent, x.child, x.identifying, x.cardinality])).toEqual([['member', 'orders', false, 'o-n'], ['orders', 'order_item', true, 'z-n']]);
+  expect(e.domains).toEqual([{ name: '이름', type: 'VARCHAR(40)', comment: '사람 이름', used: 1 }]);
+  const sql = (await tool(handler, 'export_sql', { erd_id: id })).text;
+  expect(sql).toMatch(/FOREIGN KEY \(`member_id`\)\s+REFERENCES `member`/);
+  // a domain's type change reaches its columns; removing it keeps the type
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_domain', domain: '이름', type: 'VARCHAR(60)' }, { op: 'remove_domain', domain: '이름' }] });
+  e = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(e.tables[0].columns[1]).toMatchObject({ type: 'VARCHAR(60)' });
+  expect(e.tables[0].columns[1].domain).toBeUndefined();
+  const noPk = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'add_table', name: 'x' }, { op: 'add_relation', parent: 'x', child: 'member' }] });
+  expect(noPk.text).toContain('기본키');
+});
+
+test('every AI change can be undone step by step, and snapshots and history are shared with the editor', async () => {
+  const { handler, docs } = fakeServer();
+  const id = (await tool(handler, 'create_erd', { name: '되돌리기', sql: SQL })).data.erd_id;
+  const base = `teams/${teamKey('@acc-1')}/diagrams/${id}`;
+  const one = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'remove_table', table: 'orders' }] });
+  expect(one.data.saved.snapshot_id).toMatch(/^s/);
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_table', table: 'member', logical: '회원' }] });
+  const snaps = (await tool(handler, 'list_snapshots', { erd_id: id })).data.snapshots;
+  expect(snaps).toHaveLength(2);
+  expect(snaps.every((x) => x.made_by_ai)).toBe(true);
+  // stored as the editor's snapshot panel reads it
+  const raw = docs.get(`${base}/snaps/${snaps[1].snapshot_id}`);
+  expect(JSON.parse(raw.data).tables).toHaveLength(2);
+  // history: what the editor's history panel lists
+  const h = (await tool(handler, 'get_history', { erd_id: id })).data.changes;
+  expect(h[0].what).toContain('update_table');
+  expect(h[1]).toMatchObject({ by: '홍길동 · AI', items: ['테이블 orders', '관계'] });
+  expect(Object.keys(docs.get([...docs.keys()].find((k) => k.startsWith(base + '/log/'))).ch).length).toBeGreaterThan(0);
+  // undo twice: first the rename, then the removal
+  await tool(handler, 'restore_snapshot', { erd_id: id, snapshot_id: 'last_ai' });
+  let e = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(e.tables.map((t) => [t.name, t.logical])).toEqual([['member', 'member']]);
+  await tool(handler, 'restore_snapshot', { erd_id: id, snapshot_id: 'last_ai' });
+  e = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(e.tables.map((t) => t.name)).toEqual(['member', 'orders']);
+  expect(e.relations).toHaveLength(1);
+  const none = await tool(handler, 'restore_snapshot', { erd_id: id, snapshot_id: 'last_ai' });
+  expect(none.text).toContain('되돌릴 AI 수정이 없어요');
+  // a named snapshot, restored by id
+  const saved = (await tool(handler, 'save_snapshot', { erd_id: id, name: '완성본' })).data.snapshot_id;
+  await tool(handler, 'import_sql', { erd_id: id, mode: 'replace', sql: 'CREATE TABLE only_one (id INT PRIMARY KEY);' });
+  await tool(handler, 'restore_snapshot', { erd_id: id, snapshot_id: saved });
+  expect((await tool(handler, 'get_erd', { erd_id: id })).data.tables.map((t) => t.name)).toEqual(['member', 'orders']);
+  // nothing changed: no snapshot, no log line
+  const before = docs.size;
+  const same = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'set_dialect', dialect: 'mysql' }] });
+  expect(same.data.saved.changed).toBe(0);
+  expect(docs.size).toBe(before);
+});
+
+test('comments, review, copy, delete and other exports', async () => {
+  const { handler, docs } = fakeServer();
+  const id = (await tool(handler, 'create_erd', { name: '검토', sql: SQL + 'CREATE TABLE lonely (code VARCHAR, item_id INT);' })).data.erd_id;
+  // review
+  const rv = (await tool(handler, 'review_erd', { erd_id: id })).data;
+  const msg = (tb) => rv.issues.filter((x) => x.table === tb).map((x) => x.message).join(' | ');
+  expect(rv.summary.errors).toBeGreaterThan(0);
+  expect(rv.issues[0].level).toBe('error');
+  expect(msg('lonely')).toContain('기본키(PK)가 없어요');
+  expect(msg('lonely')).toContain('관계가 없어요');
+  expect(msg('lonely')).toContain('길이가 없어요');
+  expect(msg('member')).not.toContain('기본키');
+  // comments
+  const c1 = (await tool(handler, 'add_comment', { erd_id: id, text: 'PK를 정해 주세요', table: 'lonely' })).data.comment_id;
+  await tool(handler, 'add_comment', { erd_id: id, text: '전체적으로 좋아요' });
+  await tool(handler, 'add_comment', { erd_id: id, text: 'code를 PK로 할게요', reply_to: c1 });
+  let cs = (await tool(handler, 'list_comments', { erd_id: id })).data.comments;
+  expect(cs.map((c) => [c.text, c.on ?? null, c.reply_to ? 'reply' : null])).toEqual([['PK를 정해 주세요', 'lonely', null], ['전체적으로 좋아요', null, null], ['code를 PK로 할게요', 'lonely', 'reply']]);
+  expect(cs[0].by).toBe('홍길동 · AI');
+  for (const c of cs.filter((x) => x.on === 'lonely')) await tool(handler, 'resolve_comment', { erd_id: id, comment_id: c.comment_id });
+  cs = (await tool(handler, 'list_comments', { erd_id: id })).data.comments;
+  expect(cs.map((c) => c.text)).toEqual(['전체적으로 좋아요']);
+  expect((await tool(handler, 'list_comments', { erd_id: id, include_resolved: true })).data.comments).toHaveLength(3);
+  // other exports
+  expect((await tool(handler, 'export_code', { erd_id: id, format: 'mongo_schema' })).text).toContain('$jsonSchema');
+  expect((await tool(handler, 'export_code', { erd_id: id, format: 'mongoose' })).text).toContain('mongoose');
+  expect((await tool(handler, 'export_code', { erd_id: id, format: 'typescript' })).text).toContain('interface');
+  // copy to the group and back to mine
+  const g = (await tool(handler, 'copy_erd', { erd_id: id, to: 'group' })).data;
+  expect(g).toMatchObject({ where: 'group', name: '검토 복사', tables: 3 });
+  expect([...docs.keys()].some((k) => k.startsWith(`teams/${teamKey('2조')}/diagrams/${g.erd_id}/items/tb~`))).toBe(true);
+  const list = (await tool(handler, 'list_erds', {})).data;
+  expect(list.group_erds.map((x) => x.name)).toEqual(['검토 복사']);
+  // delete: only mine, only with the right name
+  expect((await tool(handler, 'delete_erd', { erd_id: g.erd_id, confirm_name: '검토 복사' })).text).toContain('우리 조 ERD는');
+  expect((await tool(handler, 'delete_erd', { erd_id: id, confirm_name: '틀린 이름' })).text).toContain('"검토"');
+  const del = await tool(handler, 'delete_erd', { erd_id: id, confirm_name: '검토' });
+  expect(del.error).toBe(false);
+  expect([...docs.keys()].some((k) => k.includes(id))).toBe(false);
+});
+
 test('group ERDs are made in the group space', async () => {
   const { handler, docs } = fakeServer();
   const made = await tool(handler, 'create_erd', { name: '조 과제', where: 'group' });
@@ -194,6 +316,7 @@ test('an ERD written by the AI opens in the editor with its tables and relation'
   const { handler, docs } = fakeServer();
   const made = await tool(handler, 'create_erd', { name: 'AI가 만든 ERD', sql: SQL });
   await tool(handler, 'edit_erd', { erd_id: made.data.erd_id, operations: [{ op: 'comments_to_logical' }] });
+  await tool(handler, 'add_comment', { erd_id: made.data.erd_id, text: 'AI가 남긴 의견', table: 'member' });
   await page.routeWebSocket('**/*.supabase.co/**', () => {});
   await page.route('**/*.supabase.co/**', async (route) => {
     const fn = route.request().url().split('/').pop();
@@ -213,4 +336,12 @@ test('an ERD written by the AI opens in the editor with its tables and relation'
   await expect(page.locator('.erd-table').first()).toContainText('회원 번호');
   await expect(page.locator('#rels path, #rels g').first()).toBeAttached();
   await expect(page.locator('#savedState')).not.toContainText('불러오는 중');
+  // what the AI saved beside the ERD shows in the editor's panels
+  await page.click('[data-panel=snapshots]');
+  await expect(page.locator('#panelBody')).toContainText('AI 수정: comments_to_logical 전');
+  await page.click('[data-panel=history]');
+  await expect(page.locator('#panelBody')).toContainText('AI 수정: comments_to_logical');
+  await expect(page.locator('#panelBody')).toContainText('홍길동 · AI');
+  await page.click('[data-panel=comments]');
+  await expect(page.locator('#panelBody')).toContainText('AI가 남긴 의견');
 });

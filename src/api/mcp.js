@@ -3,13 +3,16 @@
 // The student's AI key is part of that URL (…/erd-mcp/erd_…) or an Authorization: Bearer header.
 import { TABLE_COLORS } from '../colors.js';
 import { ApiError, connect, session, listErds, loadErd, saveErd, createErd, view, applySql, applyOps, sqlOf } from './erd-api.js';
+import { commit, listSnapshots, saveSnapshot, restoreSnapshot, history, listComments, addComment, resolveComment, review, copyErd, deleteErd, exportCode, FORMATS } from './erd-extra.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const INSTRUCTIONS = `ERD 아카데미의 학생 ERD를 읽고 고치는 도구입니다. 이 연결은 한 학생 계정으로 동작하며, 그 학생의 "내 ERD"와 "우리 조 ERD"만 다룹니다.
-- 먼저 list_erds로 erd_id를 확인하고, get_erd로 테이블·컬럼·관계를 읽으세요.
-- 테이블이나 관계(외래키)를 새로 만들거나 크게 바꿀 때는 CREATE TABLE ... FOREIGN KEY가 담긴 SQL을 import_sql(mode: merge)로 보내세요. 같은 이름의 테이블은 자리를 유지한 채 바뀝니다.
-- 이름·타입·주석 같은 작은 수정과 삭제는 edit_erd를 쓰세요.
-- 바꾸기 전에 무엇을 바꿀지 학생에게 짧게 알려 주세요. 편집기를 열어 둔 사람에게는 바뀐 내용이 바로 보입니다.`;
+- 먼저 list_erds로 erd_id를 확인하고, get_erd로 테이블·컬럼·관계·메모·도메인을 읽으세요.
+- 테이블은 edit_erd의 add_table, 관계(외래키)는 add_relation으로 만듭니다. 큰 스키마를 한 번에 만들 때는 CREATE TABLE ... FOREIGN KEY SQL을 import_sql(mode: merge)로 보내도 됩니다.
+- 바꾸기 전에 무엇을 바꿀지 학생에게 짧게 알려 주세요. 편집기를 열어 둔 사람에게는 바뀐 내용이 바로 보입니다.
+- AI가 바꾸기 직전 상태는 스냅샷으로 저장됩니다. 학생이 되돌려 달라고 하면 restore_snapshot(snapshot_id: "last_ai")을 쓰세요.
+- "점검해 줘", "검토해 줘"에는 review_erd 결과를 근거로 설명하세요.
+- ERD 삭제(delete_erd)는 학생이 분명히 원할 때만, ERD 이름을 확인받은 뒤에 하세요.`;
 
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const TOOLS = [
@@ -27,9 +30,14 @@ const TOOLS = [
     annotations: { destructiveHint: true } },
   { name: 'edit_erd', title: 'ERD 고치기', description: `작은 수정 여러 개를 한 번에 합니다. operations의 각 항목은 op와 값으로 이뤄집니다:
 rename_erd{name} · update_table{table, name?, logical?, comment?} · remove_table{table} ·
-add_column{table, name, type, logical?, pk?, not_null?, unique?, auto_increment?, default?, comment?, after?} ·
-update_column{table, column, name?, logical?, type?, pk?, not_null?, unique?, auto_increment?, default?, comment?} · remove_column{table, column} ·
+add_column{table, name, type, logical?, pk?, not_null?, unique?, auto_increment?, default?, comment?, domain?, after?} ·
+update_column{table, column, name?, logical?, type?, pk?, not_null?, unique?, auto_increment?, default?, comment?, domain?} · remove_column{table, column} ·
 set_relation{parent, child, identifying?, cardinality?(z-n, oz-n, z-1, o-n, o-1, n, 1)} · remove_relation{parent, child} ·
+add_table{name, logical?, comment?, color?, columns?[{name, type, logical?, pk?, not_null?, unique?, auto_increment?, default?, comment?, domain?}], x?, y?, near?, side?(right, below)} ·
+add_relation{parent, child, identifying?, cardinality?} (부모 PK로 자식에 외래키 컬럼을 만들거나 같은 이름 컬럼을 씁니다) ·
+move_column{table, column, first? | last? | after? | before? | position?} ·
+add_domain{name, type, default?, comment?} · update_domain{domain, name?, type?, default?, comment?} · remove_domain{domain} · set_domain{table, column, domain | null} 또는 set_domain{columns[{table, column}], domain} ·
+set_description{text} · set_tags{tags[]} ·
 add_memo{text, color?, x?, y?} · update_memo{memo, text?, append?, color?, x?, y?, dx?, dy?, width?, height?} · remove_memo{memo | memos[] | all:true} ·
 comments_to_logical{table?} · set_dialect{dialect} ·
 set_color{table | tables[] | all:true, color} · move_table{table, x?, y?, dx?, dy?, near?, side?(right, left, below, above)} · arrange{tables?}.
@@ -38,6 +46,30 @@ color는 키나 한국어 이름: ${TABLE_COLORS.map(([k, l]) => `${k}(${l})`).j
 memo는 get_erd memos의 no(1부터)나 메모 내용 일부입니다. 메모 color: yellow(노랑), pink(분홍), blue(파랑), green(초록), gray(회색).
 위치는 캔버스 좌표(px, 오른쪽·아래로 커짐)이며 get_erd의 x·y로 지금 위치를 볼 수 있습니다. near는 다른 테이블 옆에 붙이고, arrange는 격자로 다시 배치합니다.`,
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), operations: { type: 'array', items: { type: 'object', properties: { op: str('작업 이름') }, required: ['op'], additionalProperties: true } } }, required: ['erd_id', 'operations'] },
+    annotations: { destructiveHint: true } },
+  { name: 'review_erd', title: 'ERD 점검', description: '설계를 점검해 문제 목록을 돌려줍니다: PK 없음, 관계 없는 테이블, 관계 없이 _id로 끝나는 컬럼, 외래키 타입 불일치, 식별 관계 PK·필수 관계 NOT NULL, 빈 타입, 길이 없는 VARCHAR, 중복 이름, 논리명 누락, 이름 짓기 방식 혼용. level은 error, warn, info.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id') }, required: ['erd_id'] }, annotations: { readOnlyHint: true } },
+  { name: 'export_code', title: '다른 형식으로 내보내기', description: 'ERD를 MongoDB($jsonSchema 검증이 있는 mongosh 스크립트), Mongoose 모델, MongoDB 예시 문서, TypeScript 타입으로 만듭니다. SQL은 export_sql을 쓰세요.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), format: str('형식', { enum: FORMATS }) }, required: ['erd_id', 'format'] }, annotations: { readOnlyHint: true } },
+  { name: 'list_snapshots', title: '스냅샷 목록', description: 'ERD의 스냅샷(저장해 둔 상태) 목록입니다. AI가 바꾸기 직전 상태는 made_by_ai로 표시됩니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id') }, required: ['erd_id'] }, annotations: { readOnlyHint: true } },
+  { name: 'save_snapshot', title: '스냅샷 저장', description: '지금 ERD 상태를 이름을 붙여 저장합니다. 편집기의 스냅샷 목록에도 보입니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), name: str('스냅샷 이름') }, required: ['erd_id'] } },
+  { name: 'restore_snapshot', title: '스냅샷으로 되돌리기', description: 'ERD를 스냅샷 상태로 되돌립니다. snapshot_id에 "last_ai"를 주면 아직 되돌리지 않은 가장 최근 AI 수정을 취소합니다(여러 번 부르면 한 단계씩 더 거슬러 갑니다). 되돌리기 직전 상태도 스냅샷으로 남습니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), snapshot_id: str('list_snapshots의 snapshot_id 또는 "last_ai"') }, required: ['erd_id', 'snapshot_id'] },
+    annotations: { destructiveHint: true } },
+  { name: 'get_history', title: '변경 기록', description: '최근 변경 기록(무엇을, 누가, 언제)을 최신순으로 보여 줍니다. 편집기 기록 패널과 같은 내용입니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), limit: { type: 'number', description: '몇 개 (기본 30, 최대 200)' } }, required: ['erd_id'] }, annotations: { readOnlyHint: true } },
+  { name: 'list_comments', title: '댓글 읽기', description: 'ERD에 달린 댓글을 오래된 순으로 보여 줍니다. 해결된 댓글은 include_resolved가 true일 때만 보입니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), include_resolved: { type: 'boolean' } }, required: ['erd_id'] }, annotations: { readOnlyHint: true } },
+  { name: 'add_comment', title: '댓글 달기', description: 'ERD 전체나 테이블 하나에 댓글을 달거나, reply_to로 댓글에 답합니다. 작성자는 "학생 이름 · AI"로 표시됩니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), text: str('댓글 내용'), table: str('선택: 테이블 이름'), reply_to: str('선택: 답할 comment_id') }, required: ['erd_id', 'text'] } },
+  { name: 'resolve_comment', title: '댓글 해결 표시', description: '댓글을 해결됨으로 표시하거나(resolved: true, 기본) 다시 엽니다(false).',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), comment_id: str('comment_id'), resolved: { type: 'boolean' } }, required: ['erd_id', 'comment_id'] } },
+  { name: 'copy_erd', title: 'ERD 복사', description: 'ERD를 통째로 복사합니다. to가 group이면 우리 조 ERD로, mine이면 내 ERD로 복사합니다(조 ERD를 내 ERD로 가져오기도 됨).',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), to: str('mine 또는 group', { enum: ['mine', 'group'] }), name: str('선택: 새 이름 (기본: "원래 이름 복사")') }, required: ['erd_id', 'to'] } },
+  { name: 'delete_erd', title: 'ERD 삭제', description: '내 ERD 하나를 스냅샷·댓글·기록까지 모두 지웁니다. 되돌릴 수 없습니다. 우리 조 ERD는 지울 수 없습니다. confirm_name에 ERD 이름을 정확히 넣어야 하며, 학생에게 먼저 확인받으세요.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), confirm_name: str('지울 ERD의 이름 (확인용)') }, required: ['erd_id', 'confirm_name'] },
     annotations: { destructiveHint: true } },
 ];
 
@@ -62,14 +94,27 @@ async function callTool(server, key, name, a = {}) {
     }
     case 'import_sql': {
       const e = await loadErd(server, s, a.erd_id);
+      const pre = JSON.stringify(e.d);
       const info = applySql(e.d, a.sql, a.mode === 'replace' ? 'replace' : 'merge');
-      return text({ ...info, saved: await saveErd(server, s, e) });
+      return text({ ...info, saved: await commit(server, s, e, pre, 'AI SQL 가져오기') });
     }
     case 'edit_erd': {
       const e = await loadErd(server, s, a.erd_id);
+      const pre = JSON.stringify(e.d);
       const done = applyOps(e.d, a.operations);
-      return text({ done, saved: await saveErd(server, s, e) });
+      return text({ done, saved: await commit(server, s, e, pre, `AI 수정: ${[...new Set(done)].slice(0, 3).join(', ')}`) });
     }
+    case 'review_erd': return text(review(await loadErd(server, s, a.erd_id), a.erd_id));
+    case 'export_code': return text(exportCode(await loadErd(server, s, a.erd_id), a.format));
+    case 'list_snapshots': return text(await listSnapshots(server, s, a.erd_id));
+    case 'save_snapshot': return text(await saveSnapshot(server, s, a.erd_id, a.name));
+    case 'restore_snapshot': return text(await restoreSnapshot(server, s, a.erd_id, a.snapshot_id));
+    case 'get_history': return text(await history(server, s, a.erd_id, a.limit));
+    case 'list_comments': return text(await listComments(server, s, a.erd_id, !!a.include_resolved));
+    case 'add_comment': return text(await addComment(server, s, a.erd_id, a));
+    case 'resolve_comment': return text(await resolveComment(server, s, a.erd_id, a.comment_id, a.resolved !== false));
+    case 'copy_erd': return text(await copyErd(server, s, a.erd_id, a.to, a.name));
+    case 'delete_erd': return text(await deleteErd(server, s, a.erd_id, a.confirm_name));
     default: throw new ApiError(`모르는 도구: ${name}`);
   }
 }

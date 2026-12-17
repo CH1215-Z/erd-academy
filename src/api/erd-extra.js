@@ -66,7 +66,7 @@ export async function commit(server, s, e, pre, label, { kind = 'ai' } = {}) {
   await put(server, s, logPath, entry).catch(() => {});
   const paths = [logPath];
   if (snapshot) { paths.push(`${e.base}/snaps/${snapshot}`); await trimSnaps(server, s, e.base).catch(() => {}); }
-  await server.announce(s.room, paths);
+  await server.announce(s, paths);
   return { ...saved, ...(snapshot ? { snapshot_id: snapshot } : { note: 'ERD가 커서 되돌리기용 스냅샷은 만들지 못했어요.' }) };
 }
 
@@ -86,7 +86,7 @@ export async function saveSnapshot(server, s, id, name) {
   const sid = rid('s');
   await put(server, s, `${e.base}/snaps/${sid}`, { name: String(name || '').trim().slice(0, 80) || `스냅샷 ${all.length + 1}`, by: by(s), data, at: stamp() });
   await trimSnaps(server, s, e.base).catch(() => {});
-  await server.announce(s.room, [`${e.base}/snaps/${sid}`]);
+  await server.announce(s, [`${e.base}/snaps/${sid}`]);
   return { snapshot_id: sid };
 }
 
@@ -189,7 +189,7 @@ export async function addComment(server, s, id, { text, table, reply_to: re }) {
   } else if (table) target = { type: 'table', id: needTable(e.d, table).id };
   const cid = rid('c');
   await put(server, s, `${e.base}/comments/${cid}`, { text: String(text).slice(0, 2000), by: by(s), target, re: re || null, resolved: false, at: stamp() });
-  await server.announce(s.room, [`${e.base}/comments/${cid}`]);
+  await server.announce(s, [`${e.base}/comments/${cid}`]);
   return { comment_id: cid };
 }
 export async function resolveComment(server, s, id, cid, resolved = true) {
@@ -199,7 +199,7 @@ export async function resolveComment(server, s, id, cid, resolved = true) {
   const c = all.find((x) => x.id === cid) || fail('그 댓글이 없어요. list_comments로 확인하세요.');
   const { id: _i, path, ...data } = c;
   await put(server, s, path, { ...data, resolved: !!resolved, resolvedBy: by(s) });
-  await server.announce(s.room, [path]);
+  await server.announce(s, [path]);
   return { comment_id: cid, resolved: !!resolved };
 }
 
@@ -384,7 +384,7 @@ export async function deleteErd(server, s, id, confirmName) {
   if (String(confirmName ?? '').trim() !== String(e.d.name || '').trim()) fail(`지우려면 confirm_name에 ERD 이름 "${e.d.name}"을(를) 정확히 넣어야 해요. 학생에게 정말 지울지 먼저 물어보세요.`);
   // My ERD: its owner; a group ERD: only the student who made it (the server checks this)
   await server.rpc('erd_delete', { p_token: s.token, p_path: e.base });
-  await server.announce(s.room, [e.base]);
+  await server.announce(s, [e.base]);
   return { deleted: e.d.name, erd_id: id, where: e.where };
 }
 

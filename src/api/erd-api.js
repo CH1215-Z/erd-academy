@@ -61,13 +61,24 @@ export function connect({ url, anonKey, fetchImpl = fetch, renderPng = null }) {
     }
     return body;
   };
-  // open editors hear about the change and fetch it themselves
-  const announce = async (room, paths) => {
+  // open editors hear about the change and fetch it themselves, on the channel of the change's
+  // team (a group or My ERD), whose name the server gives only to those who may read the team
+  const announce = async (s, paths) => {
     try {
+      const rooms = s.rooms || (s.rooms = new Map());
+      const messages = [];
+      for (const path of paths) {
+        const k = (/^teams\/(t[0-9a-f]{2,120})(?:\/|$)/.exec(path) || [])[1];
+        if (!k) continue;
+        if (!rooms.has(k)) rooms.set(k, await rpc('team_room', { p_token: s.token, p_team: k }).catch(() => null));
+        const room = rooms.get(k);
+        if (room) messages.push({ topic: `erd-${room}`, event: 'doc', payload: { path, fetch: true } });
+      }
+      if (!messages.length) return;
       await fetchImpl(`${url}/realtime/v1/api/broadcast`, {
         method: 'POST',
         headers: { apikey: anonKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: paths.map((path) => ({ topic: `erd-${room}`, event: 'doc', payload: { path, fetch: true } })) }),
+        body: JSON.stringify({ messages }),
       });
     } catch { /* editors catch up on their next refresh */ }
   };
@@ -144,7 +155,7 @@ export async function saveErd(server, s, e) {
   delete meta.data;
   await server.rpc('doc_set', { p_token: s.token, p_path: e.base, p_data: meta });
   paths.push(e.base);
-  await server.announce(s.room, paths);
+  await server.announce(s, paths);
   e.before = after;
   return { changed: writes.length, removed: gone.length };
 }

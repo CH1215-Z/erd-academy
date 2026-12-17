@@ -2,18 +2,32 @@ import { test, expect } from '@playwright/test';
 
 // Simulate the classroom RPC store and Supabase Realtime for isolated browser contexts.
 // No test traffic reaches a real class.
-function classroom({ drop = () => false, omitPresence = false, onTrack = () => {}, delay = () => 0 } = {}) {
+function classroom({ drop = () => false, omitPresence = false, onTrack = () => {}, delay = () => 0, seen = () => {} } = {}) {
   const docs = new Map();
-  const peers = new Map();
+  // one entry per joined channel: a socket joins the class channel and one per team
+  const peers = new Map(); // socket -> Map(topic -> { key, send, meta })
   let revision = 0;
+  const joins = () => [...peers].flatMap(([socket, chans]) => [...chans].map(([topic, c]) => ({ socket, topic, ...c })));
   function sync() {
-    const state = {};
-    for (const { key, meta } of peers.values()) if (meta) state[key] = { metas: [meta] };
-    for (const { send } of peers.values()) send('presence_state', omitPresence ? {} : state);
+    for (const topic of new Set(joins().map(j => j.topic))) {
+      const here = joins().filter(j => j.topic === topic);
+      const state = {};
+      for (const { key, meta } of here) if (meta && key) state[key] = { metas: [meta] };
+      for (const { send } of here) send('presence_state', omitPresence ? {} : state);
+    }
   }
   return async (page, nick, path = '/?id=schoolSample00001') => {
     await page.route('**/*.supabase.co/**', async route => {
-      const { p_path: key, p_parent: parent, p_data: data } = route.request().postDataJSON();
+      // a message sent before its channel has joined goes over HTTP: hand it to the channel's sockets
+      if (route.request().url().endsWith('/api/broadcast')) {
+        for (const m of route.request().postDataJSON().messages || []) {
+          seen('realtime:' + m.topic, m.event, m.payload);
+          if (drop(m.payload)) continue;
+          for (const peer of joins().filter(j => j.topic === 'realtime:' + m.topic)) peer.send('broadcast', { type: 'broadcast', event: m.event, payload: m.payload });
+        }
+        return route.fulfill({ status: 202, contentType: 'application/json', body: '{}' });
+      }
+      const { p_path: key, p_parent: parent, p_data: data, p_team: team } = route.request().postDataJSON();
       const wait = route.request().url().endsWith('/doc_set') ? delay(key) : 0;
       if (wait) await new Promise(r => setTimeout(r, wait));
       let result = null;
@@ -23,6 +37,7 @@ function classroom({ drop = () => false, omitPresence = false, onTrack = () => {
         case 'doc_get': result = docs.get(key) ?? null; break;
         case 'doc_set': docs.set(key, data); break;
         case 'doc_delete': docs.delete(key); break;
+        case 'team_room': result = 'room-' + team; break;
         case 'doc_list':
           result = [...docs].filter(([k]) => k.slice(0, k.lastIndexOf('/')) === parent)
             .map(([path, data]) => ({ path, data }));
@@ -35,14 +50,16 @@ function classroom({ drop = () => false, omitPresence = false, onTrack = () => {
       socket.onMessage(raw => {
         // Supabase encodes outgoing user broadcasts with a seven-byte header.
         if (Buffer.isBuffer(raw)) {
-          const start = 7 + raw[1] + raw[2] + raw[3];
+          const at = 7 + raw[1] + raw[2], topic = raw.toString('utf8', at, at + raw[3]);
+          const start = at + raw[3];
           const event = raw.toString('utf8', start, start + raw[4]);
           const payload = JSON.parse(raw.subarray(start + raw[4] + raw[5]).toString());
+          seen(topic, event, payload);
           if (drop(payload)) return;
-          for (const [other, peer] of peers) {
-            if (other === socket) continue;
+          for (const peer of joins().filter(j => j.topic === topic)) {
+            if (peer.socket === socket) continue;
             const deliver = () => {
-              if (peers.has(other)) peer.send('broadcast', { type: 'broadcast', event, payload });
+              if (peers.get(peer.socket)?.has(topic)) peer.send('broadcast', { type: 'broadcast', event, payload });
             };
             // Force both saves to complete before either editor sees the other's change.
             if (payload.path?.endsWith('~student')) setTimeout(deliver, 250);
@@ -52,11 +69,15 @@ function classroom({ drop = () => false, omitPresence = false, onTrack = () => {
         }
         const [join, ref, topic, event, data] = JSON.parse(raw);
         const send = (name, payload, id = null) => socket.send(JSON.stringify([join, id, topic, name, payload]));
-        if (event === 'phx_join') peers.set(socket, { key: data.config.presence.key, send });
+        if (event === 'phx_join') {
+          if (!peers.has(socket)) peers.set(socket, new Map());
+          peers.get(socket).set(topic, { key: data.config?.presence?.key, send });
+        }
         send('phx_reply', { status: 'ok', response: {} }, ref);
         if (event === 'presence') {
           onTrack();
-          peers.get(socket).meta = { ...data.payload, phx_ref: String(++revision) };
+          const c = peers.get(socket)?.get(topic);
+          if (c) c.meta = { ...data.payload, phx_ref: String(++revision) };
           sync();
         }
       });
@@ -329,5 +350,33 @@ test('a diagram opened before its title is saved keeps the sharer\'s title', asy
   await page.waitForTimeout(2000);
   await expect(page.locator('#title')).toHaveText('School');
   await expect(other.locator('#title')).toHaveText('School');
+  await other.close();
+});
+
+test('ERD changes and live editing go on the team channel; the class channel only says who is where', async ({ browser, page }) => {
+  const sent = [];
+  const enter = classroom({ seen: (topic, event, payload) => sent.push({ topic, event, payload }) });
+  const other = await browser.newPage();
+  await enter(page, '지민');
+  await enter(other, '민수');
+  await page.click('.team-entry');
+  await page.click('[data-tm=share]');
+  await page.keyboard.press('Escape');
+  await other.click('.team-entry');
+  await other.click('[data-name="지민"]');
+  await other.click('[data-tm=open]');
+  await expect(page.locator('#teamCount')).toHaveText('2');
+  const cell = (p) => p.locator('[data-id=student] tr').nth(1).locator('[data-f=physical]');
+  await cell(page).dblclick();
+  await page.fill('.inline-edit', 'team_only');
+  await page.keyboard.press('Enter');
+  await expect(cell(other)).toHaveText('team_only');
+  const cls = sent.filter((m) => m.topic === 'realtime:erd-test');
+  const team = sent.filter((m) => m.topic.startsWith('realtime:erd-room-t'));
+  // the class channel: presence announcements only, never an ERD's content or anyone's edits
+  expect(cls.length).toBeGreaterThan(0);
+  expect(cls.every((m) => m.event === 'ev' && m.payload.topic === 'peer')).toBe(true);
+  expect(JSON.stringify(cls)).not.toContain('team_only');
+  expect(team.some((m) => m.event === 'doc' && JSON.stringify(m.payload).includes('team_only'))).toBe(true);
   await other.close();
 });

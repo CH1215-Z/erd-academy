@@ -57,19 +57,38 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
     for (const h of colSubs.get(parentOf(path)) || []) h(path, data);
   };
   const SMALL = 60000;
-  const announce = (path, data) => {
-    // a personal ERD (teams/t40…) never rides the class-wide channel: others are only told to look, and the server refuses them
-    const personal = path.startsWith('teams/t40');
-    const body = data != null && !personal && JSON.stringify(data).length < SMALL ? { path, data } : { path, fetch: data != null, gone: data == null };
-    channel.send({ type: 'broadcast', event: 'doc', payload: body }).catch(() => {});
-  };
-  channel.on('broadcast', { event: 'doc' }, async ({ payload }) => {
+  const onDoc = async ({ payload }) => {
     if (!payload || typeof payload.path !== 'string') return;
     if ('data' in payload) { deliver(payload.path, payload.data); return; }
     if (payload.gone) { deliver(payload.path, null); return; }
     if (!docSubs.has(payload.path) && !colSubs.has(parentOf(payload.path))) return;
     try { deliver(payload.path, await call('doc_get', { p_path: payload.path })); } catch { /* the next poll catches up */ }
-  });
+  };
+  // Changes and live editing (cursors, drags) travel on one channel per team: a group, or someone's
+  // My ERD. The server hands its name only to those allowed to read the team, so another group
+  // cannot listen in. The class channel carries who is where (presence) and nothing of the ERDs.
+  const teamOf = (path) => (/^teams\/(t[0-9a-f]{2,120})(?:\/|$)/.exec(path || '') || [])[1] || null;
+  const teamChans = new Map(); // team key -> Promise<channel | null>
+  const teamChannel = (k) => {
+    if (!k) return Promise.resolve(null);
+    if (!teamChans.has(k)) {
+      teamChans.set(k, call('team_room', { p_team: k }).then((name) => {
+        if (!name) return null;
+        const ch = sb.channel(`erd-${name}`, { config: { broadcast: { self: false, ack: false } } });
+        ch.on('broadcast', { event: 'doc' }, onDoc);
+        ch.on('broadcast', { event: 'ev' }, ({ payload }) => onEv(payload, false));
+        ch.subscribe((status) => { if (status === 'SUBSCRIBED') catchUp(); });
+        return ch;
+      }).catch(() => { teamChans.delete(k); return null; }));
+    }
+    return teamChans.get(k);
+  };
+  const announce = (path, data) => {
+    const body = data != null && JSON.stringify(data).length < SMALL ? { path, data } : { path, fetch: data != null, gone: data == null };
+    teamChannel(teamOf(path)).then((ch) => ch?.send({ type: 'broadcast', event: 'doc', payload: body })).catch(() => {});
+  };
+  // pages from before per-team channels still announce on the class channel
+  channel.on('broadcast', { event: 'doc' }, onDoc);
 
   // Reconcile after a dropped socket or a background tab returning to the foreground.
   const readers = new Set();
@@ -90,6 +109,7 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
       let revision = 0;
       const receive = data => { revision++; emit(data); };
       const set = docSubs.get(path) || new Set(); set.add(receive); docSubs.set(path, set);
+      teamChannel(teamOf(path));
       const poll = async () => {
         const start = ++revision;
         try {
@@ -136,6 +156,7 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
           send([{ type: had ? 'modified' : 'added', doc: snapDoc(path, data) }]);
         };
         const set = colSubs.get(parent) || new Set(); set.add(onChange); colSubs.set(parent, set);
+        teamChannel(teamOf(parent));
         // the full list now and then: covers a missed broadcast or a dropped connection
         const read = async () => {
           pending = new Map();
@@ -209,8 +230,11 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
     }));
   };
   const firePeers = () => { const list = peers(); for (const f of peerFns) f({ peers: list }); };
+  // who is where goes to the whole class; everything else only to the team being edited
   const broadcast = (topic, data) => {
-    if (joined) channel.send({ type: 'broadcast', event: 'ev', payload: { topic, data, from: myKey } }).catch(() => {});
+    if (topic === 'peer') { if (joined) channel.send({ type: 'broadcast', event: 'ev', payload: { topic, data, from: myKey } }).catch(() => {}); return; }
+    if (!joined || !mine.team) return;
+    teamChannel(mine.team).then((ch) => ch?.send({ type: 'broadcast', event: 'ev', payload: { topic, data, from: myKey } })).catch(() => {});
   };
   let trackTimer;
   function trackMember() {
@@ -240,11 +264,12 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
     if ([...recent.values()].some(entry => performance.now()-entry.at >= 18000)) firePeers();
   }, 6000);
   channel.on('presence', { event: 'sync' }, firePeers);
-  channel.on('broadcast', { event: 'ev' }, ({ payload }) => {
+  function onEv(payload, fromClass) {
     if (!payload || typeof payload.topic !== 'string') return;
     const {topic, data, from} = payload;
     if (from === myKey || typeof from !== 'string') return;
     if (topic === 'peer') {
+      if (!fromClass) return;
       if (typeof data?.nick !== 'string' || !data.nick) return;
       const previous = recent.get(from);
       recent.set(from, {p:data, at:performance.now()});
@@ -260,11 +285,13 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
       }
     }
     if (Object.hasOwn(topicFns,topic)) for (const f of topicFns[topic]) f({ data, from });
-  });
+  }
+  channel.on('broadcast', { event: 'ev' }, ({ payload }) => onEv(payload, true));
   const room = {
     presence: async (p) => {
       const changed = ['team','teamName','nick','dia'].some(key => mine[key] !== p[key]);
       mine = { ...p };
+      if (mine.team) teamChannel(mine.team); // listen to the team being edited
       firePeers();
       announcePeer();
       if (changed) trackMember();
@@ -300,6 +327,7 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
     clearInterval(heartbeat);
     window.removeEventListener('online', resume);
     document.removeEventListener('visibilitychange', resume);
+    for (const p of teamChans.values()) p.then((ch) => ch && sb.removeChannel(ch)).catch(() => {});
     return sb.removeChannel(channel);
   } };
 }

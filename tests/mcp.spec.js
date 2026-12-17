@@ -17,6 +17,7 @@ function fakeServer({ png = false } = {}) {
       case 'ai_session':
         if (a.p_key !== KEY) { status = 400; result = { message: 'bad_key' }; break; }
         result = { token: 't1', nick: '홍길동', group: 2, account: 'acc-1', class: '테스트', locked: false, room: 'r1' }; break;
+      case 'team_room': result = 'room-' + a.p_team; break;
       case 'doc_get': result = docs.get(a.p_path) ?? null; break;
       case 'doc_set': {
         // like the server: an ERD's own document keeps the creator it was first written by
@@ -92,7 +93,10 @@ test('create from SQL, read, edit, export, and editors are told', async () => {
   const base = `teams/${teamKey('@acc-1')}/diagrams/${id}`;
   expect(docs.get(base).name).toBe('쇼핑몰');
   expect([...docs.keys()].filter((k) => k.startsWith(base + '/items/tb~'))).toHaveLength(2);
-  expect(broadcasts.some((m) => m.topic === 'erd-r1' && m.payload.path === base)).toBe(true);
+  // editors hear about it on the ERD's own team channel, not the class-wide one
+  const team = base.split('/')[1];
+  expect(broadcasts.some((m) => m.topic === `erd-room-${team}` && m.payload.path === base)).toBe(true);
+  expect(broadcasts.some((m) => m.topic === 'erd-r1')).toBe(false);
 
   const list = await tool(handler, 'list_erds', {});
   expect(list.data.mine.map((x) => x.erd_id)).toEqual([id]);

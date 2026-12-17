@@ -20,6 +20,7 @@ const INSTRUCTIONS = `ERD 아카데미의 학생 ERD를 읽고 고치는 도구�
 - 설계 점검은 review_erd(design에 정규화·중복·카디널리티·개인정보 검토), 요구사항 대조는 check_requirements, 테스트 데이터는 generate_dummy_data, 정의서는 generate_dictionary, JOIN·CRUD·관계·오류 설명은 learn_sql을 쓰세요. 학생이 스스로 생각하도록 답만 주지 말고 근거와 확인할 것을 함께 보여 주세요.
 - 관계선이 얽혔으면 edit_erd의 untangle로 줄이고 view_erd로 확인하세요. 외래키 논리명이 부모 PK와 다르면 sync_foreign_keys로 미리 보여 준 뒤 맞추세요.
 - CHECK, 여러 컬럼 UNIQUE, 인덱스는 edit_erd의 add_check, add_unique, add_index로 넣습니다. 같은 두 테이블 사이 관계가 여럿이면 add_relation에 columns로 외래키 컬럼 이름을 주세요.
+- 학생 역할(list_erds의 role, can)에 따라 서버가 저장을 막습니다: 조장·조원은 자기 조 ERD를 고치고, 검토자는 댓글만, 방문자는 보기만 합니다. 막히면 우회하지 말고 이유를 설명하세요.
 - ERD 삭제(delete_erd)는 학생이 분명히 원할 때만, ERD 이름을 확인받은 뒤에 하세요.`;
 
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
@@ -112,7 +113,7 @@ memo는 get_erd memos의 no(1부터)나 메모 내용 일부입니다. 메모 co
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), comment_id: str('comment_id'), resolved: { type: 'boolean' } }, required: ['erd_id', 'comment_id'] } },
   { name: 'copy_erd', title: 'ERD 복사', description: 'ERD를 통째로 복사합니다. to가 group이면 우리 조 ERD로, mine이면 내 ERD로 복사합니다(조 ERD를 내 ERD로 가져오기도 됨).',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), to: str('mine 또는 group', { enum: ['mine', 'group'] }), name: str('선택: 새 이름 (기본: "원래 이름 복사")') }, required: ['erd_id', 'to'] } },
-  { name: 'delete_erd', title: 'ERD 삭제', description: 'ERD 하나를 스냅샷·댓글·기록까지 모두 지웁니다. 되돌릴 수 없습니다. 내 ERD는 지울 수 있고, 우리 조 ERD는 이 학생이 만든 것(list_erds의 made_by_me)만 지울 수 있습니다. confirm_name에 ERD 이름을 정확히 넣어야 하며, 학생에게 먼저 확인받으세요.',
+  { name: 'delete_erd', title: 'ERD 삭제', description: 'ERD 하나를 스냅샷·댓글·기록까지 모두 지웁니다. 되돌릴 수 없습니다. 내 ERD는 지울 수 있고, 우리 조 ERD는 이 학생이 만든 것(list_erds의 made_by_me)만, 조장이면 조의 모든 ERD를 지울 수 있습니다. confirm_name에 ERD 이름을 정확히 넣어야 하며, 학생에게 먼저 확인받으세요.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), confirm_name: str('지울 ERD의 이름 (확인용)') }, required: ['erd_id', 'confirm_name'] },
     annotations: { destructiveHint: true } },
 ];

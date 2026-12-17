@@ -3,10 +3,28 @@ import { test, expect } from '@playwright/test';
 // A pretend class server in memory: fake names and fake 4-digit passwords only.
 function server(page) {
   const docs = new Map();
-  const accounts = new Map(); // name -> { pin, id, group }
+  const accounts = new Map(); // name -> { pin, id, group, role }
   const personal = (id) => 't' + Buffer.from('@' + id).toString('hex');
+  const groupKey = (g) => 't' + Buffer.from(g + '조').toString('hex');
   let me = null;
-  return page.route('**/*.supabase.co/**', async (route) => {
+  // like the server: leaders and members change their own group; anyone but a visitor comments
+  const denied = (p) => {
+    if (p.startsWith('teams/t40')) return false;
+    if (!me || me.role === 'visitor') return true;
+    if (/^teams\/[^/]+\/diagrams\/[^/]+\/comments\/[^/]+$/.test(p) || /^teams\/[^/]+\/notifs\//.test(p)) return false;
+    if (me.role === 'reviewer') return true;
+    return !p.startsWith('teams/' + groupKey(me.group) + '/');
+  };
+  const refuse = (message) => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ message, code: 'P0001' }) });
+  const crew = () => ({ group: me.group, role: me.role, members: [...accounts].filter(([, v]) => v.group === me.group).map(([name, v]) => ({ name, role: v.role, me: v === me })) });
+  const fillLeader = (g, except) => {
+    if ([...accounts.values()].some((v) => v.group === g && v.role === 'leader')) return;
+    const next = [...accounts.values()].find((v) => v.group === g && v.role === 'member' && v !== except);
+    if (next) next.role = 'leader';
+  };
+  let route;
+  return page.route('**/*.supabase.co/**', async (r) => {
+    route = r;
     const fn = route.request().url().split('/').pop();
     const a = route.request().postDataJSON() || {};
     const own = (p) => !p.startsWith('teams/t40') || (me && p.startsWith('teams/' + personal(me.id)));
@@ -16,14 +34,38 @@ function server(page) {
       case 'login': {
         let acc = accounts.get(a.p_name);
         if (acc && acc.pin !== a.p_pin) { result = { error: 'bad_pin' }; break; }
-        if (!acc) { acc = { pin: a.p_pin, id: 'acc' + (accounts.size + 1) }; accounts.set(a.p_name, acc); }
-        acc.group = a.p_group; me = acc;
-        result = { token: 'tok-' + acc.id, room: 'room', class: '테스트 수업', nick: a.p_name, locked: false, group: acc.group, groups: 4, account: acc.id };
+        if (!acc) { acc = { pin: a.p_pin, id: 'acc' + (accounts.size + 1), group: a.p_group, role: 'member' }; accounts.set(a.p_name, acc); }
+        fillLeader(acc.group);
+        me = acc;
+        result = { token: 'tok-' + acc.id, room: 'room', class: '테스트 수업', nick: a.p_name, locked: false, group: acc.group, groups: 4, account: acc.id, role: acc.role, moved: acc.group !== a.p_group };
         break;
       }
-      case 'class_info': result = { class: '테스트 수업', locked: false, room: 'room', nick: [...accounts].find(([, v]) => v === me)?.[0], account: me?.id, group: me?.group, groups: 4 }; break;
+      case 'class_info': result = { class: '테스트 수업', locked: false, room: 'room', nick: [...accounts].find(([, v]) => v === me)?.[0], account: me?.id, group: me?.group, groups: 4, role: me?.role }; break;
+      case 'group_info': result = crew(); break;
+      case 'group_set_role': {
+        const t = accounts.get(a.p_name);
+        if (me.role !== 'leader') return refuse('not_leader');
+        if (!t || t.group !== me.group) return refuse('not_in_group');
+        if (a.p_role === 'leader') { me.role = 'member'; t.role = 'leader'; } else t.role = a.p_role;
+        result = crew();
+        break;
+      }
+      case 'admin_status': case 'admin_set_account': {
+        if (a.p_code !== 'adm' || a.p_password !== 'pw') { result = { error: 'bad_admin' }; break; }
+        if (fn === 'admin_set_account') {
+          const t = accounts.get(a.p_name), from = t.group;
+          if (a.p_role === 'leader') for (const v of accounts.values()) if (v.group === a.p_group && v.role === 'leader' && v !== t) v.role = 'member';
+          t.group = a.p_group; t.role = a.p_role;
+          fillLeader(from, t); if (a.p_role !== 'leader') fillLeader(a.p_group, t);
+        }
+        result = { class: '테스트 수업', code: 'TEST', locked: false, groups: 4, members: accounts.size, active: 1, docs: docs.size,
+          accounts: [...accounts].map(([name, v]) => ({ name, group: v.group, role: v.role, last: null, reset: false })) };
+        break;
+      }
+      case 'admin_erds': result = { erds: [] }; break;
       case 'doc_get': result = own(a.p_path) ? docs.get(a.p_path) ?? null : null; break;
       case 'doc_set': {
+        if (denied(a.p_path)) return refuse('role_denied');
         // like the server: an ERD's own document keeps the account that first wrote it
         const data = { ...a.p_data }, old = docs.get(a.p_path);
         delete data.createdById;
@@ -34,7 +76,8 @@ function server(page) {
       case 'erd_delete': {
         const p = a.p_path, d = docs.get(p);
         if (!own(p)) { result = { message: 'not_owner' }; return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify(result) }); }
-        if (d && !p.startsWith('teams/t40') && d.createdById !== me.id) return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ message: 'not_creator', code: 'P0001' }) });
+        if (!p.startsWith('teams/t40') && denied(p)) return refuse('role_denied');
+        if (d && !p.startsWith('teams/t40') && d.createdById !== me.id && me.role !== 'leader') return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ message: 'not_creator', code: 'P0001' }) });
         for (const k of [...docs.keys()]) if (k === p || k.startsWith(p + '/')) docs.delete(k);
         break;
       }
@@ -83,8 +126,10 @@ test('the login form asks for a name, a 4-digit password and a group', async ({ 
   await page.click('#hOut');
   await login(page, '홍길동', '9999', 2);
   await expect(page.locator('.gate-msg')).toContainText('비밀번호가 맞지 않아요');
+  // the group stays the one chosen first
   await login(page, '홍길동', '1234', 3);
-  await expect(page.locator('.home-sec h2').nth(1)).toContainText('3조 ERD');
+  await expect(page.locator('.home-sec h2').nth(1)).toContainText('2조 ERD');
+  await expect(page.locator('.gate-msg')).toContainText('2조로 들어왔어요');
 });
 
 test('a new ERD from the home page opens in my own space and comes back on the list', async ({ page }) => {
@@ -214,4 +259,93 @@ test('the editor AI button opens the AI connection (MCP) instead of asking for a
   await expect(page.locator('#aiUrl')).toHaveValue(/\/functions\/v1\/erd-mcp\/erd_[0-9a-f]{48}$/);
   await expect(page.locator('#aiMcp .ai-guide summary')).toHaveText(['Claude에 연결하기', 'ChatGPT에 연결하기', 'Gemini에 연결하기', 'Antigravity에 연결하기']);
   await page.locator('.modal').screenshot({ path: test.info().outputPath('ai-mcp.png') });
+});
+
+test('roles: the first student of a group leads it, sets roles and can delete its ERDs', async ({ page }) => {
+  await login(page, '조장학생', '1111', 1);
+  await expect(page.locator('.home-hero .role-badge')).toHaveText('조장');
+  await page.locator('[data-h=new][data-team="1조"]').click();
+  await page.fill('.ask input', '조장 ERD');
+  await page.click('.ask .primary');
+  await expect(page.locator('#teamChipText')).toContainText('1조');
+  await page.click('[data-cmd=home]');
+  await page.click('#hOut');
+  // the second student is a member, made an ERD of their own
+  await login(page, '조원학생', '2222', 1);
+  await expect(page.locator('.home-hero .role-badge')).toHaveText('조원');
+  await expect(page.locator('#hCrew li')).toHaveCount(2);
+  await expect(page.locator('#hCrew select')).toHaveCount(0); // only the leader sets roles
+  await page.locator('[data-h=new][data-team="1조"]').click();
+  await page.fill('.ask input', '조원 ERD');
+  await page.click('.ask .primary');
+  await expect(page.locator('#teamChipText')).toContainText('1조');
+  await page.click('[data-cmd=home]');
+  await expect(page.locator('#hGroup .home-del')).toHaveCount(1); // only the one I made
+  await page.click('#hOut');
+  // the leader may delete both, and makes the member a reviewer
+  await login(page, '조장학생', '1111', 1);
+  await expect(page.locator('#hGroup .home-card')).toHaveCount(2);
+  await expect(page.locator('#hGroup .home-del')).toHaveCount(2);
+  await page.selectOption('#hCrew select[data-crew="조원학생"]', 'reviewer');
+  await expect(page.locator('#hCrew select[data-crew="조원학생"]')).toHaveValue('reviewer');
+  await page.click('#hOut');
+  // a reviewer cannot make or change group ERDs; opening one is read-only
+  await login(page, '조원학생', '2222', 1);
+  await expect(page.locator('.home-hero .role-badge')).toHaveText('검토자');
+  await expect(page.locator('[data-h=new][data-team="1조"]')).toHaveCount(0);
+  await expect(page.locator('#hGroup .home-del')).toHaveCount(0);
+  await expect(page.locator('.home-ro')).toContainText('검토자는 보기와 댓글만');
+  await page.locator('#hGroup .home-card').first().click();
+  await expect(page.locator('#savedState')).toContainText('읽기 전용 · 검토자');
+});
+
+test('roles: other groups can be looked at but not changed, and the leader hands over', async ({ page }) => {
+  await login(page, '갑', '1111', 2);
+  await page.locator('[data-h=new][data-team="2조"]').click();
+  await page.fill('.ask input', '2조 설계');
+  await page.click('.ask .primary');
+  await expect(page.locator('#teamChipText')).toContainText('2조');
+  await page.click('[data-cmd=home]');
+  await page.click('#hOut');
+  await login(page, '을', '2222', 3);
+  await expect(page.locator('.home-team')).toHaveCount(4);
+  await page.click('.home-team[data-team="2조"]');
+  await expect(page.locator('#hGroup .home-card')).toContainText('2조 설계');
+  await expect(page.locator('[data-h=new][data-team="2조"]')).toHaveCount(0);
+  await expect(page.locator('.home-ro')).toContainText('다른 조의 ERD는 볼 수만');
+  await expect(page.locator('#hGroup .home-del')).toHaveCount(0);
+  await page.click('#hOut');
+  // 갑 leads 2조; a newcomer 병 joins and gets the leadership handed over
+  await login(page, '병', '3333', 2);
+  await page.click('#hOut');
+  await login(page, '갑', '1111', 2);
+  const hand = page.locator('#hCrew [data-h=lead][data-name="병"]');
+  await hand.click();
+  await expect(hand).toHaveText('정말 넘기기');
+  await hand.click();
+  await expect(page.locator('.gate-msg')).toContainText('병에게 조장을 넘겼어요');
+  await expect(page.locator('.home-hero .role-badge')).toHaveText('조원');
+});
+
+test('the admin moves a student to another group and changes the role', async ({ page }) => {
+  await login(page, '이동학생', '1111', 1);
+  await page.click('#hOut');
+  await login(page, '삼조학생', '2222', 3);
+  await page.click('#hOut');
+  await page.goto('./#admin');
+  await page.fill('#aCode', 'adm');
+  await page.fill('#aPw', 'pw');
+  await page.click('#admForm button');
+  await page.locator('#aAcc summary').click();
+  await page.selectOption('[data-acc-group="0"]', '3');
+  await page.selectOption('[data-acc-role="0"]', 'leader');
+  await page.locator('[data-a=acc][data-i="0"]').click();
+  await expect(page.locator('#admOut .gate-msg.ok')).toContainText('이동학생을(를) 3조 조장(으)로 저장했습니다');
+  await expect(page.locator('#aAcc')).toHaveAttribute('open', '');
+  // one leader per group: the former leader of 3조 is a member now
+  await expect(page.locator('[data-acc-role="1"]')).toHaveValue('member');
+  await page.goto('./');
+  await login(page, '이동학생', '1111', 1);
+  await expect(page.locator('.home-hero p')).toContainText('3조');
+  await expect(page.locator('.home-hero .role-badge')).toHaveText('조장');
 });

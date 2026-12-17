@@ -24,6 +24,8 @@ function mapErr(error) {
   if (m.includes('bad_admin')) return new BackendError('bad_admin', m);
   if (m.includes('nick_required')) return new BackendError('nick_required', m);
   for (const c of ['name_required', 'bad_pin_format', 'bad_group', 'too_many_tries', 'no_class']) if (m.includes(c)) return new BackendError(c, m);
+  // a role that may not change this (reviewer, visitor, or another group's ERD)
+  if (m.includes('role_denied')) return new BackendError('invalid_argument', 'role_denied');
   if (m.includes('not_owner')) return new BackendError('invalid_argument', m);
   return new BackendError('unavailable', m || 'network');
 }

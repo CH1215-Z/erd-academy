@@ -8,7 +8,7 @@
 세 테이블은 브라우저에서 직접 읽거나 쓸 수 없습니다(RLS, 정책 없음).
 브라우저는 `class_public`, `login`, `class_info`, `doc_get/doc_list/doc_set/doc_delete`, `my_erd_delete` 함수만 부르고,
 이 함수들이 토큰과 잠금 여부를 확인합니다. 잠긴 수업은 서버가 모든 저장을 거부합니다.
-선생님 기능(`admin_*`)은 관리자 비밀번호를 서버에서 확인합니다.
+관리자 기능(`admin_*`)은 관리자 비밀번호를 서버에서 확인합니다.
 
 새 수업 만들기 (Supabase 대시보드 → SQL Editor):
 
@@ -17,14 +17,19 @@ insert into public.classes(name, code, admin_hash)
 values ('수업 이름', 'CODE123', extensions.crypt('관리자비밀번호', extensions.gen_salt('bf')));
 ```
 
-학생은 수업 코드 없이 가장 최근에 만든 수업으로 들어옵니다. 조 개수는 선생님 관리 화면에서 정합니다(기본 6).
+학생은 수업 코드 없이 가장 최근에 만든 수업으로 들어옵니다. 조 개수는 관리자 화면에서 정합니다(기본 6).
 조 ERD는 `teams/<"N조"의 키>/...`, 내 ERD는 `teams/<"@계정id"의 키>/...`에 저장되고,
 내 ERD 경로(`teams/t40…`)는 서버가 그 계정만 읽고 쓰게 막습니다.
 ERD 문서(`…/diagrams/<id>`)에는 서버가 처음 쓴 계정을 `createdById`로 기록하고 이후에는 바꾸지 못하게 합니다.
 ERD 삭제(`erd_delete`)는 내 ERD면 주인이, 조 ERD면 만든 사람만 할 수 있습니다. 조원은 내용 수정은 그대로 할 수 있습니다
 (`20261217_erd_owner.sql`).
-관리자 화면의 "조 ERD 관리"에서는 선생님이 만든 사람과 상관없이 조 ERD를 지울 수 있습니다. 학생의 내 ERD는 보이지 않습니다
+관리자 화면의 "조 ERD 관리"에서는 관리자가 만든 사람과 상관없이 조 ERD를 지울 수 있습니다. 학생의 내 ERD는 보이지 않습니다
 (`admin_erds`, `admin_erd_delete`, `20261217_admin_erds.sql`).
+역할(`20261218_roles.sql`): `accounts.role`은 조장(leader)·조원(member)·검토자(reviewer)·방문자(visitor)입니다.
+학생의 조는 처음 고른 조로 정해지고, 조를 옮기는 건 관리자(`admin_set_account`)만 합니다.
+조장은 조마다 한 명으로, 조에 가장 먼저 들어온 학생이 맡습니다. 조장이 없어지면 먼저 들어온 조원이 이어받습니다.
+쓰기는 서버(`_write_denied`)가 막습니다: 조장·조원은 자기 조 ERD, 검토자는 댓글·알림만, 방문자는 아무것도 못 씁니다(내 ERD는 모두 씀).
+조 ERD 삭제는 만든 학생이나 그 조의 조장이 합니다. 조장은 `group_set_role`로 조원 역할을 바꾸거나 조장을 넘깁니다.
 마이그레이션: `migrations/20261216_accounts.sql`
 
 ## AI connection (MCP server `erd-mcp`)

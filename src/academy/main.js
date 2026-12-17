@@ -1,5 +1,5 @@
 // Academy site entry: log in with a name, a 4-digit password and a group, pick an ERD on the
-// home page, then open the editor on the class's shared storage. Teachers open #admin.
+// home page, then open the editor on the class's shared storage. The admin (관리자) opens #admin.
 import { aiExamples } from '../ai-examples.js';
 import './academy.css';
 import './join.css';
@@ -35,6 +35,26 @@ const teamKey = (name) => 't' + Array.from(new TextEncoder().encode(name.trim().
   .map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 120);
 const personalTeam = (s) => '@' + s.account;
 
+// roles: 조장 (leader), 조원 (member), 검토자 (reviewer), 방문자 (visitor). The server checks the
+// same rules on every write; these only decide what the pages offer.
+const ROLE_KO = { leader: '조장', member: '조원', reviewer: '검토자', visitor: '방문자' };
+const ROLE_HELP = {
+  leader: '우리 조 ERD를 만들고 고치며, 조 ERD를 지우고 조원의 역할을 정할 수 있어요.',
+  member: '우리 조 ERD를 만들고 고칠 수 있어요.',
+  reviewer: '모든 조의 ERD를 보고 댓글을 달 수 있어요. 고치지는 못해요.',
+  visitor: '모든 조의 ERD를 볼 수만 있어요.',
+};
+const roleOf = (s) => (s && ROLE_KO[s.role] ? s.role : 'member');
+const writer = (s) => ['leader', 'member'].includes(roleOf(s));
+// may this student change ERDs of the team (a group name or the personal '@…' space)?
+const canEditTeam = (s, team) => !!team && (team === personalTeam(s) || (writer(s) && !!s.group && team === groupName(s.group)));
+const readOnlyWhy = (s, team) => (canEditTeam(s, team) ? ''
+  : roleOf(s) === 'reviewer' ? '검토자는 보기와 댓글만 할 수 있어요.'
+    : roleOf(s) === 'visitor' ? '방문자는 보기만 할 수 있어요.'
+      : '다른 조의 ERD는 볼 수만 있어요.');
+// who may delete an ERD: My ERD's owner; in the student's own group the student who made it, or the leader
+const canDeleteErd = (s, team, d) => team === personalTeam(s) || (canEditTeam(s, team) && (roleOf(s) === 'leader' || madeBy(s, d)));
+
 async function joinScreen(msg) {
   const last = ls.get('erda:last') || {};
   let groups = 6;
@@ -53,7 +73,7 @@ async function joinScreen(msg) {
         <form id="joinForm" autocomplete="off">
           <label>이름<span>${icon('user')}<input id="jName" required pattern=".*\\S.*" maxlength="24" placeholder="수업에서 사용할 이름" value="${esc(last.name || '')}"></span></label>
           <label>비밀번호 (숫자 4자리)<span>${icon('lock')}<input id="jPin" type="password" required inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" autocomplete="off"></span></label>
-          <label>조<span>${icon('group')}<select id="jGroup" required>${opts}</select></span></label>
+          <label>조 <small class="j-hint">처음 고른 조로 정해져요</small><span>${icon('group')}<select id="jGroup" required>${opts}</select></span></label>
           <button class="g-btn primary" type="submit">들어가기 ${icon('arrow')}</button>
         </form>
         <small>${icon('info')}처음이면 입력한 비밀번호로 바로 만들어져요.</small>
@@ -87,16 +107,18 @@ async function joinScreen(msg) {
     btn.disabled = true; btn.textContent = '확인하는 중…';
     try {
       const r = await rpc('login', { p_name: name, p_pin: pin.value, p_group: group });
-      if (r && r.error === 'bad_pin') { fail('비밀번호가 맞지 않아요. 처음 왔는데 이 메시지가 나오면 같은 이름이 이미 있으니 다른 이름(예: 홍길동2)을 쓰세요. 비밀번호를 잊었다면 선생님께 초기화를 부탁하세요.'); return; }
+      if (r && r.error === 'bad_pin') { fail('비밀번호가 맞지 않아요. 처음 왔는데 이 메시지가 나오면 같은 이름이 이미 있으니 다른 이름(예: 홍길동2)을 쓰세요. 비밀번호를 잊었다면 관리자에게 초기화를 부탁하세요.'); return; }
       ls.set('erda:last', { name, group });
-      const s = { token: r.token, room: r.room, cls: r.class, nick: r.nick, locked: r.locked, group: r.group, account: r.account };
+      const s = { token: r.token, room: r.room, cls: r.class, nick: r.nick, locked: r.locked, group: r.group, groups: r.groups, account: r.account, role: r.role || 'member' };
       ls.set(SKEY, s);
-      if (location.hash.startsWith('#diagram=') || new URLSearchParams(location.search).has('id') || !s.account) start(s); else homeScreen(s);
+      ls.set('erda:last', { name, group: r.group });
+      const note = r.moved ? `${groupName(r.group)}로 들어왔어요. 조는 처음 고른 조로 정해져 있어서, 바꾸려면 관리자에게 말해 주세요.` : '';
+      if (location.hash.startsWith('#diagram=') || new URLSearchParams(location.search).has('id') || !s.account) start(s); else homeScreen(s, note);
     } catch (err) {
-      fail(err.code === 'too_many_tries' ? '비밀번호를 5번 틀려서 5분 동안 들어올 수 없어요. 잠시 뒤 다시 하거나 선생님께 초기화를 부탁하세요.'
+      fail(err.code === 'too_many_tries' ? '비밀번호를 5번 틀려서 5분 동안 들어올 수 없어요. 잠시 뒤 다시 하거나 관리자에게 초기화를 부탁하세요.'
         : err.code === 'name_required' ? '이름을 입력하세요.'
           : err.code === 'bad_group' ? '조를 다시 골라 주세요.'
-            : err.code === 'no_class' ? '아직 열린 수업이 없어요. 선생님께 확인해 주세요.'
+            : err.code === 'no_class' ? '아직 열린 수업이 없어요. 관리자에게 확인해 주세요.'
               : '서버에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.');
     }
   });
@@ -108,8 +130,7 @@ const when = (t) => {
   const m = Math.round((Date.now() - t) / 60000);
   return m < 1 ? '방금 전' : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : new Date(t).toLocaleDateString('ko-KR');
 };
-// who may delete an ERD: the owner of My ERD, and in a group only the student who made it
-// (the server checks the same; ERDs from before have only the creator's name)
+// did this student make the ERD? (ERDs from before the server stamped it have only the creator's name)
 const madeBy = (s, d) => !!s.account && (d.createdById ? d.createdById === String(s.account) : !!d.createdBy && d.createdBy.toLowerCase() === String(s.nick || '').toLowerCase());
 const deleteErd = (s, team, id) => rpc('erd_delete', { p_token: s.token, p_path: `teams/${teamKey(team)}/diagrams/${id}` });
 const newId = () => 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -126,55 +147,109 @@ function openErd(s, team, id) {
 }
 
 function homeScreen(s, note) {
-  const mine = personalTeam(s), grp = groupName(s.group);
+  const mine = personalTeam(s), own = groupName(s.group), role = roleOf(s);
+  const groups = Math.max(Number(s.groups) || 0, Number(s.group) || 0, 1);
+  let view = own; // the group whose ERDs are listed
   let armed = null;
+  let crew = null; // my group's students with their roles
   const el = screen(`
     <div class="home">
       <header class="home-top"><div class="wordmark"><img src="./favicon.svg" alt="">ERD 아카데미</div>
         <button class="g-btn" id="hOut">${icon('logout')}로그아웃</button></header>
-      <section class="home-hero"><h1>${esc(s.nick)}</h1><p>${esc(s.cls || '')}</p><span class="home-avatar">${esc([...s.nick][0] || '?')}</span></section>
+      <section class="home-hero"><h1>${esc(s.nick)}</h1><p>${esc(s.cls || '')} · ${esc(own)} <span class="role-badge r-${role}" title="${esc(ROLE_HELP[role])}">${esc(ROLE_KO[role])}</span></p><span class="home-avatar">${esc([...s.nick][0] || '?')}</span></section>
       ${note ? `<p class="gate-msg" role="alert">${esc(note)}</p>` : ''}
       ${s.locked ? '<p class="gate-msg">수업이 잠겨 있어 지금은 보기와 내보내기만 할 수 있어요.</p>' : ''}
       <section class="home-sec"><h2>TEAM</h2>
-        <div class="home-teams"><button class="home-team on" data-h="team"><b>${esc([...grp][0])}</b><span>${esc(grp)}</span></button></div>
+        <div class="home-teams" id="hTeams"></div>
+        <p class="home-role">${esc(ROLE_KO[role])}: ${esc(ROLE_HELP[role])}</p>
       </section>
-      <section class="home-sec"><h2>${esc(grp)} ERD <button class="home-add" data-h="new" data-team="${esc(grp)}" title="${esc(grp)}에 새 ERD"${s.locked ? ' disabled' : ''}>${icon('plus')}</button></h2>
+      <section class="home-sec"><h2><span id="hGroupName"></span> ERD <span id="hGroupAdd"></span></h2>
         <div class="home-grid" id="hGroup"><p class="home-empty">불러오는 중…</p></div></section>
       <section class="home-sec"><h2>MY ERD <button class="home-add" data-h="new" data-team="${esc(mine)}" title="새 ERD"${s.locked ? ' disabled' : ''}>${icon('plus')}</button></h2>
         <div class="home-grid" id="hMine"><p class="home-empty">불러오는 중…</p></div></section>
+      <section class="home-sec"><h2>${esc(own)} 구성원</h2><div class="home-crew" id="hCrew"><p class="home-empty">불러오는 중…</p></div></section>
       <section class="home-sec"><h2>AI 연결</h2><div class="home-ai" id="hAi"><p class="home-empty">불러오는 중…</p></div></section>
     </div>`);
   wireAi(el.querySelector('#hAi'), s);
   el.classList.add('home-screen');
-  const card = (d, team, own) => `<div class="home-card" data-h="open" data-team="${esc(team)}" data-id="${esc(d.id)}" tabindex="0" role="button" aria-label="${esc(d.name || '이름 없는 ERD')} 열기">
+  const card = (d, team, del) => `<div class="home-card" data-h="open" data-team="${esc(team)}" data-id="${esc(d.id)}" tabindex="0" role="button" aria-label="${esc(d.name || '이름 없는 ERD')} 열기">
       <div class="home-thumb">${d.thumb ? `<img src="${esc(d.thumb)}" alt="">` : `${icon('table')}<span>${Number(d.tables) || 0}개 테이블</span>`}</div>
       <div class="home-meta"><b>${esc(d.name || '이름 없는 ERD')}</b><small>${team !== mine && d.createdBy ? `만든 사람 ${esc(d.createdBy)} · ` : ''}${esc(d.updatedBy || d.createdBy || '')} · ${esc(when(d.updatedAt))}</small></div>
-      ${own && !s.locked ? `<button class="home-del${armed === d.id ? ' armed' : ''}" data-h="del" data-team="${esc(team)}" data-id="${esc(d.id)}" title="삭제">${armed === d.id ? '정말 삭제' : icon('trash')}</button>` : ''}
+      ${del && !s.locked ? `<button class="home-del${armed === d.id ? ' armed' : ''}" data-h="del" data-team="${esc(team)}" data-id="${esc(d.id)}" title="삭제">${armed === d.id ? '정말 삭제' : icon('trash')}</button>` : ''}
     </div>`;
   let lists = { mine: [], grp: [] };
+  const fillTeams = () => {
+    // every group can be looked at; only one's own group (as leader or member) can be changed
+    el.querySelector('#hTeams').innerHTML = Array.from({ length: groups }, (_, i) => groupName(i + 1)).map((g) => `<button class="home-team${g === view ? ' on' : ''}${g === own ? ' mine' : ''}" data-h="team" data-team="${esc(g)}" title="${esc(g === own ? '우리 조' : `${g} 보기`)}"><b>${esc([...g][0])}</b><span>${esc(g)}${g === own ? ' (우리 조)' : ''}</span></button>`).join('');
+    el.querySelector('#hGroupName').textContent = view;
+    el.querySelector('#hGroupAdd').innerHTML = canEditTeam(s, view)
+      ? `<button class="home-add" data-h="new" data-team="${esc(view)}" title="${esc(view)}에 새 ERD"${s.locked ? ' disabled' : ''}>${icon('plus')}</button>`
+      : `<small class="home-ro">${esc(readOnlyWhy(s, view))}</small>`;
+  };
   const fill = () => {
+    fillTeams();
     el.querySelector('#hMine').innerHTML = lists.mine.map((d) => card(d, mine, true)).join('') || '<p class="home-empty">아직 내 ERD가 없어요. + 를 눌러 만들어 보세요.</p>';
-    el.querySelector('#hGroup').innerHTML = lists.grp.map((d) => card(d, grp, madeBy(s, d))).join('') || `<p class="home-empty">${esc(grp)}에 공유된 ERD가 없어요.</p>`;
+    el.querySelector('#hGroup').innerHTML = lists.grp.map((d) => card(d, view, canDeleteErd(s, view, d))).join('') || `<p class="home-empty">${esc(view)}에 공유된 ERD가 없어요.</p>`;
+  };
+  const fillCrew = () => {
+    const box = el.querySelector('#hCrew');
+    if (!crew) { box.innerHTML = '<p class="home-empty">구성원을 불러오지 못했어요.</p>'; return; }
+    const lead = role === 'leader' && !s.locked;
+    box.innerHTML = `<ul class="crew">${crew.map((m) => `<li><b>${esc(m.name)}</b>${m.me ? ' <small>(나)</small>' : ''}
+        ${lead && !m.me ? `<select data-crew="${esc(m.name)}" aria-label="${esc(m.name)}의 역할">${['member', 'reviewer', 'visitor'].map((r) => `<option value="${r}"${m.role === r ? ' selected' : ''}>${ROLE_KO[r]}</option>`).join('')}</select>
+          <button class="g-btn sm${armed === '@' + m.name ? ' armed' : ''}" data-h="lead" data-name="${esc(m.name)}">${armed === '@' + m.name ? '정말 넘기기' : '조장 넘기기'}</button>`
+        : `<span class="role-badge r-${esc(m.role)}">${esc(ROLE_KO[m.role] || m.role)}</span>`}</li>`).join('')}</ul>
+      ${lead ? '<p class="home-note">조원의 역할을 바꾸거나 조장을 넘길 수 있어요. 조를 옮기는 건 관리자만 할 수 있어요.</p>' : '<p class="home-note">조장은 조에 가장 먼저 들어온 학생이 맡아요. 역할은 조장이나 관리자가 바꿀 수 있어요.</p>'}`;
+  };
+  const loadGroup = async () => {
+    const at = view;
+    try { const g = await listErds(s, at); if (at === view) { lists.grp = g; fill(); } } catch { el.querySelector('#hGroup').innerHTML = '<p class="home-empty">목록을 불러오지 못했어요. 새로고침해 보세요.</p>'; }
+  };
+  const loadCrew = async () => {
+    try { const g = await rpc('group_info', { p_token: s.token }); crew = g.members || []; if (g.role && g.role !== s.role) { s.role = g.role; ls.set(SKEY, s); } } catch { crew = null; }
+    fillCrew();
   };
   const load = async () => {
     try {
-      const [m, g] = await Promise.all([listErds(s, mine), listErds(s, grp)]);
+      const [m, g] = await Promise.all([listErds(s, mine), listErds(s, view)]);
       lists = { mine: m, grp: g }; fill();
     } catch (e) {
       if (e.code === 'not_member') { ls.del(SKEY); joinScreen('다시 로그인해 주세요.'); return; }
       el.querySelectorAll('.home-empty').forEach((x) => { x.textContent = '목록을 불러오지 못했어요. 새로고침해 보세요.'; });
     }
   };
+  fillTeams();
   load();
+  loadCrew();
   el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('.home-card')) e.target.click(); });
+  el.addEventListener('change', async (e) => {
+    const sel = e.target.closest('[data-crew]');
+    if (!sel) return;
+    try { crew = (await rpc('group_set_role', { p_token: s.token, p_name: sel.dataset.crew, p_role: sel.value })).members || crew; fillCrew(); }
+    catch { alertOnce('역할을 바꾸지 못했어요. 새로고침해 보세요.'); }
+  });
   el.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-h]');
     if (e.target.closest('#hOut')) { ls.del(SKEY); location.hash = ''; location.reload(); return; }
     if (!b) return;
     const h = b.dataset.h;
-    if (h !== 'del' && armed) { armed = null; fill(); }
+    if (h !== 'del' && h !== 'lead' && armed) { armed = null; fill(); fillCrew(); }
     if (h === 'open') openErd(s, b.dataset.team, b.dataset.id);
-    else if (h === 'new') {
+    else if (h === 'team') {
+      if (b.dataset.team === view) return;
+      view = b.dataset.team; lists.grp = []; fillTeams();
+      el.querySelector('#hGroup').innerHTML = '<p class="home-empty">불러오는 중…</p>';
+      loadGroup();
+    } else if (h === 'lead') {
+      const name = b.dataset.name;
+      if (armed !== '@' + name) { armed = '@' + name; fillCrew(); return; }
+      armed = null;
+      try {
+        crew = (await rpc('group_set_role', { p_token: s.token, p_name: name, p_role: 'leader' })).members || crew;
+        s.role = 'member'; ls.set(SKEY, s);
+        homeScreen(s, `${name}에게 조장을 넘겼어요.`);
+      } catch { alertOnce('조장을 넘기지 못했어요. 새로고침해 보세요.'); }
+    } else if (h === 'new') {
       const name = await ask('새 ERD 이름');
       if (!name) return;
       const id = newId(), team = b.dataset.team, now = Date.now();
@@ -182,7 +257,7 @@ function homeScreen(s, note) {
         await rpc('doc_set', { p_token: s.token, p_path: `teams/${teamKey(team)}/diagrams/${id}`,
           p_data: { createdBy: s.nick, name: name.slice(0, 120), tables: 0, shapes: 0, updatedBy: s.nick, updatedAt: now, client: 'home', v: 2 } });
         openErd(s, team, id);
-      } catch { alertOnce('만들지 못했어요. 잠시 뒤 다시 시도하세요.'); }
+      } catch (err) { alertOnce(err.message === 'role_denied' ? readOnlyWhy(s, team) || '만들 권한이 없어요.' : '만들지 못했어요. 잠시 뒤 다시 시도하세요.'); }
     } else if (h === 'del') {
       e.stopPropagation();
       if (armed !== b.dataset.id) { armed = b.dataset.id; fill(); return; }
@@ -192,7 +267,7 @@ function homeScreen(s, note) {
         await deleteErd(s, team, id);
         lists = { mine: lists.mine.filter((d) => d.id !== id), grp: lists.grp.filter((d) => d.id !== id) };
         fill();
-      } catch (err) { alertOnce(String(err.message || '').includes('not_creator') ? '조 ERD는 만든 사람만 지울 수 있어요.' : '삭제하지 못했어요. 잠시 뒤 다시 시도하세요.'); }
+      } catch (err) { alertOnce(String(err.message || '').includes('not_creator') ? '조 ERD는 만든 사람이나 조장만 지울 수 있어요.' : err.message === 'role_denied' ? readOnlyWhy(s, team) : '삭제하지 못했어요. 잠시 뒤 다시 시도하세요.'); }
     }
   });
 }
@@ -227,7 +302,7 @@ function wireAi(box, s, { examples = true } = {}) {
     box.innerHTML = `
       <p class="ai-lead">Claude · ChatGPT · Gemini에게 "내 쇼핑몰 ERD에 주문 테이블 추가해 줘"처럼 말하면 내 ERD와 우리 조 ERD를 직접 읽고 고치게 할 수 있어요.</p>
       ${examples ? `<details class="ai-examples"><summary>이렇게 말해 보세요</summary>${aiExamples().map(([g, list]) => `<h4>${esc(g)}</h4><ul>${list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`).join('')}
-        <p class="ai-note">AI가 바꾸기 직전 상태는 스냅샷으로 저장돼서 언제든 되돌릴 수 있어요. 조 ERD는 만든 사람만 지울 수 있어요.</p></details>` : ''}
+        <p class="ai-note">AI가 바꾸기 직전 상태는 스냅샷으로 저장돼서 언제든 되돌릴 수 있어요. 조 ERD는 만든 사람이나 조장만 지울 수 있어요.</p></details>` : ''}
       ${shown ? `<div class="ai-url"><input id="aiUrl" readonly value="${esc(shown)}"><button class="g-btn primary" data-ai="copy">복사</button></div>
         <p class="ai-warn">이 주소는 비밀번호와 같아요. 다른 사람에게 보여 주지 마세요. 이 화면을 벗어나면 다시 볼 수 없고, 잊어버리면 새 주소를 만들면 돼요(예전 주소는 끊겨요).</p>`
         : info.exists ? `<p class="ai-state">● 연결 주소 있음 · 만든 때 ${esc(when2(info.created))} · 마지막 사용 ${esc(when2(info.used))}</p>`
@@ -257,11 +332,11 @@ function wireAi(box, s, { examples = true } = {}) {
   });
 }
 
-// ---------------------------------------------------------------- teacher panel
+// ---------------------------------------------------------------- admin panel
 function adminScreen() {
   const saved = ls.get('erda:admin') || {};
   const el = screen(`
-    <div class="gate-head">${LOGO}<div><h1>관리자 관리</h1><p>수업 잠금, 코드 변경, 접속 현황</p></div></div>
+    <div class="gate-head">${LOGO}<div><h1>관리자 관리</h1><p>수업 잠금, 학생 조·역할, 접속 현황</p></div></div>
     <form id="admForm" autocomplete="off">
       <label>아이디<input id="aCode" required value="${esc(saved.id || '')}" autocapitalize="none" autocomplete="username" spellcheck="false"></label>
       <label>관리자 비밀번호<input id="aPw" type="password" required autocomplete="current-password"></label>
@@ -271,7 +346,11 @@ function adminScreen() {
     <a class="gate-link" href="#">← 수업으로 돌아가기</a>`);
   let code = '', pw = '';
   const out = el.querySelector('#admOut');
+  let accOpen = false; // keep the account list open after saving a change
+  let accounts = [];
   const show = (st, note) => {
+    accOpen = !!out.querySelector('#aAcc')?.open;
+    accounts = st.accounts || [];
     out.innerHTML = `
       <div class="adm-box">
         <h2>${esc(st.class)}</h2>
@@ -285,10 +364,16 @@ function adminScreen() {
           <button class="g-btn" data-a="kick">모든 참여자 내보내기</button>
           <button class="g-btn" data-a="refresh">새로고침</button>
         </div>
-        <details class="adm-acc"><summary>학생 계정 ${(st.accounts || []).length}명</summary>
-          <table><thead><tr><th>조</th><th>이름</th><th>마지막 로그인</th><th></th></tr></thead><tbody>
-          ${(st.accounts || []).map((a) => `<tr><td>${esc(a.group)}조</td><td>${esc(a.name)}</td><td>${a.last ? esc(new Date(a.last).toLocaleString('ko-KR')) : '-'}</td><td>${a.reset ? '<small>초기화됨</small>' : `<button class="g-btn" data-a="reset" data-name="${esc(a.name)}">비밀번호 초기화</button>`}</td></tr>`).join('') || '<tr><td colspan="4">아직 없음</td></tr>'}
+        <details class="adm-acc" id="aAcc"${accOpen ? ' open' : ''}><summary>학생 계정 ${(st.accounts || []).length}명</summary>
+          <table><thead><tr><th>조</th><th>이름</th><th>역할</th><th>최근 로그인</th><th></th></tr></thead><tbody>
+          ${(st.accounts || []).map((a, i) => `<tr><td><select data-acc-group="${i}" aria-label="${esc(a.name)}의 조">${Array.from({ length: Math.max(st.groups || 1, a.group || 1) }, (_, k) => `<option value="${k + 1}"${a.group === k + 1 ? ' selected' : ''}>${k + 1}조</option>`).join('')}</select></td>
+            <td>${esc(a.name)}</td>
+            <td><select data-acc-role="${i}" aria-label="${esc(a.name)}의 역할">${Object.keys(ROLE_KO).map((r) => `<option value="${r}"${(a.role || 'member') === r ? ' selected' : ''}>${ROLE_KO[r]}</option>`).join('')}</select></td>
+            <td>${a.last ? esc(new Date(a.last).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })) : '-'}</td>
+            <td><button class="g-btn" data-a="acc" data-i="${i}" data-name="${esc(a.name)}">저장</button> ${a.reset ? '<small>초기화됨</small>' : `<button class="g-btn" data-a="reset" data-name="${esc(a.name)}" title="비밀번호 초기화">비번 초기화</button>`}</td></tr>`).join('') || '<tr><td colspan="5">아직 없음</td></tr>'}
           </tbody></table>
+          <p class="gate-foot">조와 역할을 고르고 "저장"을 누르세요. 조장은 조마다 한 명이라, 다른 학생을 조장으로 정하면 원래 조장은 조원이 됩니다. 조장이 다른 조로 옮기거나 조장이 아니게 되면 그 조에 먼저 들어온 조원이 조장을 이어받습니다.</p>
+          <p class="gate-foot"><b>조장</b> 우리 조 ERD 작성·수정·삭제, 조원 역할 지정 · <b>조원</b> 우리 조 ERD 작성·수정 · <b>검토자</b> 모든 조 보기와 댓글 · <b>방문자</b> 보기만. 내 ERD는 누구나 씁니다.</p>
           <p class="gate-foot">초기화하면 그 학생이 다음에 로그인할 때 입력한 4자리가 새 비밀번호가 됩니다.</p>
         </details>
         <details class="adm-acc adm-erds" id="aErds"><summary>조 ERD 관리</summary><p class="gate-foot">불러오는 중…</p></details>
@@ -311,14 +396,14 @@ function adminScreen() {
         <td>${esc(d.updatedBy || '')}${d.updatedAt ? `<br><small>${esc(when(+d.updatedAt))}</small>` : ''}</td>
         <td><button class="g-btn danger" data-a="erddel" data-i="${i}">삭제</button></td></tr>`).join('') || '<tr><td colspan="5">조 ERD가 없습니다.</td></tr>'}
       </tbody></table>
-      <p class="gate-foot">학생은 자기가 만든 조 ERD만 지울 수 있습니다. 만든 사람을 알 수 없거나 수업을 떠난 학생의 ERD는 여기서 지우세요. 지우면 되돌릴 수 없습니다.</p>`;
+      <p class="gate-foot">학생은 자기가 만든 조 ERD만, 조장은 자기 조의 ERD를 지울 수 있습니다. 만든 사람을 알 수 없거나 수업을 떠난 학생의 ERD는 여기서 지우세요. 지우면 되돌릴 수 없습니다.</p>`;
     box.open = open;
   };
   async function loadErds() {
     try { erds = (await adm('admin_erds')).erds || []; drawErds(); }
     catch { const box = out.querySelector('#aErds'); if (box) box.querySelector('p').textContent = '조 ERD 목록을 불러오지 못했습니다.'; }
   }
-  const err = (e) => { out.innerHTML = `<p class="gate-msg">${e.code === 'bad_admin' ? '아이디나 비밀번호가 맞지 않습니다.' : e.code === 'admin_locked' ? '비밀번호를 5번 틀려서 10분 동안 들어올 수 없습니다.' : e.code === 'bad_code_format' ? '코드는 영문 대문자·숫자·하이픈 4~24자로 정하세요.' : e.code === 'bad_group' ? '조 개수는 1~30 사이로 정하세요.' : '서버에 연결하지 못했습니다.'}</p>`; };
+  const err = (e) => { out.innerHTML = `<p class="gate-msg">${e.code === 'bad_admin' ? '아이디나 비밀번호가 맞지 않습니다.' : e.code === 'admin_locked' ? '비밀번호를 5번 틀려서 10분 동안 들어올 수 없습니다.' : e.code === 'bad_code_format' ? '코드는 영문 대문자·숫자·하이픈 4~24자로 정하세요.' : e.code === 'bad_group' ? '조 번호를 확인하세요. 조 개수는 1~30, 학생의 조는 조 개수 안에서 고릅니다.' : e.code === 'bad_role' ? '역할을 다시 고르세요.' : e.code === 'no_account' ? '그 학생 계정을 찾지 못했습니다. 새로고침하세요.' : '서버에 연결하지 못했습니다.'}</p>`; };
   // the server answers a refused admin call with { error } (so that wrong passwords are counted)
   const adm = async (fn, args) => {
     const r = await rpc(fn, { p_code: code, p_password: pw, ...args });
@@ -338,7 +423,12 @@ function adminScreen() {
       if (a === 'unlock') show(await adm('admin_set_lock', { p_locked: false }), '잠금을 풀었습니다.');
       else if (a === 'refresh') show(await adm('admin_status'));
       else if (a === 'groups') show(await adm('admin_set_groups', { p_groups: +out.querySelector('#aGroups').value }), '조 개수를 바꿨습니다.');
-      else if (a === 'reset') show(await adm('admin_reset_pin', { p_name: b.dataset.name }), `${b.dataset.name}의 비밀번호를 초기화했습니다.`);
+      else if (a === 'acc') {
+        const i = b.dataset.i, who = accounts[+i];
+        const grp = +out.querySelector(`[data-acc-group="${i}"]`).value, role = out.querySelector(`[data-acc-role="${i}"]`).value;
+        show(await adm('admin_set_account', { p_name: b.dataset.name, p_group: grp, p_role: role }),
+          `${b.dataset.name}을(를) ${grp}조 ${ROLE_KO[role]}(으)로 저장했습니다.${who && who.group !== grp ? ' 학생 화면은 새로고침하면 새 조로 바뀝니다.' : ''}`);
+      } else if (a === 'reset') show(await adm('admin_reset_pin', { p_name: b.dataset.name }), `${b.dataset.name}의 비밀번호를 초기화했습니다.`);
       else if (a === 'erddel') {
         const d = erds[+b.dataset.i];
         if (!d) return;
@@ -377,7 +467,7 @@ function setLocked(on, cls) {
   el = document.createElement('div');
   el.id = 'lockScreen';
   el.innerHTML = `<div class="lock-card"><span class="material-icons">lock</span><h2>수업이 종료되었습니다</h2>
-    <p>${esc(cls || '')} 수업은 선생님이 잠가서 더 이상 고칠 수 없습니다. 지금 다이어그램은 이미지·SQL·엑셀로 내보내 보관할 수 있습니다.</p>
+    <p>${esc(cls || '')} 수업은 관리자가 잠가서 더 이상 고칠 수 없습니다. 지금 다이어그램은 이미지·SQL·엑셀로 내보내 보관할 수 있습니다.</p>
     <div class="adm-btns"><button class="g-btn primary" data-l="export">내보내기</button><button class="g-btn" data-l="look">다이어그램 보기</button><button class="g-btn" data-l="out">나가기</button></div></div>`;
   document.body.appendChild(el);
   el.addEventListener('click', (e) => {
@@ -402,10 +492,14 @@ async function start(s, team) {
     const fromLink = new URLSearchParams(location.hash.slice(1)).get('team');
     localStorage.setItem('erd:team', team || fromLink || (s.group ? groupName(s.group) : s.cls));
   } catch { /* private mode */ }
-  const kicked = () => { ls.del(SKEY); alertOnce('선생님이 참여자를 정리했습니다. 다시 로그인해 주세요.'); setTimeout(() => location.reload(), 2500); };
+  const kicked = () => { ls.del(SKEY); alertOnce('관리자가 참여자를 정리했습니다. 다시 로그인해 주세요.'); setTimeout(() => location.reload(), 2500); };
   const be = createBackend({ token: s.token, roomKey: s.room, onKicked: kicked, onLockedWrite: () => setLocked(true, s.cls) });
   window.claude = { use: async (n) => (n === 'db' ? be.db : n === 'room' ? be.room : n === 'downloads' ? be.downloads : null) };
   window.ACADEMY = { cls: s.cls, nick: s.nick, account: s.account ? String(s.account) : null,
+    role: roleOf(s), roleName: ROLE_KO[roleOf(s)],
+    // read-only reasons for a team (null: may edit), and who may delete one of its ERDs
+    readOnlyWhy: s.account ? (team) => readOnlyWhy(s, team) || null : null,
+    canDelete: s.account ? (team, d) => canDeleteErd(s, team, d) : null,
     madeBy: (d) => madeBy(s, d), deleteErd: s.account ? (team, id) => deleteErd(s, team, id) : null, personal: s.account ? personalTeam(s) : null, group: s.account && s.group ? groupName(s.group) : null,
     leave: () => { ls.del(SKEY); location.hash = ''; location.reload(); },
     // drop ?id= and #diagram= so the reload lands on the home page, not back in the editor
@@ -429,7 +523,7 @@ async function boot() {
     const r = await rpc('class_info', { p_token: s.token });
     // a session from the old class-code entry has no account: log in again
     if (r.account === null) { ls.del(SKEY); joinScreen('로그인 방식이 바뀌었어요. 이름, 비밀번호 4자리, 조로 들어와 주세요.'); return; }
-    const cur = { ...s, locked: r.locked, cls: r.class, nick: r.nick, room: r.room, group: r.group ?? s.group, account: r.account ?? s.account };
+    const cur = { ...s, locked: r.locked, cls: r.class, nick: r.nick, room: r.room, group: r.group ?? s.group, groups: r.groups ?? s.groups, account: r.account ?? s.account, role: r.role || 'member' };
     ls.set(SKEY, cur);
     // an ERD link or a diagram in this browser (?id=) opens the editor; otherwise the home page
     if (!cur.account || (location.hash !== '#home' && (location.hash.startsWith('#diagram=') || new URLSearchParams(location.search).has('id')))) start(cur);

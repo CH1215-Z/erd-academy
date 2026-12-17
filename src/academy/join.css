@@ -274,3 +274,28 @@ body { margin: 0 }
 .adm-erds th, .adm-erds td:first-child, .adm-erds td:last-child, .adm-erds .g-btn { white-space: nowrap }
 .adm-erds td small { color: #999 }
 .adm-erds td .adm-unknown { color: #e0645b; font-weight: 700 }
+
+/* roles: badge, group tabs, my group's students */
+.role-badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 700; background: #5c5c66; color: #fff; vertical-align: 1px }
+.role-badge.r-leader { background: #6352ea }
+.role-badge.r-member { background: #3f7d5a }
+.role-badge.r-reviewer { background: #b7791f }
+.role-badge.r-visitor { background: #6b6b76 }
+.home-teams { flex-wrap: wrap }
+.home-team { cursor: pointer }
+.home-team:hover b { outline: 2px solid #8b7cf6 }
+.home-team.mine span { color: #fff; font-weight: 700 }
+.home-role, .home-note { color: #aaa; font-size: 13px; margin: 10px 0 0 }
+.home-ro { color: #c9a227; font-size: 13px; font-weight: 500 }
+.crew { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-width: 560px }
+.crew li { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: #34343c; border-radius: 4px; color: #eee }
+.crew li b { flex: 1 }
+.crew select { background: #26262c; color: #fff; border: 1px solid #5c5c66; border-radius: 4px; padding: 3px 6px }
+.crew .g-btn.sm { min-height: 28px; padding: 0 10px; font-size: 12px; white-space: nowrap }
+.crew .g-btn.armed { background: #c0392b; color: #fff; border-color: #c0392b }
+.j-hint { font-weight: 400; color: #888; font-size: 12px; margin-left: 6px }
+.adm-acc select { padding: 3px 4px }
+.adm-acc td:nth-child(2) { white-space: nowrap; font-weight: 600 }
+.adm-acc td:nth-child(4) { font-size: 12px }
+.adm-acc td:last-child { white-space: nowrap }
+.adm-acc td .g-btn { min-height: 28px; padding: 0 8px; font-size: 12px; margin: 2px 0 }

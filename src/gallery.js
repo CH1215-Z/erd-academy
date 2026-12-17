@@ -220,7 +220,7 @@ export function createGallery(ed) {
         if (ed.team.isTeam?.(it.team) && Array.isArray(ed.team.list)) ed.team.list = ed.team.list.filter((x) => x.id !== id);
         if (isOpen()) { load(); fill(); }
         ed.toast(`'${it.name}'을(를) 삭제했어요.`);
-      }, (e) => ed.toast(String(e?.message || '').includes('not_creator') ? '만든 사람만 지울 수 있어요.' : '삭제하지 못했습니다 (연결이 끊겼습니다).', 4000));
+      }, (e) => ed.toast(String(e?.message || '').includes('not_creator') ? (window.ACADEMY ? '만든 사람이나 조장만 지울 수 있어요.' : '만든 사람만 지울 수 있어요.') : '삭제하지 못했습니다 (연결이 끊겼습니다).', 4000));
     } else if (kind === 'del' && src === 'local') {
       if (armed !== `local:${id}`) { armed = `local:${id}`; fill(); return; }
       armed = null;

@@ -67,7 +67,7 @@ export function createTeam(ed) {
   T.status = () => {
     if (!T.shared) return '이 브라우저에 저장됨';
     if (!loaded) return '팀 다이어그램을 불러오는 중…';
-    if (T.readOnly) return window.ACADEMY ? '읽기 전용 (수업 잠김)' : '읽기 전용 (수정 권한 없음)';
+    if (T.readOnly) return T.readOnlyWhy ? `읽기 전용 · ${T.readOnlyWhy}` : window.ACADEMY ? '읽기 전용 (수업 잠김)' : '읽기 전용 (수정 권한 없음)';
     if (inflight.size || flushTimer) return '실시간 저장 중…';
     const n = others();
     return n ? `실시간 동시 편집 중 · ${n + 1}명` : '팀에 실시간 저장됨';
@@ -279,6 +279,7 @@ export function createTeam(ed) {
       const code = e && e.code;
       if (code === 'invalid_argument') {
         T.readOnly = true;
+        if (e.message === 'role_denied') { T.readOnlyWhy = window.ACADEMY?.readOnlyWhy?.(T.teamName) || '이 ERD를 고칠 권한이 없어요.'; ed.toast(`${T.readOnlyWhy} 지금은 보기만 됩니다.`, 6000); status(); return; }
         ed.toast(window.ACADEMY ? '수업이 잠겨 있어 저장할 수 없습니다. 지금은 보기와 내보내기만 됩니다.' : '이 팀 다이어그램을 수정할 권한이 없습니다. 아티팩트 소유자에게 Contributor(기여자) 이상으로 공유해 달라고 하세요. 지금은 보기만 됩니다.', 6000);
         status();
         return;
@@ -407,7 +408,7 @@ export function createTeam(ed) {
     clearTimeout(flushTimer); flushTimer = null;
     clearTimeout(metaTimer); metaTimer = null;
     base = new Map(); sent = new Map(); inflight = new Set(); order = new Map(); deferred = [];
-    loaded = false; seeded = false; blankMeta = null; T.readOnly = false; errorShown = false;
+    loaded = false; seeded = false; blankMeta = null; T.readOnly = false; T.readOnlyWhy = ''; errorShown = false;
   }
 
   async function open(id, quiet, seed, existing) {
@@ -415,6 +416,9 @@ export function createTeam(ed) {
     if (!T.shared) ed.saveLocal(); else flushOut();
     closeSubs();
     T.shared = { id }; T.meta = null;
+    // in the academy a role may only look (reviewer, visitor) or the ERD is another group's
+    const why = window.ACADEMY?.readOnlyWhy?.(T.teamName);
+    if (why) { T.readOnly = true; T.readOnlyWhy = why; }
     ls.set(`erd:open:${tk()}`, id);
     ed.setKey(`erd:t:${tk()}:${id}`);
     ed.resetHistory();
@@ -456,7 +460,8 @@ export function createTeam(ed) {
     }, () => {});
     chip(); presence({ cur: null, sel: null, edit: null }); renderPeers();
     ed.shareChanged?.();
-    if (!quiet) ed.toast('팀 다이어그램을 열었습니다. 함께 보는 사람의 수정이 바로 반영됩니다.', 3000);
+    if (T.readOnlyWhy) ed.toast(`읽기 전용으로 열었어요. ${T.readOnlyWhy}`, 4000);
+    else if (!quiet) ed.toast('팀 다이어그램을 열었습니다. 함께 보는 사람의 수정이 바로 반영됩니다.', 3000);
   }
 
   function leave() {
@@ -520,7 +525,7 @@ export function createTeam(ed) {
       await parentRef(id).set(m);
     } catch (e) {
       ed.toast(e && e.code === 'invalid_argument'
-        ? (window.ACADEMY ? '수업이 잠겨 있어 올릴 수 없습니다.' : '팀에 올릴 권한이 없습니다. 아티팩트 소유자에게 Contributor(기여자) 이상으로 공유해 달라고 하세요.')
+        ? (e.message === 'role_denied' ? `${window.ACADEMY?.readOnlyWhy?.(T.teamName) || '이 팀에 올릴 권한이 없어요.'}` : window.ACADEMY ? '수업이 잠겨 있어 올릴 수 없습니다.' : '팀에 올릴 권한이 없습니다. 아티팩트 소유자에게 Contributor(기여자) 이상으로 공유해 달라고 하세요.')
         : e && e.code === 'quota_exceeded' ? '저장 공간이 가득 찼습니다. 쓰지 않는 팀 다이어그램을 지워 주세요.'
           : '팀에 올리지 못했습니다. 잠시 뒤 다시 시도하세요.', 5000);
       return;
@@ -532,11 +537,12 @@ export function createTeam(ed) {
   }
 
   // on the academy site a shared ERD is deleted only by the student who made it (server-checked)
-  T.canDelete = (d) => !window.ACADEMY?.madeBy || (T.teamName || '').startsWith('@') || window.ACADEMY.madeBy(d);
+  T.canDelete = (d) => (window.ACADEMY?.canDelete ? window.ACADEMY.canDelete(T.teamName, d)
+    : !window.ACADEMY?.madeBy || (T.teamName || '').startsWith('@') || window.ACADEMY.madeBy(d));
   async function remove(id) {
     if (window.ACADEMY?.deleteErd) {
       try { await window.ACADEMY.deleteErd(T.teamName, id); ed.toast('팀에서 삭제했습니다.'); }
-      catch (e) { ed.toast(String(e?.message || '').includes('not_creator') ? '만든 사람만 지울 수 있어요.' : '삭제하지 못했습니다 (연결이 끊겼습니다).', 4000); }
+      catch (e) { ed.toast(String(e?.message || '').includes('not_creator') ? (window.ACADEMY ? '만든 사람이나 조장만 지울 수 있어요.' : '만든 사람만 지울 수 있어요.') : '삭제하지 못했습니다 (연결이 끊겼습니다).', 4000); }
       return;
     }
     try {

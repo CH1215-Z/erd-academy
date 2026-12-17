@@ -53,7 +53,9 @@ set_description{text} · set_tags{tags[]} ·
 add_memo{text, color?, x?, y?} · update_memo{memo, text?, append?, color?, x?, y?, dx?, dy?, width?, height?} · remove_memo{memo | memos[] | all:true} ·
 comments_to_logical{table?} · set_dialect{dialect} ·
 set_color{table | tables[] | all:true, color} · move_table{table, x?, y?, dx?, dy?, near?, side?(right, left, below, above)} · arrange{tables?} ·
-untangle{tables?} (배치는 두고, 들어갈 자리가 맞는 테이블끼리 자리를 바꿔 관계선 교차와 테이블 위를 지나는 선을 줄임; 결과에 전후 개수).
+untangle{tables?} (배치는 두고, 들어갈 자리가 맞는 테이블끼리 자리를 바꿔 관계선 교차와 테이블 위를 지나는 선을 줄임; 결과에 전후 개수) ·
+create_group{name, tables[], color?(default, blue, green, red, purple, orange, white), locked?} (테이블들을 둘러싼 그룹 상자; 왼쪽 위 모서리가 상자 안에 있는 테이블이 그 그룹) · update_group{group, name?, color?, locked?, tables?[] (이 테이블들에 맞게 상자를 다시 그림), dx?, dy? (그룹째 이동)} · remove_group{group} (상자만 지우고 테이블은 그대로) · arrange_groups{groups?[]} (그룹마다 안의 테이블을 격자로 정리하고 그룹을 나란히 놓음; 잠긴 그룹은 그대로).
+group은 get_erd groups의 name이나 no입니다.
 table·column에는 물리명이나 논리명을 씁니다. relation은 get_erd relations의 id나 name(제약조건 이름)입니다.
 제약조건 이름(name)을 주지 않으면 SQL로 낼 때 FK_자식_컬럼, UQ_테이블_컬럼, CK_테이블_컬럼, IDX_테이블_컬럼으로 겹치지 않게 지어집니다.
 expr은 그 DBMS의 SQL 조건입니다. 예: is_active IN ('Y', 'N') · status IN ('ACTIVE', 'INACTIVE') · confidence BETWEEN 0 AND 1 · end_at >= start_at · start_node_id <> end_node_id · roi IS JSON.

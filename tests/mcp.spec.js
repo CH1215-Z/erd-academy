@@ -595,3 +595,46 @@ ALTER TABLE orders ADD COLUMN member_name VARCHAR(50);` })).data.erd_id;
   expect(csv.files[0].name).toBe('데이터 사전.csv');
   expect(csv.files[0].csv.split('\r\n')[0]).toBe('용어 (논리명),물리명,데이터 타입,쓰는 테이블,설명,확인');
 });
+
+test('groups: the AI makes, changes, arranges and removes table groups', async () => {
+  const { handler } = fakeServer();
+  const id = (await tool(handler, 'create_erd', { name: '그룹', sql: SQL })).data.erd_id;
+  const made = await tool(handler, 'edit_erd', { erd_id: id, operations: [
+    { op: 'add_table', name: 'product', columns: [{ name: 'product_id', type: 'BIGINT', pk: true }], x: 1400, y: 900 },
+    { op: 'create_group', name: '회원', tables: ['member', 'orders'], color: 'blue' },
+    { op: 'create_group', name: '상품', tables: ['product'] },
+  ] });
+  expect(made.error).toBe(false);
+  let erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(erd.groups.map((g) => [g.name, g.color, g.tables.sort()])).toEqual([['상품', 'default', ['product']], ['회원', 'blue', ['member', 'orders']]]);
+  // a duplicate name, an unknown colour or an unknown group fails, and nothing is saved
+  for (const op of [{ op: 'create_group', name: '회원', tables: ['member'] }, { op: 'create_group', name: 'x', tables: ['member'], color: '빨강' }, { op: 'remove_group', group: '없음' }]) {
+    const bad = await tool(handler, 'edit_erd', { erd_id: id, operations: [op] });
+    expect(bad.error).toBe(true);
+  }
+  // moving a group carries its tables; a locked group does not move
+  const before = erd.tables.find((t) => t.name === 'member').x;
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_group', group: '회원', dx: 100, name: '회원 영역' }] });
+  erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(erd.tables.find((t) => t.name === 'member').x).toBe(before + 100);
+  expect(erd.groups.find((g) => g.name === '회원 영역').tables.sort()).toEqual(['member', 'orders']);
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_group', group: '상품', locked: true }] });
+  const locked = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_group', group: '상품', dx: 50 }] });
+  expect(locked.error).toBe(true);
+  expect(locked.text).toContain('잠겨');
+  // arranging packs the unlocked group and keeps its members inside the box
+  const arr = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'arrange_groups' }] });
+  expect(arr.text).toContain('잠긴 그룹 1개는 그대로');
+  erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  const g = erd.groups.find((x) => x.name === '회원 영역');
+  for (const name of ['member', 'orders']) {
+    const t = erd.tables.find((x) => x.name === name);
+    expect(t.x >= g.x && t.y >= g.y && t.x < g.x + g.width && t.y < g.y + g.height).toBe(true);
+  }
+  expect(erd.tables.find((t) => t.name === 'product').x).toBe(1400);
+  // removing a group keeps its tables
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'remove_group', group: 2 }] });
+  erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(erd.groups.map((x) => x.name)).toEqual(['상품']);
+  expect(erd.tables).toHaveLength(3);
+});

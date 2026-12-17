@@ -7,6 +7,7 @@ import { itemsOf, setItem, parseKey } from '../model.js';
 import { TABLE_COLORS } from '../colors.js';
 import { layout } from './erd-view.js';
 import { untangle } from '../untangle.js';
+import { groupBoxesOf, membersOf, boxAround, packGroups, GROUP_COLORS } from '../groups.js';
 import { followKeyName } from '../fkSync.js';
 
 export const teamKey = (name) => 't' + Array.from(new TextEncoder().encode(name.trim().toLowerCase()))
@@ -205,6 +206,7 @@ export function view(e, id) {
     ...(d.domains.length ? { domains: d.domains.map((x) => ({ name: x.name, type: x.type || '', ...(x.def ? { default: x.def } : {}), ...(x.comment ? { comment: x.comment } : {}),
       used: d.tables.reduce((n, t) => n + t.columns.filter((c) => c.domainId === x.id).length, 0) })) } : {}),
     memos: d.memos.map((m, i) => ({ no: i + 1, text: m.text || '', color: m.color || 'yellow', x: Math.round(m.x || 0), y: Math.round(m.y || 0) })),
+    ...(groupBoxesOf(d).length ? { groups: groupBoxesOf(d).map((g, i) => ({ no: i + 1, name: g.text, color: g.stroke || 'default', ...(g.locked ? { locked: true } : {}), x: Math.round(g.x), y: Math.round(g.y), width: Math.round(g.w), height: Math.round(g.h), tables: membersOf(d, g).map((t) => t.physical) })) } : {}),
   };
 }
 
@@ -212,6 +214,12 @@ export function view(e, id) {
 const tableByName = (d, n) => d.tables.find((t) => t.physical.toLowerCase() === String(n || '').toLowerCase())
   || d.tables.find((t) => (t.logical || '').toLowerCase() === String(n || '').toLowerCase());
 export const needTable = (d, n) => tableByName(d, n) || fail(`테이블 "${n}"이(가) 없어요.`);
+const needGroup = (d, n) => {
+  const list = groupBoxesOf(d);
+  const k = String(n ?? '').trim().toLowerCase();
+  return list.find((g) => g.text.toLowerCase() === k) || (/^\d+$/.test(k) && list[+k - 1]) || fail(`그룹 "${n}"이(가) 없어요. get_erd의 groups를 보세요.`);
+};
+const groupColor = (c) => (GROUP_COLORS.includes(String(c)) ? String(c) : fail(`그룹 색은 ${GROUP_COLORS.join(', ')} 중 하나예요.`));
 const colByName = (t, n) => t.columns.find((c) => c.physical.toLowerCase() === String(n || '').toLowerCase())
   || t.columns.find((c) => (c.logical || '').toLowerCase() === String(n || '').toLowerCase());
 const needCol = (t, n) => colByName(t, n) || fail(`${t.physical}에 컬럼 "${n}"이(가) 없어요.`);
@@ -545,6 +553,48 @@ export function applyOps(d, ops) {
         const res = untangle(d, layout(d), { ids, budget: 2500 });
         for (const [id, p] of Object.entries(res.moves)) { const t = d.tables.find((x) => x.id === id); t.x = p.x; t.y = p.y; }
         o._label = `untangle: 관계선 교차 ${res.before.crossings} → ${res.after.crossings}, 테이블 위를 지나는 선 ${res.before.through} → ${res.after.through}, 옮긴 테이블 ${Object.keys(res.moves).length}개`;
+        break;
+      }
+      case 'create_group': {
+        // a group box around the named tables
+        const list = (Array.isArray(o.tables) ? o.tables : []).map((n) => needTable(d, n));
+        if (!list.length) fail('create_group에는 tables(묶을 테이블 이름 목록)가 필요해요.');
+        const name = String(o.name || '').trim() || `그룹 ${groupBoxesOf(d).length + 1}`;
+        if (groupBoxesOf(d).some((g) => g.text.toLowerCase() === name.toLowerCase())) fail(`그룹 "${name}"이(가) 이미 있어요.`);
+        d.shapes ||= [];
+        d.shapes.unshift({ id: uid('s'), kind: 'group', ...boxAround(list, layout(d)), text: name, fill: 'none', stroke: o.color != null ? groupColor(o.color) : 'default', ...(o.locked ? { locked: true } : {}) });
+        break;
+      }
+      case 'update_group': {
+        const g = needGroup(d, o.group);
+        if (o.name != null) { const n = String(o.name).trim(); if (!n) fail('그룹 이름이 비어 있어요.'); g.text = n; }
+        if (o.color != null) g.stroke = groupColor(o.color);
+        if (o.locked != null) { if (o.locked) g.locked = true; else delete g.locked; }
+        if (Array.isArray(o.tables)) {
+          // the box is drawn again around exactly these tables
+          const list = o.tables.map((n) => needTable(d, n));
+          if (!list.length) fail('tables가 비어 있어요.');
+          Object.assign(g, boxAround(list, layout(d)));
+        }
+        if (o.dx != null || o.dy != null) {
+          if (g.locked) fail(`그룹 "${g.text}"은(는) 위치가 잠겨 있어요.`);
+          const dx = o.dx != null ? num(o.dx, 'dx') : 0, dy = o.dy != null ? num(o.dy, 'dy') : 0;
+          for (const t of membersOf(d, g)) { t.x += dx; t.y += dy; }
+          g.x += dx; g.y += dy;
+        }
+        break;
+      }
+      case 'remove_group': {
+        // only the box goes; its tables stay where they are
+        const g = needGroup(d, o.group);
+        d.shapes = d.shapes.filter((x) => x !== g);
+        break;
+      }
+      case 'arrange_groups': {
+        const boxes = Array.isArray(o.groups) && o.groups.length ? o.groups.map((n) => needGroup(d, n)) : groupBoxesOf(d);
+        if (!boxes.length) fail('묶인 그룹이 없어요. 먼저 create_group으로 묶으세요.');
+        const done = packGroups(d, layout(d), { boxes });
+        o._label = `arrange_groups: 그룹 ${done.length}개 정리${boxes.length > done.length ? ` (잠긴 그룹 ${boxes.length - done.length}개는 그대로)` : ''}`;
         break;
       }
       case 'add_memo': d.memos.push({ id: uid('m'), x: o.x != null ? num(o.x, 'x') : 40, y: o.y != null ? num(o.y, 'y') : bottomOf(d, new Set()) + 60,

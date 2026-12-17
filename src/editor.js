@@ -26,6 +26,7 @@ import {
   newShape, shapeHtml, linkSvg, msgSvg, kindIcon, linkIcon, msgIcon, linkLabelPoint, msgLabelPoint, LL_HEAD,
   isContainer, canRotate, MORE_KINDS, laneList, frameOps, FR_OP_MIN,
 } from './shapes.js';
+import { inBox, boxAround, packGroups } from './groups.js';
 import { TEMPLATES } from './templates.js';
 import { itemsOf, setItem, patch, orderLike, parseKey, ARRAYS, merge3 } from './model.js';
 import { createStore, changesOf, timeAgo } from './collab.js';
@@ -50,6 +51,12 @@ const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* priva
 let colMode = pref('erd:colMode', 'all');        // all | keys | none
 let hideRels = pref('erd:hideRels', '0') === '1';
 let focusRel = pref('erd:focusRel', '1') === '1';
+// table groups (group boxes): which ones this person folded, and an optional "only this group" view
+const FOLD_KEY = `erd:fold:${DIAGRAM_ID}`;
+let folded = new Set((() => { try { return JSON.parse(pref(FOLD_KEY, '[]')); } catch { return []; } })());
+let onlyGroup = null;
+let gview = { hide: new Map(), fold: new Map(), hideShapes: new Set(), hideMemos: new Set() };
+const tableSizes = new Map(); // last drawn size of each table, for folded ones
 let identMode = false;
 let editLock = false; // view-only switch for this tab; not saved, so a reload unlocks
 let pendingParent = null;
@@ -814,6 +821,114 @@ function setPalette(k, { remember = true } = {}) {
 // ------------------------------------------------------------------ canvas rendering
 function selectedSet(type) { return sel.type === type ? new Set(sel.ids) : new Set(); }
 
+// ------------------------------------------------------------------ table groups
+// A table belongs to a group box when its top-left corner lies inside the box (like the AI tools).
+const isGroupBox = (x) => x?.kind === 'group';
+const groupBoxes = () => D.shapes.filter(isGroupBox);
+function groupMembers(g) { return D.tables.filter((t) => inBox(t, g)); }
+function groupsOf(t) { return groupBoxes().filter((g) => inBox(t, g)); }
+// locked: the box or any box a table sits in does not move by dragging
+function pinned(o) {
+  if (o.locked) return true;
+  if (o.columns) return groupsOf(o).some((g) => g.locked);
+  return false;
+}
+function saveFolds() { setPref(FOLD_KEY, JSON.stringify([...folded].filter((id) => shapeById(id)))); }
+function toggleFold(id, on = !folded.has(id)) {
+  if (on) folded.add(id); else folded.delete(id);
+  saveFolds();
+  renderCanvas();
+  if (sel.type === 'shape') renderPanel();
+}
+function setOnlyGroup(id) {
+  onlyGroup = id || null;
+  if (onlyGroup) folded.delete(onlyGroup);
+  renderCanvas();
+  if (onlyGroup) { const g = shapeById(onlyGroup); if (g) fitBox(g); }
+}
+// what this person's group view hides: tables of folded boxes stand in for their box,
+// and "only this group" hides everything outside it
+function groupView() {
+  const v = { hide: new Map(), fold: new Map(), hideShapes: new Set(), hideMemos: new Set() };
+  const boxes = groupBoxes().sort((a, b) => b.w * b.h - a.w * a.h);
+  const only = onlyGroup && boxes.find((g) => g.id === onlyGroup);
+  if (onlyGroup && !only) onlyGroup = null;
+  const within = (o, g, h = o.h || 0) => o.x >= g.x && o.y >= g.y && o.x + (o.w || 0) <= g.x + g.w && o.y + h <= g.y + g.h;
+  if (only) {
+    for (const t of D.tables) if (!inBox(t, only)) v.hide.set(t.id, null);
+    for (const x of D.shapes) if (x !== only && !within(x, only)) v.hideShapes.add(x.id);
+    for (const m of D.memos) if (!within(m, only)) v.hideMemos.add(m.id);
+  }
+  for (const g of boxes) {
+    if (!folded.has(g.id) || v.hideShapes.has(g.id)) continue;
+    const members = groupMembers(g);
+    v.fold.set(g.id, members.length);
+    for (const t of members) if (!v.hide.has(t.id)) v.hide.set(t.id, g);
+    for (const x of D.shapes) if (x !== g && within(x, g)) v.hideShapes.add(x.id);
+    for (const m of D.memos) if (within(m, g)) v.hideMemos.add(m.id);
+  }
+  return v;
+}
+const FOLD_H = 40;
+// relations as drawn: inside a folded box they disappear, between boxes one line per pair is enough
+function shownRelations() {
+  if (!gview.hide.size) return D.relations;
+  const seen = new Set();
+  return D.relations.filter((r) => {
+    const a = gview.hide.get(r.from), b = gview.hide.get(r.to);
+    if (a === null || b === null) return false;
+    if (a === undefined && b === undefined) return true;
+    const ka = a ? a.id : r.from, kb = b ? b.id : r.to;
+    if (ka === kb) return false;
+    const key = [ka, kb].sort().join('|');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+// tables -> a new group box around them
+function groupTables(ids, name) {
+  const list = D.tables.filter((t) => ids.includes(t.id));
+  if (!list.length) return null;
+  const g = newShape('group', 0, 0, uid('s'));
+  Object.assign(g, boxAround(list, rects), { text: name || `그룹 ${groupBoxes().length + 1}` });
+  return g;
+}
+function groupSelection() {
+  if (readOnlyNow()) { lockedToast(); return; }
+  if (sel.type !== 'table' || !sel.ids.length) { toast('묶을 테이블을 먼저 선택하세요.'); return; }
+  let g;
+  mutate('Group tables', () => { g = groupTables(sel.ids); if (g) D.shapes.unshift(g); });
+  if (g) { select('shape', [g.id]); openPanelMobile(); renderPanel(); toast(`테이블 ${groupMembers(g).length}개를 "${g.text}"(으)로 묶었어요. 이름과 색은 오른쪽에서 고칠 수 있어요.`, 4000); }
+}
+// pack the tables of every group box into a tidy grid, fit the boxes, then place the boxes side by side
+function arrangeGroups() {
+  if (readOnlyNow()) { lockedToast(); return; }
+  if (!groupBoxes().some((g) => !g.locked)) { toast(groupBoxes().length ? '잠기지 않은 그룹이 없어요.' : '먼저 테이블을 그룹으로 묶으세요.'); return; }
+  // folded tables have no size of their own on screen: use what they had when last shown
+  const sizes = {};
+  for (const t of D.tables) sizes[t.id] = (!gview.hide.has(t.id) && rects[t.id]) || tableSizes.get(t.id) || { w: 260, h: 160 };
+  let done = [];
+  mutate('Arrange groups', () => { done = packGroups(D, sizes); });
+  fit();
+  toast(`그룹 ${done.length}개를 정리했어요 (Ctrl+Z로 되돌리기).`, 3500);
+}
+function fitBox(g) {
+  const va = visibleArea();
+  const zoom = Math.max(0.2, Math.min(1.5, Math.min(va.width / (g.w + 80), va.height / (g.h + 80))));
+  viewport = { zoom, x: va.left + (va.width - g.w * zoom) / 2 - g.x * zoom, y: va.top + (va.height - g.h * zoom) / 2 - g.y * zoom };
+  applyTransform();
+}
+function renderGroupBar() {
+  document.querySelector('.ed-gview')?.remove();
+  const g = onlyGroup && shapeById(onlyGroup);
+  if (!g) return;
+  $('canvas').insertAdjacentHTML('beforeend', `<div class="ed-gview"><span class="material-icons" style="font-size:16px">filter_center_focus</span><span><b>${esc(g.text)}</b>만 보는 중</span><button data-gall>모두 보기</button></div>`);
+  const bar = document.querySelector('.ed-gview');
+  bar.addEventListener('pointerdown', (e) => e.stopPropagation());
+  bar.querySelector('[data-gall]').addEventListener('click', () => setOnlyGroup(null));
+}
+
 function renderCanvas() {
   pruneSelection();
   const tsel = selectedSet('table');
@@ -821,14 +936,24 @@ function renderCanvas() {
   const ssel = selectedSet('shape');
   const fks = fkColumnIds(D);
   const back = isContainer;
-  $('nodes').innerHTML = D.shapes.filter(back).map((x) => shapeHtml(x, { selected: ssel.has(x.id) })).join('')
-    + D.shapes.filter((x) => !back(x)).map((x) => shapeHtml(x, { selected: ssel.has(x.id) })).join('')
-    + D.tables.map((t) => tableHtml(D, t, { selected: tsel.has(t.id), fks, colMode })).join('')
-    + D.memos.map((m) => memoHtml(m, msel.has(m.id))).join('');
+  gview = groupView();
+  const shapeOut = (x) => {
+    const n = gview.fold.get(x.id);
+    return n == null ? shapeHtml(x, { selected: ssel.has(x.id) })
+      : shapeHtml({ ...x, h: FOLD_H, _fold: n }, { selected: ssel.has(x.id) }).replace('class="erd-shape', 'class="erd-shape folded');
+  };
+  const shapesShown = D.shapes.filter((x) => !gview.hideShapes.has(x.id));
+  $('nodes').innerHTML = shapesShown.filter(back).map(shapeOut).join('')
+    + shapesShown.filter((x) => !back(x)).map(shapeOut).join('')
+    + D.tables.filter((t) => !gview.hide.has(t.id)).map((t) => tableHtml(D, t, { selected: tsel.has(t.id), fks, colMode })).join('')
+    + D.memos.filter((m) => !gview.hideMemos.has(m.id)).map((m) => memoHtml(m, msel.has(m.id))).join('');
   if (pendingFrom) $('nodes').querySelector(`[data-shape="${CSS.escape(pendingFrom.id)}"]`)?.classList.add('pending');
   if (pendingParent) $('nodes').querySelector(`[data-id="${CSS.escape(pendingParent)}"]`)?.classList.add('pending');
   if (D.settings.canvas) $('nodes').insertAdjacentHTML('afterbegin', `<div class="canvas-bounds" style="width:${D.settings.canvas.w}px;height:${D.settings.canvas.h}px"></div>`);
   rects = measure($('world'));
+  // a folded box stands in for its tables, so relations to them end at the box
+  for (const t of D.tables) if (rects[t.id] && !gview.hide.has(t.id)) tableSizes.set(t.id, { w: rects[t.id].w, h: rects[t.id].h });
+  for (const [id, g] of gview.hide) if (g && rects[g.id]) { const b = rects[g.id]; rects[id] = { x: b.x, y: b.y, w: b.w, h: b.h, rows: {}, folded: g.id }; }
   paintPreviews();
   drawRels();
   $('title').textContent = D.name || '제목 없음';
@@ -842,6 +967,7 @@ function renderCanvas() {
   applyHover();
   applyFocus();
   applyDiffMarks();
+  renderGroupBar();
 }
 
 // the view menu next to the left bar's eye button
@@ -854,20 +980,25 @@ function viewMenu(anchor) {
     const opt = (k, l) => `<button class="vp-b${colMode === k ? ' on' : ''}" data-vcol="${k}">${l}</button>`;
     pop.innerHTML = `<div class="vp-l">컬럼</div><div class="vp-row">${opt('all', '전체')}${opt('keys', 'PK/FK만')}${opt('none', '테이블명만')}</div>
       <label class="chk"><input type="checkbox" data-vrel${hideRels ? '' : ' checked'}> 관계선 보이기</label>
-      <label class="chk"><input type="checkbox" data-vfocus${focusRel ? ' checked' : ''}> 테이블을 고르면 부모·자식 강조</label>`;
+      <label class="chk"><input type="checkbox" data-vfocus${focusRel ? ' checked' : ''}> 테이블을 고르면 부모·자식 강조</label>
+      ${groupBoxes().length ? `<div class="vp-l">그룹</div><select data-vgroup aria-label="보일 그룹"><option value="">모든 그룹</option>${groupBoxes().map((g) => `<option value="${esc(g.id)}"${onlyGroup === g.id ? ' selected' : ''}>${esc(g.text)}만</option>`).join('')}</select>
+      <div class="vp-row"><button class="vp-b" data-vfold="1">모두 접기</button><button class="vp-b" data-vfold="0">모두 펼치기</button></div>` : ''}`;
   };
   draw();
   const r = anchor.getBoundingClientRect();
   pop.style.left = `${r.right + 8}px`;
-  pop.style.top = `${Math.min(r.top, innerHeight - 170)}px`;
   document.body.appendChild(pop);
+  pop.style.top = `${Math.max(8, Math.min(r.top, innerHeight - pop.offsetHeight - 8))}px`;
   pop.addEventListener('click', (e) => {
     const b = e.target.closest('[data-vcol]');
     if (b) { colMode = b.dataset.vcol; setPref('erd:colMode', colMode); renderCanvas(); draw(); }
+    const f = e.target.closest('[data-vfold]');
+    if (f) { folded = new Set(f.dataset.vfold === '1' ? groupBoxes().map((g) => g.id) : []); saveFolds(); renderCanvas(); }
   });
   pop.addEventListener('change', (e) => {
     if (e.target.matches('[data-vrel]')) { hideRels = !e.target.checked; setPref('erd:hideRels', hideRels ? '1' : '0'); }
     if (e.target.matches('[data-vfocus]')) { focusRel = e.target.checked; setPref('erd:focusRel', focusRel ? '1' : '0'); }
+    if (e.target.matches('[data-vgroup]')) { setOnlyGroup(e.target.value); return; }
     renderCanvas();
   });
   setTimeout(() => document.addEventListener('pointerdown', function off(e) {
@@ -905,7 +1036,7 @@ function applyFocus() {
 
 function drawRels() {
   const svg = $('rels');
-  drawRelations(D, svg, rects, sel.type === 'rel' ? sel.ids[0] : null, canvasBg());
+  drawRelations(gview.hide.size ? { ...D, relations: shownRelations() } : D, svg, rects, sel.type === 'rel' ? sel.ids[0] : null, canvasBg());
   if (!D.links.length && !D.msgs.length && !tempLink) return;
   const sm = shapesMap();
   const lsel = selectedSet('link'), gsel = selectedSet('msg');
@@ -1239,6 +1370,15 @@ function renderTableTools() {
   const r = t && rects[t.id];
   $('nodes').querySelectorAll('tr.rowsel').forEach((x) => x.classList.remove('rowsel'));
   $('nodes').querySelectorAll('.cellsel').forEach((x) => x.classList.remove('cellsel'));
+  if (!t && sel.type === 'table' && sel.ids.length > 1 && !readOnlyNow() && tool === 'select') {
+    // several tables: one button above them to put them in a group box
+    const rs = sel.ids.map((id) => rects[id]).filter((x) => x && !x.folded);
+    if (rs.length) {
+      const x = Math.min(...rs.map((q) => q.x)), y = Math.min(...rs.map((q) => q.y));
+      box.innerHTML = `<div class="tt-bar tt-grp" style="left:${x}px;top:${y - 30}px"><button class="tt-b tt-wide" data-tt="group" title="그룹으로 묶기 (Ctrl+G)">${TT_ICON('select_all')}<span>그룹으로 묶기</span></button></div>`;
+      return;
+    }
+  }
   if (!t || !r || readOnlyNow() || tool !== 'select') { box.innerHTML = ''; return; }
   if (selCol && (selCol.t !== t.id || !t.columns.some((c) => c.id === selCol.c))) selCol = null;
   let html = `<div class="tt-bar tt-l" style="left:${r.x}px;top:${r.y - 22}px">
@@ -1436,6 +1576,7 @@ function commentsToLogical(tables) {
 }
 
 function tableTool(act, btn) {
+  if (act === 'group') { groupSelection(); return; }
   const t = soleTable();
   if (!t) return;
   switch (act) {
@@ -1776,6 +1917,8 @@ function onPointerDown(e) {
   const sres = e.target.closest('[data-sresize]');
   const srot = e.target.closest('[data-srot]');
   const frop = e.target.closest('[data-frop]');
+  const foldBtn = e.target.closest('[data-fold]');
+  if (foldBtn) { e.stopPropagation(); toggleFold(foldBtn.dataset.fold); return; }
   if (frop && tool === 'select') {
     const [fid, fi] = frop.dataset.frop.split(':');
     const o = shapeById(fid);
@@ -1856,16 +1999,18 @@ function onPointerDown(e) {
       // a frame or group carries what lies inside it
       const inside = new Set(items.map((o) => o.id));
       for (const f of items.filter(isContainer)) {
-        if (f.kind === 'group') for (const t of D.tables) {
-          const r = rects[t.id];
-          if (r && !inside.has(t.id) && r.x >= f.x && r.y >= f.y && r.x + r.w <= f.x + f.w && r.y + r.h <= f.y + f.h) {
-            inside.add(t.id);
-            items.push(t);
-          }
+        if (f.kind === 'group') for (const t of groupMembers(f)) {
+          if (!inside.has(t.id)) { inside.add(t.id); items.push(t); }
         }
         for (const x of D.shapes) if (!inside.has(x.id) && x.x >= f.x && x.y >= f.y && x.x + x.w <= f.x + f.w && x.y + (rects[x.id]?.h || x.h) <= f.y + f.h) { inside.add(x.id); items.push(x); }
         for (const m of D.memos) if (!inside.has(m.id) && m.x >= f.x && m.y >= f.y && m.x + m.w <= f.x + f.w && m.y + m.h <= f.y + f.h) { inside.add(m.id); items.push(m); }
       }
+    }
+    // locked group boxes (and the tables in them) stay where they are
+    const fixed = items.filter(pinned);
+    if (fixed.length) {
+      items = items.filter((o) => !pinned(o));
+      if (!items.length) toast('위치가 잠겨 있어요. 그룹을 선택해 오른쪽에서 잠금을 풀 수 있어요.', 3000);
     }
     const elOf = (o) => (o.columns ? $('nodes').querySelector(`[data-id="${CSS.escape(o.id)}"]`)
       : o.kind ? $('nodes').querySelector(`[data-shape="${CSS.escape(o.id)}"]`) : $('nodes').querySelector(`[data-memo="${CSS.escape(o.id)}"]`));
@@ -2067,7 +2212,7 @@ function onPointerUp(e) {
     } else if (!d.container && d.box) {
       const b = d.box;
       const inside = (r) => r.x >= b.x && r.y >= b.y && r.x + r.w <= b.x + b.w && r.y + r.h <= b.y + b.h;
-      const ts = D.tables.filter((t) => rects[t.id] && inside(rects[t.id])).map((t) => t.id);
+      const ts = D.tables.filter((t) => rects[t.id] && !rects[t.id].folded && inside(rects[t.id])).map((t) => t.id);
       const ms = D.memos.filter((m) => inside(m)).map((m) => m.id);
       const ss = D.shapes.filter((x) => rects[x.id] && inside(rects[x.id])).map((x) => x.id);
       if (ts.length) select('table', ts); else if (ss.length) select('shape', ss); else if (ms.length) select('memo', ms); else select(null, []);
@@ -2648,6 +2793,40 @@ function swatchRow(set, current, kind) {
   return `<div class="swatches">${Object.entries(set).map(([k, v]) => `<button class="sw${k === current ? ' on' : ''}${v === 'transparent' ? ' none' : ''}" data-color="${k}" data-kind="${kind}" title="${k}" style="background:${v}"></button>`).join('')}</div>`;
 }
 
+function groupPanel(g) {
+  const members = groupMembers(g);
+  const isFolded = folded.has(g.id);
+  const links = new Map();
+  const ids = new Set(members.map((t) => t.id));
+  for (const r of D.relations) {
+    const ina = ids.has(r.from), inb = ids.has(r.to);
+    if (ina === inb) continue;
+    const other = tableById(ina ? r.to : r.from);
+    const og = other && groupsOf(other).filter((x) => x.id !== g.id).sort((a, b) => a.w * a.h - b.w * b.h)[0];
+    const k = og ? og.text : '그룹 밖';
+    links.set(k, (links.get(k) || 0) + 1);
+  }
+  return `<div class="grp-box">
+  <div class="lbl">테이블 ${members.length}개</div>
+  <div class="grp-list">${members.map((t) => `<button class="chip" data-act="gpick" data-tid="${esc(t.id)}">${esc(t.physical || t.logical || '?')}</button>`).join('') || '<span class="muted">아직 없어요. 테이블을 상자 안으로 끌어 넣으세요.</span>'}</div>
+  ${links.size ? `<div class="lbl">다른 그룹과의 관계</div><div class="grp-links">${[...links].map(([k, n]) => `<span>${esc(k)} <b>${n}</b></span>`).join('')}</div>` : ''}
+  <label class="chk"><input type="checkbox" data-k="s.locked"${g.locked ? ' checked' : ''}> 위치 잠금 (그룹과 안의 테이블을 끌어도 안 움직임)</label>
+  <div class="row-btns">
+    <button class="btn" data-act="gfold"><span class="material-icons">${isFolded ? 'unfold_more' : 'unfold_less'}</span>${isFolded ? '펼치기' : '접기'}</button>
+    <button class="btn" data-act="gonly"><span class="material-icons">filter_center_focus</span>${onlyGroup === g.id ? '모두 보기' : '이 그룹만 보기'}</button>
+    <button class="btn" data-act="gfit"><span class="material-icons">fit_screen</span>크기 맞추기</button>
+    <button class="btn" data-act="garrange"><span class="material-icons">grid_view</span>그룹 정리</button>
+    <button class="btn" data-act="gungroup"><span class="material-icons">layers_clear</span>묶음 풀기</button>
+  </div>
+  <p class="muted">접기·이 그룹만 보기는 내 화면에만 적용돼요. 위치 잠금과 이름·색은 모두에게 보여요.</p>
+</div>`;
+}
+function fitGroup(g) {
+  const members = groupMembers(g).filter((t) => !gview.hide.has(t.id));
+  if (!members.length) { toast('상자 안에 테이블이 없어요.'); return; }
+  const ng = groupTables(members.map((t) => t.id));
+  mutate('Fit group', () => { Object.assign(g, { x: ng.x, y: ng.y, w: ng.w, h: ng.h }); });
+}
 function panelShape(x) {
   const kinds = Object.entries(KINDS).filter(([k]) => KINDS[k].group === KINDS[x.kind]?.group && !(isClassLike({ kind: k }) !== isClassLike(x)) && (isLifeline({ kind: k }) === isLifeline(x)));
   const cls = isClassLike(x);
@@ -2662,6 +2841,7 @@ function panelShape(x) {
   ${frameOps(x).map((o, i) => `<div class="fr-op-row"><span class="muted">${i + 2}</span><input data-k="s.op" data-op="${i}" value="${esc(o.text)}" placeholder="[else]" aria-label="${i + 2}번째 구획 조건"><button class="mini" data-act="fropdel" data-i="${i}" title="구분선 지우기"><span class="material-icons">close</span></button></div>`).join('')}
   <div class="row-btns"><button class="btn" data-act="fropadd"><span class="material-icons">horizontal_rule</span>구분선 추가</button></div>
   <p class="muted">구분선은 캔버스에서 위아래로 끌어 옮기고, 조건 글자는 더블클릭해서 고칠 수 있습니다.</p>` : ''}
+  ${x.kind === 'group' ? groupPanel(x) : ''}
   ${canRotate(x) ? `<div class="row2 rot-row"><label>회전 (°)<input type="number" data-k="s.rot" value="${x.rot || 0}" step="15"></label><span class="rot-btns"><button class="btn icon" data-act="srot" data-deg="-90" title="왼쪽으로 90°"><span class="material-icons">rotate_left</span></button><button class="btn icon" data-act="srot" data-deg="90" title="오른쪽으로 90°"><span class="material-icons">rotate_right</span></button><button class="btn icon" data-act="srot" data-deg="0" title="회전 없애기"><span class="material-icons">restart_alt</span></button></span></div>` : ''}
   ${x.kind === 'icon' ? `<div class="lbl">아이콘</div><div class="icon-grid">${ICONS.map((i) => `<button class="${i === x.icon ? 'on' : ''}" data-act="sicon" data-icon="${i}" title="${i}"><span class="material-icons">${i}</span></button>`).join('')}</div>` : ''}
   ${kinds.length > 1 ? `<label>모양<select data-k="s.kind">${kinds.map(([k, v]) => `<option value="${k}"${k === x.kind ? ' selected' : ''}>${v.label}</option>`).join('')}</select></label>` : ''}
@@ -3191,7 +3371,7 @@ function renderPanel() {
   } else if (sel.type && sel.ids.length > 1) {
     title = `${sel.ids.length} selected`;
     html = `<div class="pf"><p>${sel.ids.length} ${sel.type === 'table' ? '테이블' : sel.type === 'shape' ? '도형' : '메모'} 개 선택됨. 하나를 끌면 함께 움직입니다.</p>
-    ${sel.type === 'table' ? `<div class="lbl">색</div>${colorSwatches('', 'table')}` : ''}
+    ${sel.type === 'table' ? `<div class="lbl">색</div>${colorSwatches('', 'table')}<div class="row-btns"><button class="btn" data-act="group" title="Ctrl+G"><span class="material-icons">select_all</span>그룹으로 묶기</button></div>` : ''}
     ${sel.type === 'shape' ? `<div class="lbl">채우기</div>${swatchRow(FILLS, '', 'fill')}<div class="lbl">테두리</div>${swatchRow(STROKES, '', 'stroke')}
     <div class="lbl">정렬</div><div class="row-btns"><button class="btn sm" data-act="align" data-a="left">왼쪽</button><button class="btn sm" data-act="align" data-a="cx">가운데</button><button class="btn sm" data-act="align" data-a="top">위</button><button class="btn sm" data-act="align" data-a="cy">중간</button><button class="btn sm" data-act="align" data-a="hdist">가로 간격</button><button class="btn sm" data-act="align" data-a="vdist">세로 간격</button></div>` : ''}
     <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>삭제</button></div></div>`;
@@ -3367,6 +3547,13 @@ function wirePanel() {
       }
       case 'cdesc': mutate('Edit index', () => { const it = (t.indexes || []).find((y) => y.id === b.dataset.lid); const c = it?.cols.find((y) => y.id === b.dataset.col); if (c) { if (c.desc) delete c.desc; else c.desc = true; } }); break;
       case 'delsel': deleteSelection(); break;
+      case 'group': groupSelection(); break;
+      case 'gfold': toggleFold(sel.ids[0]); break;
+      case 'gonly': setOnlyGroup(onlyGroup === sel.ids[0] ? null : sel.ids[0]); renderPanel(); break;
+      case 'gfit': { const g = shapeById(sel.ids[0]); if (g) { if (folded.has(g.id)) toggleFold(g.id, false); fitGroup(g); } break; }
+      case 'garrange': arrangeGroups(); break;
+      case 'gpick': select('table', [b.dataset.tid]); break;
+      case 'gungroup': { const g = shapeById(sel.ids[0]); if (g) { folded.delete(g.id); saveFolds(); if (onlyGroup === g.id) onlyGroup = null; mutate('Ungroup', () => { D.shapes = D.shapes.filter((x) => x !== g); }); toast('묶음을 풀었어요. 테이블은 그대로 있어요.'); } break; }
       case 'dupsel': duplicateSelection(); break;
       case 'sicon': mutate('Change icon', () => { const x = shapeById(sel.ids[0]); if (x) x.icon = b.dataset.icon; }); break;
       case 'srot': mutate('Rotate shape', () => { const x = shapeById(sel.ids[0]); if (!x) return; const d = +b.dataset.deg; const n = d ? (((x.rot || 0) + d) % 360 + 360) % 360 : 0; if (n) x.rot = n; else delete x.rot; }); renderPanel(); break;
@@ -4282,6 +4469,7 @@ const LAYOUTS = [
   ['grid', 'grid_view', '기본 격자'], ['shuffle', 'shuffle', '섞인 격자'], ['circle', 'radio_button_checked', '원형'],
   ['spiral', 'motion_photos_on', '나선형'], ['hflow', 'view_headline', '가로 흐름'], ['vflow', 'view_week', '세로 흐름'],
   ['group', 'account_tree', '관계별 묶음'], ['diag', 'north_east', '대각선'], ['scatter', 'grain', '무작위 흩뿌리기'],
+  ['boxes', 'dashboard', '그룹 단위 정리'],
 ];
 function arrange() {
   if (!D.tables.length) { toast('정렬할 테이블이 없어요.'); return; }
@@ -4293,7 +4481,7 @@ function arrange() {
   <p class="muted">선택한 테이블이 2개 이상이면 그 테이블만, 아니면 전체를 정렬합니다. 실행 취소(Ctrl+Z)로 되돌릴 수 있어요.</p>`);
   body.addEventListener('click', (e) => {
     if (e.target.closest('[data-untangle]')) { closeModal(); untangleTables(); return; }
-    const b = e.target.closest('[data-lay]'); if (b) { closeModal(); layoutTables(b.dataset.lay); }
+    const b = e.target.closest('[data-lay]'); if (b) { closeModal(); if (b.dataset.lay === 'boxes') arrangeGroups(); else layoutTables(b.dataset.lay); }
   });
 }
 // foreign keys whose logical name or type no longer matches the key they copy: see, choose, apply
@@ -4891,6 +5079,7 @@ function wire() {
     if (mod && e.key.toLowerCase() === 'c') { if (copySelection()) e.preventDefault(); return; }
     if (mod && e.key.toLowerCase() === 'x') { if (copySelection(true)) e.preventDefault(); return; }
     if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSelection(); return; }
+    if (mod && e.key.toLowerCase() === 'g' && sel.type === 'table') { e.preventDefault(); groupSelection(); return; }
     if (mod) return;
     if (e.key === ' ') { spaceDown = true; $('canvas').classList.add('space'); e.preventDefault(); return; }
     const k = e.key.toLowerCase();

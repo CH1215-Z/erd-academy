@@ -2747,7 +2747,36 @@ function copyFromTeam(items) {
 const AI_KEY = 'erd:ai';
 const aiPrefs = () => { try { return JSON.parse(localStorage.getItem(AI_KEY) || '{}'); } catch { return {}; } };
 const aiSession = {};
+// On the academy site the AI button connects Claude / ChatGPT / Gemini / Antigravity to this
+// account over MCP: the AI then reads and edits the ERDs itself, so no API key is needed here.
 function aiDialog() {
+  if (window.ACADEMY?.aiConnect) { aiConnectDialog(); return; }
+  aiKeyDialog();
+}
+function aiConnectDialog() {
+  const name = D.name || '제목 없음';
+  const examples = [
+    `"${name}" ERD를 읽고 테이블과 관계를 설명해 줘`,
+    `"${name}" ERD에 배송 테이블을 추가하고 주문 테이블과 연결해 줘`,
+    `"${name}" ERD의 컬럼 주석을 논리명으로 바꿔 줘`,
+  ];
+  const body = modal('AI 연결 (MCP)', `
+  <div class="ai-mcp">
+    <p class="muted">연결 주소를 내 AI(Claude · ChatGPT · Gemini · Antigravity)에 한 번 등록하면, AI가 내 ERD와 우리 조 ERD를 직접 읽고 고칩니다.
+      API 키는 필요 없고, AI가 바꾼 내용은 이 화면에 바로 나타납니다.${team.shared ? '' : ' 지금 다이어그램은 이 브라우저에만 있어서 AI가 찾을 수 없어요. 홈의 "내 ERD"에서 열거나 조에 공유한 다이어그램만 AI가 다룰 수 있어요.'}</p>
+    <div class="ai-ex"><b>이렇게 말해 보세요</b>
+      ${examples.map((x, i) => `<div class="ai-ex-row"><span>${esc(x)}</span><button class="btn sm" data-aiex="${i}" title="복사"><span class="material-icons">content_copy</span></button></div>`).join('')}
+    </div>
+    <div class="home-ai" id="aiMcp"><p class="muted">불러오는 중…</p></div>
+  </div>`, { wide: true });
+  window.ACADEMY.aiConnect(body.querySelector('#aiMcp'));
+  body.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-aiex]');
+    if (!b) return;
+    try { await navigator.clipboard.writeText(examples[+b.dataset.aiex]); toast('복사했어요. AI 채팅에 붙여 넣으세요.'); } catch { toast('복사하지 못했어요. 직접 선택해서 복사하세요.'); }
+  });
+}
+function aiKeyDialog() {
   const pr = aiPrefs();
   const prov = pr.provider || 'gemini';
   const body = modal('AI로 그리기·고치기', `

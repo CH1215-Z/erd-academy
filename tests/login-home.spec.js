@@ -120,3 +120,21 @@ test('the home page makes an AI connection address and shows how to add it', asy
   await page.click('[data-ai=off]');
   await expect(page.locator('#hAi')).toContainText('아직 연결 주소가 없어요');
 });
+
+test('the editor AI button opens the AI connection (MCP) instead of asking for an API key', async ({ page }) => {
+  await login(page, '정학생', '3333', 2);
+  await page.locator('[data-h=new]').last().click();
+  await page.fill('.ask input', '쇼핑몰');
+  await page.click('.ask .primary');
+  await expect(page.locator('#teamChipText')).toContainText('내 ERD');
+  await page.click('.tb[data-cmd=ai]');
+  await expect(page.locator('.modal')).toContainText('AI 연결 (MCP)');
+  await expect(page.locator('#aiKey')).toHaveCount(0);
+  await expect(page.locator('.ai-ex-row').first()).toContainText('"쇼핑몰" ERD');
+  await expect(page.locator('.modal')).not.toContainText('이 브라우저에만 있어서');
+  await expect(page.locator('#aiMcp')).toContainText('아직 연결 주소가 없어요');
+  await page.click('#aiMcp [data-ai=new]');
+  await expect(page.locator('#aiUrl')).toHaveValue(/\/functions\/v1\/erd-mcp\/erd_[0-9a-f]{48}$/);
+  await expect(page.locator('#aiMcp .ai-guide summary')).toHaveText(['Claude에 연결하기', 'ChatGPT에 연결하기', 'Gemini에 연결하기', 'Antigravity에 연결하기']);
+  await page.locator('.modal').screenshot({ path: test.info().outputPath('ai-mcp.png') });
+});

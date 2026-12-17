@@ -734,3 +734,8 @@ body.edit-locked .ed-canvas { box-shadow: inset 0 0 0 2px #f5c54266; }
 .gl-acts .gl-del.armed, #stDelete.armed { background: #b3263a; color: #fff; border-color: #b3263a; }
 
 #canvas.drag-copy, #canvas.drag-copy * { cursor: copy !important; }
+/* AI connection (MCP) dialog on the academy site */
+.ai-mcp .ai-ex { background: #26262a; border: 1px solid #ffffff1f; border-radius: 8px; padding: 10px 12px; margin: 10px 0 14px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.ai-mcp .ai-ex-row { display: flex; align-items: center; gap: 8px; justify-content: space-between; color: #ddd; }
+.ai-mcp .ai-ex-row span { min-width: 0; }
+.ai-mcp .ai-url input { width: auto; }

@@ -361,7 +361,9 @@ async function start(s, team) {
   window.claude = { use: async (n) => (n === 'db' ? be.db : n === 'room' ? be.room : n === 'downloads' ? be.downloads : null) };
   window.ACADEMY = { cls: s.cls, nick: s.nick, personal: s.account ? personalTeam(s) : null,
     leave: () => { ls.del(SKEY); location.hash = ''; location.reload(); },
-    home: s.account ? () => { location.hash = 'home'; location.reload(); } : null };
+    home: s.account ? () => { location.hash = 'home'; location.reload(); } : null,
+    // the editor's AI button shows the same AI connection (MCP) panel as the home page
+    aiConnect: s.account ? (box) => wireAi(box, s) : null };
   await import('../editor.js');
   setLocked(s.locked, s.cls);
   setInterval(async () => {

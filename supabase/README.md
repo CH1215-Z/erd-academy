@@ -35,3 +35,10 @@ into `docs/mcp/erd-mcp.<hash>.js`. To deploy a change:
 1. build, commit, and push;
 2. `ERD_MCP_COMMIT=<pushed commit> node scripts/build-mcp.mjs` (points `index.ts` at that commit via jsDelivr);
 3. deploy `supabase/functions/erd-mcp/index.ts` with JWT verification off (the key in the URL is the check).
+
+관리자 아이디·비밀번호 바꾸기 (SQL Editor, 값은 저장소에 적지 마세요):
+
+```sql
+update public.classes set admin_user = '아이디', admin_hash = extensions.crypt('비밀번호', extensions.gen_salt('bf')),
+  admin_fails = 0, admin_locked_until = null where code = '수업코드';
+```

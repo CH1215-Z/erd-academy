@@ -19,8 +19,22 @@ test('mobile preview, lesson navigation and teacher login', async ({ page }) => 
     await page.keyboard.press('Escape');
     await page.getByLabel('다음 예제').click();
   }
-  await page.getByText('선생님 관리').click();
+  // admin sign-in with an ID; a wrong password comes back as { error }, not as a failed call
+  await page.route('**/rpc/admin_*', route => {
+    const { p_code, p_password } = route.request().postDataJSON();
+    const ok = p_code === 'test-admin' && p_password === 'test-pass';
+    route.fulfill({ json: ok ? { class: '테스트 수업', code: 'TEST-CLASS', admin: 'test-admin', locked: false, groups: 6, members: 0, active: 0, docs: 0, accounts: [] } : { error: 'bad_admin' } });
+  });
+  await page.getByText('관리자 관리').click();
   await expect(page.locator('#admForm')).toBeVisible();
+  await page.getByLabel('아이디').fill('test-admin');
+  await page.getByLabel('관리자 비밀번호').fill('wrong');
+  await page.click('#admForm button');
+  await expect(page.locator('#admOut')).toContainText('아이디나 비밀번호가 맞지 않습니다');
+  await page.getByLabel('관리자 비밀번호').fill('test-pass');
+  await page.click('#admForm button');
+  await expect(page.locator('.adm-box')).toContainText('테스트 수업');
+  await expect(page.locator('.adm-box')).toContainText('TEST-CLASS');
 });
 
 async function enter(page) {

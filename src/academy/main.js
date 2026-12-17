@@ -42,7 +42,7 @@ async function joinScreen(msg) {
     .map((n) => `<option value="${n}"${+last.group === n ? ' selected' : ''}>${groupName(n)}</option>`).join('');
   const el = screen(`
     <header><div class="wordmark"><img src="./favicon.svg" alt="">ERD 아카데미</div>
-      <nav><button id="guide">${icon('book')}이용 가이드</button><a href="#admin">${icon('cap')}선생님 관리</a></nav>
+      <nav><button id="guide">${icon('book')}이용 가이드</button><a href="#admin">${icon('cap')}관리자 관리</a></nav>
     </header>
     <main>
       <div class="entry">
@@ -242,9 +242,9 @@ function wireAi(box, s) {
 function adminScreen() {
   const saved = ls.get('erda:admin') || {};
   const el = screen(`
-    <div class="gate-head">${LOGO}<div><h1>선생님 관리</h1><p>수업 잠금, 코드 변경, 접속 현황</p></div></div>
+    <div class="gate-head">${LOGO}<div><h1>관리자 관리</h1><p>수업 잠금, 코드 변경, 접속 현황</p></div></div>
     <form id="admForm" autocomplete="off">
-      <label>수업 코드<input id="aCode" required value="${esc(saved.code || '')}" autocapitalize="characters" spellcheck="false"></label>
+      <label>아이디<input id="aCode" required value="${esc(saved.id || '')}" autocapitalize="none" autocomplete="username" spellcheck="false"></label>
       <label>관리자 비밀번호<input id="aPw" type="password" required autocomplete="current-password"></label>
       <button class="g-btn primary" type="submit">확인</button>
     </form>
@@ -256,6 +256,7 @@ function adminScreen() {
     out.innerHTML = `
       <div class="adm-box">
         <h2>${esc(st.class)}</h2>
+        ${st.code ? `<p class="gate-foot">수업 코드 <b>${esc(st.code)}</b></p>` : ''}
         <div class="adm-stats"><span><b>${st.active}</b>지금 접속(10분)</span><span><b>${st.members}</b>참여 기록</span><span><b>${st.docs}</b>저장 항목</span></div>
         <div class="adm-groups"><label>조 개수 <input id="aGroups" type="number" min="1" max="30" value="${st.groups || 6}"></label><button class="g-btn" data-a="groups">저장</button></div>
         <p class="adm-state ${st.locked ? 'on' : ''}">${st.locked ? '🔒 잠김: 모두 읽기 전용입니다. 내보내기만 할 수 있습니다.' : '✏️ 열림: 학생이 이름과 비밀번호로 들어와 함께 편집할 수 있습니다.'}</p>
@@ -275,32 +276,38 @@ function adminScreen() {
         <p class="gate-foot">잠그면 서버가 모든 저장을 거부하므로 화면을 우회해도 고칠 수 없습니다. 코드를 바꾸면 새로 들어오는 사람만 막고, "모든 참여자 내보내기"는 이미 들어온 사람도 다시 코드를 입력하게 합니다.</p>
       </div>`;
   };
-  const err = (e) => { out.innerHTML = `<p class="gate-msg">${e.code === 'bad_admin' ? '수업 코드나 비밀번호가 맞지 않습니다.' : e.code === 'bad_code_format' ? '코드는 영문 대문자·숫자·하이픈 4~24자로 정하세요.' : e.code === 'bad_group' ? '조 개수는 1~30 사이로 정하세요.' : '서버에 연결하지 못했습니다.'}</p>`; };
+  const err = (e) => { out.innerHTML = `<p class="gate-msg">${e.code === 'bad_admin' ? '아이디나 비밀번호가 맞지 않습니다.' : e.code === 'admin_locked' ? '비밀번호를 5번 틀려서 10분 동안 들어올 수 없습니다.' : e.code === 'bad_code_format' ? '코드는 영문 대문자·숫자·하이픈 4~24자로 정하세요.' : e.code === 'bad_group' ? '조 개수는 1~30 사이로 정하세요.' : '서버에 연결하지 못했습니다.'}</p>`; };
+  // the server answers a refused admin call with { error } (so that wrong passwords are counted)
+  const adm = async (fn, args) => {
+    const r = await rpc(fn, { p_code: code, p_password: pw, ...args });
+    if (r && r.error) throw Object.assign(new Error(r.error), { code: r.error });
+    return r;
+  };
   el.querySelector('#admForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     code = $('aCode').value.trim(); pw = $('aPw').value;
-    try { show(await rpc('admin_status', { p_code: code, p_password: pw })); ls.set('erda:admin', { code: code.toUpperCase() }); } catch (x) { err(x); }
+    try { show(await adm('admin_status')); ls.set('erda:admin', { id: code }); } catch (x) { err(x); }
   });
   out.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-a]');
     if (!b) return;
     const a = b.dataset.a;
     try {
-      if (a === 'lock') show(await rpc('admin_set_lock', { p_code: code, p_password: pw, p_locked: true }), '수업을 잠갔습니다. 열려 있는 화면도 30초 안에 읽기 전용으로 바뀝니다.');
-      else if (a === 'unlock') show(await rpc('admin_set_lock', { p_code: code, p_password: pw, p_locked: false }), '잠금을 풀었습니다.');
-      else if (a === 'refresh') show(await rpc('admin_status', { p_code: code, p_password: pw }));
-      else if (a === 'groups') show(await rpc('admin_set_groups', { p_code: code, p_password: pw, p_groups: +out.querySelector('#aGroups').value }), '조 개수를 바꿨습니다.');
-      else if (a === 'reset') show(await rpc('admin_reset_pin', { p_code: code, p_password: pw, p_name: b.dataset.name }), `${b.dataset.name}의 비밀번호를 초기화했습니다.`);
+      if (a === 'lock') show(await adm('admin_set_lock', { p_locked: true }), '수업을 잠갔습니다. 열려 있는 화면도 30초 안에 읽기 전용으로 바뀝니다.');
+      else if (a === 'unlock') show(await adm('admin_set_lock', { p_locked: false }), '잠금을 풀었습니다.');
+      else if (a === 'refresh') show(await adm('admin_status'));
+      else if (a === 'groups') show(await adm('admin_set_groups', { p_groups: +out.querySelector('#aGroups').value }), '조 개수를 바꿨습니다.');
+      else if (a === 'reset') show(await adm('admin_reset_pin', { p_name: b.dataset.name }), `${b.dataset.name}의 비밀번호를 초기화했습니다.`);
       else if (a === 'code') {
         const nc = await ask('새 수업 코드 (영문 대문자·숫자 4~24자)');
         if (!nc) return;
-        const r = await rpc('admin_set_code', { p_code: code, p_password: pw, p_new_code: nc });
-        code = r.code; ls.set('erda:admin', { code });
-        $('aCode').value = code;
-        show(await rpc('admin_status', { p_code: code, p_password: pw }), `수업 코드를 ${code}(으)로 바꿨습니다.`);
+        const r = await adm('admin_set_code', { p_new_code: nc });
+        // signed in with the old class code rather than the admin ID: carry on with the new code
+        if (!r.admin || code.toLowerCase() !== String(r.admin).toLowerCase()) { code = r.code; $('aCode').value = code; ls.set('erda:admin', { id: code }); }
+        show(await adm('admin_status'), `수업 코드를 ${r.code}(으)로 바꿨습니다.`);
       } else if (a === 'kick') {
         if ((await ask('모든 참여자를 내보내려면 "내보내기"라고 입력하세요')) !== '내보내기') return;
-        show(await rpc('admin_kick_all', { p_code: code, p_password: pw }), '모든 참여자를 내보냈습니다. 학생은 이름과 비밀번호로 다시 로그인해야 합니다.');
+        show(await adm('admin_kick_all'), '모든 참여자를 내보냈습니다. 학생은 이름과 비밀번호로 다시 로그인해야 합니다.');
       }
     } catch (x) { err(x); }
   });

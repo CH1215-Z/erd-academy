@@ -140,7 +140,8 @@ export function createGallery(ed) {
       <button class="gl-thumb" data-gl="open" title="열기">${img}
         <span class="gl-badge ${it.src === 'local' ? 'local' : 'team'}">${esc(labelOf(it.src))}</span>
         ${it.cur ? '<span class="gl-badge now">열려 있음</span>' : ''}</button>
-      <div class="gl-info">
+      <div class="gl-info${canDel(it) ? ' has-del' : ''}">
+        ${canDel(it) ? `<button class="btn danger gl-del${armed === key(it) ? ' armed' : ''}" data-gl="del" title="${it.src === 'local' ? '이 브라우저에서 삭제' : '삭제'}" aria-label="${it.src === 'local' ? '이 브라우저에서 삭제' : '삭제'}">${armed === key(it) ? '정말 삭제' : '<span class="material-icons">delete_outline</span>'}</button>` : ''}
         <b class="gl-title" title="${esc(it.name)}">${esc(it.name)}</b>
         ${it.desc ? `<p class="gl-desc" title="${esc(it.desc)}">${esc(it.desc)}</p>` : ''}
         <small class="gl-meta">${meta}</small>
@@ -148,7 +149,6 @@ export function createGallery(ed) {
         <div class="gl-acts">
           ${it.cur ? '<span class="muted">지금 보는 중</span>' : `<button class="btn primary" data-gl="open">${it.src === 'local' || it.src === 'mine' ? '열기' : '같이 편집'}</button>`}
           ${it.src !== 'local' && it.src !== 'mine' ? '<button class="btn" data-gl="copy" title="내 브라우저에 사본 만들기">내 작업으로 복사</button>' : ''}
-          ${canDel(it) ? `<button class="btn danger gl-del${armed === key(it) ? ' armed' : ''}" data-gl="del" title="${it.src === 'local' ? '이 브라우저에서 삭제' : '삭제'}" aria-label="${it.src === 'local' ? '이 브라우저에서 삭제' : '삭제'}">${armed === key(it) ? '정말 삭제' : '<span class="material-icons">delete_outline</span>'}</button>` : ''}
         </div>
       </div></li>`;
   }

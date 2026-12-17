@@ -143,6 +143,10 @@ test('the home page makes an AI connection address and shows how to add it', asy
   await expect(page.locator('#aiUrl')).toHaveValue(/\/functions\/v1\/erd-mcp\/erd_[0-9a-f]{48}$/);
   await expect(page.locator('.ai-guide summary')).toHaveText(['Claude에 연결하기', 'ChatGPT에 연결하기', 'Gemini에 연결하기', 'Antigravity에 연결하기']);
   await expect(page.locator('.ai-guide pre').last()).toContainText('"serverUrl": "https://');
+  // what to ask, grouped, including the newer tools
+  await page.locator('.ai-examples summary').click();
+  await expect(page.locator('.ai-examples h4')).toHaveText(['읽고 만들기', '점검과 되돌리기', '색·위치·메모', '함께 쓰기', '도메인과 내보내기']);
+  await expect(page.locator('.ai-examples')).toContainText('방금 AI가 바꾼 거 되돌려 줘');
   await expect(page.locator('.ai-guide pre').first()).toContainText('erd-mcp/erd_');
   // after leaving and coming back the address is no longer shown, only that it exists
   await page.reload();
@@ -162,6 +166,9 @@ test('the editor AI button opens the AI connection (MCP) instead of asking for a
   await expect(page.locator('.modal')).toContainText('AI 연결 (MCP)');
   await expect(page.locator('#aiKey')).toHaveCount(0);
   await expect(page.locator('.ai-ex-row').first()).toContainText('"쇼핑몰" ERD');
+  await expect(page.locator('.ai-ex-g')).toHaveCount(5);
+  await expect(page.locator('.ai-ex-row')).toHaveCount(15);
+  await expect(page.locator('#aiMcp .ai-examples')).toHaveCount(0);
   await expect(page.locator('.modal')).not.toContainText('이 브라우저에만 있어서');
   await expect(page.locator('#aiMcp')).toContainText('아직 연결 주소가 없어요');
   await page.click('#aiMcp [data-ai=new]');

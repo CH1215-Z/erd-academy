@@ -265,3 +265,8 @@ body { margin: 0 }
 .ai-guide summary { cursor: pointer; font-weight: 700; color: #fff }
 .ai-guide ol { margin: 10px 0 4px; padding-left: 20px; line-height: 1.7 }
 .ai-guide pre { white-space: pre-wrap; word-break: break-all; background: #1c1c1e; padding: 8px; border-radius: 4px; font-size: 12px }
+.ai-examples { background: #2b2a35; border: 1px solid #4b4570; border-radius: 6px; padding: 10px 14px; margin: 8px 0 12px }
+.ai-examples summary { cursor: pointer; font-weight: 700; color: #fff }
+.ai-examples h4 { margin: 12px 0 4px; font-size: 13px; color: #b8adff }
+.ai-examples ul { margin: 0; padding-left: 20px; line-height: 1.7; color: #ddd }
+.ai-examples .ai-note { margin: 10px 0 2px; font-size: 12px; color: #aaa }

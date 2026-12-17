@@ -9,6 +9,7 @@ import { exportSql, importSql, mapType } from './sql.js';
 import { zip, tableWorkbook, typescript, diagramPng } from './exporters.js';
 import { mongoShell, mongoose, mongoExamples } from './mongo.js';
 import { createTeam } from './team.js';
+import { aiExamples } from './ai-examples.js';
 import { createGallery } from './gallery.js';
 import {
   KINDS, PALETTES, LINK_PRESETS, MARKERS, MSG_KINDS, FILLS, STROKES, LINK_COLORS, ICONS, isLifeline, isClassLike,
@@ -2755,17 +2756,16 @@ function aiDialog() {
 }
 function aiConnectDialog() {
   const name = D.name || '제목 없음';
-  const examples = [
-    `"${name}" ERD를 읽고 테이블과 관계를 설명해 줘`,
-    `"${name}" ERD에 배송 테이블을 추가하고 주문 테이블과 연결해 줘`,
-    `"${name}" ERD의 컬럼 주석을 논리명으로 바꿔 줘`,
-  ];
+  const groups = aiExamples(name);
+  const examples = groups.flatMap(([, list]) => list);
+  let k = 0;
   const body = modal('AI 연결 (MCP)', `
   <div class="ai-mcp">
     <p class="muted">연결 주소를 내 AI(Claude · ChatGPT · Gemini · Antigravity)에 한 번 등록하면, AI가 내 ERD와 우리 조 ERD를 직접 읽고 고칩니다.
       API 키는 필요 없고, AI가 바꾼 내용은 이 화면에 바로 나타납니다.${team.shared ? '' : ' 지금 다이어그램은 이 브라우저에만 있어서 AI가 찾을 수 없어요. 홈의 "내 ERD"에서 열거나 조에 공유한 다이어그램만 AI가 다룰 수 있어요.'}</p>
     <div class="ai-ex"><b>이렇게 말해 보세요</b>
-      ${examples.map((x, i) => `<div class="ai-ex-row"><span>${esc(x)}</span><button class="btn sm" data-aiex="${i}" title="복사"><span class="material-icons">content_copy</span></button></div>`).join('')}
+      ${groups.map(([g, list]) => `<div class="ai-ex-g">${esc(g)}</div>${list.map((x) => `<div class="ai-ex-row"><span>${esc(x)}</span><button class="btn sm" data-aiex="${k++}" title="복사"><span class="material-icons">content_copy</span></button></div>`).join('')}`).join('')}
+      <small class="muted">AI가 바꾸기 직전 상태는 스냅샷으로 저장돼서 "방금 AI가 바꾼 거 되돌려 줘"로 되돌릴 수 있어요.</small>
     </div>
     <div class="home-ai" id="aiMcp"><p class="muted">불러오는 중…</p></div>
   </div>`, { wide: true });

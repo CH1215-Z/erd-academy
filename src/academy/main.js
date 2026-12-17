@@ -1,5 +1,6 @@
 // Academy site entry: log in with a name, a 4-digit password and a group, pick an ERD on the
 // home page, then open the editor on the class's shared storage. Teachers open #admin.
+import { aiExamples } from '../ai-examples.js';
 import './academy.css';
 import './join.css';
 import { icon, wirePreview } from './preview.js';
@@ -209,12 +210,15 @@ const AI_GUIDE = (url) => `
     <li>프로젝트 폴더 안 설정 파일에는 넣지 마세요. 저장소에 올라가면 다른 사람이 내 ERD를 고칠 수 있어요</li>
     <li>에이전트에게 "내 ERD 목록 보여 줘"라고 말해 보세요</li></ol></details>`;
 
-function wireAi(box, s) {
+// examples: false in the editor, which shows its own with the open ERD's name
+function wireAi(box, s, { examples = true } = {}) {
   let shown = null; // the address is shown once, right after it is made
   const draw = (info) => {
     const when2 = (t) => (t ? new Date(t).toLocaleString('ko-KR') : '아직 없음');
     box.innerHTML = `
       <p class="ai-lead">Claude · ChatGPT · Gemini에게 "내 쇼핑몰 ERD에 주문 테이블 추가해 줘"처럼 말하면 내 ERD와 우리 조 ERD를 직접 읽고 고치게 할 수 있어요.</p>
+      ${examples ? `<details class="ai-examples"><summary>이렇게 말해 보세요</summary>${aiExamples().map(([g, list]) => `<h4>${esc(g)}</h4><ul>${list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`).join('')}
+        <p class="ai-note">AI가 바꾸기 직전 상태는 스냅샷으로 저장돼서 언제든 되돌릴 수 있어요. 우리 조 ERD는 AI로 지울 수 없어요.</p></details>` : ''}
       ${shown ? `<div class="ai-url"><input id="aiUrl" readonly value="${esc(shown)}"><button class="g-btn primary" data-ai="copy">복사</button></div>
         <p class="ai-warn">이 주소는 비밀번호와 같아요. 다른 사람에게 보여 주지 마세요. 이 화면을 벗어나면 다시 볼 수 없고, 잊어버리면 새 주소를 만들면 돼요(예전 주소는 끊겨요).</p>`
         : info.exists ? `<p class="ai-state">● 연결 주소 있음 · 만든 때 ${esc(when2(info.created))} · 마지막 사용 ${esc(when2(info.used))}</p>`
@@ -364,7 +368,7 @@ async function start(s, team) {
     // drop ?id= and #diagram= so the reload lands on the home page, not back in the editor
     home: s.account ? () => { history.replaceState(null, '', location.pathname + '#home'); location.reload(); } : null,
     // the editor's AI button shows the same AI connection (MCP) panel as the home page
-    aiConnect: s.account ? (box) => wireAi(box, s) : null };
+    aiConnect: s.account ? (box) => wireAi(box, s, { examples: false }) : null };
   await import('../editor.js');
   setLocked(s.locked, s.cls);
   setInterval(async () => {

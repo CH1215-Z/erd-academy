@@ -349,12 +349,17 @@ test('the admin moves a student to another group and changes the role', async ({
   await page.fill('#aCode', 'adm');
   await page.fill('#aPw', 'pw');
   await page.click('#admForm button');
-  await page.locator('#aAcc summary').click();
+  await page.locator('#aAcc > summary').click();
+  // accounts come in one folding section per group
+  await expect(page.locator('#aAcc .adm-grp > summary')).toHaveText(['1조 1명 · 조장 이동학생', '3조 1명 · 조장 삼조학생']);
+  await page.locator('#aAcc [data-grp=a1] > summary').click();
   await page.selectOption('[data-acc-group="0"]', '3');
   await page.selectOption('[data-acc-role="0"]', 'leader');
   await page.locator('[data-a=acc][data-i="0"]').click();
   await expect(page.locator('#admOut .gate-msg.ok')).toContainText('이동학생을(를) 3조 조장(으)로 저장했습니다');
   await expect(page.locator('#aAcc')).toHaveAttribute('open', '');
+  await expect(page.locator('#aAcc .adm-grp')).toHaveCount(1);
+  await page.locator('#aAcc [data-grp=a3] > summary').click();
   // one leader per group: the former leader of 3조 is a member now
   await expect(page.locator('[data-acc-role="1"]')).toHaveValue('member');
   await page.goto('./');

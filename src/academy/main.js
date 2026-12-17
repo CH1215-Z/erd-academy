@@ -351,8 +351,36 @@ function adminScreen() {
   const out = el.querySelector('#admOut');
   let accOpen = false; // keep the account list open after saving a change
   let accounts = [];
+  // per-group sections stay open or closed across redraws
+  const openGrp = new Set();
+  const keepOpen = () => out.querySelectorAll('details[data-grp]').forEach((d) => { if (d.open) openGrp.add(d.dataset.grp); else openGrp.delete(d.dataset.grp); });
+  const grpBox = (key, head, body) => `<details class="adm-grp" data-grp="${esc(key)}"${openGrp.has(key) ? ' open' : ''}><summary>${head}</summary>${body}</details>`;
+  const shortDate = (t) => { const d = new Date(t), p = (n) => String(n).padStart(2, '0'); return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+  const accRows = (st) => {
+    const list = (st.accounts || []).map((a, i) => ({ a, i }));
+    if (!list.length) return '<p class="gate-foot">아직 없음</p>';
+    const order = { leader: 0, member: 1, reviewer: 2, visitor: 3 };
+    const byGrp = new Map();
+    for (const x of list.sort((p, q) => (p.a.group || 0) - (q.a.group || 0) || (order[p.a.role] ?? 1) - (order[q.a.role] ?? 1) || String(p.a.name).localeCompare(String(q.a.name), 'ko'))) {
+      const g = x.a.group || 0;
+      if (!byGrp.has(g)) byGrp.set(g, []);
+      byGrp.get(g).push(x);
+    }
+    return [...byGrp].map(([g, rows]) => {
+      const lead = rows.find((x) => x.a.role === 'leader');
+      const head = `<b>${g ? `${g}조` : '조 없음'}</b> <small>${rows.length}명${lead ? ` · 조장 ${esc(lead.a.name)}` : ''}</small>`;
+      return grpBox(`a${g}`, head, `<table><thead><tr><th>조</th><th>이름</th><th>역할</th><th>최근 로그인</th><th></th></tr></thead><tbody>
+          ${rows.map(({ a, i }) => `<tr><td><select data-acc-group="${i}" aria-label="${esc(a.name)}의 조">${Array.from({ length: Math.max(st.groups || 1, a.group || 1) }, (_, k) => `<option value="${k + 1}"${a.group === k + 1 ? ' selected' : ''}>${k + 1}조</option>`).join('')}</select></td>
+            <td>${esc(a.name)}</td>
+            <td><select data-acc-role="${i}" aria-label="${esc(a.name)}의 역할">${Object.keys(ROLE_KO).map((r) => `<option value="${r}"${(a.role || 'member') === r ? ' selected' : ''}>${ROLE_KO[r]}</option>`).join('')}</select></td>
+            <td>${a.last ? esc(shortDate(a.last)) : '-'}</td>
+            <td><button class="g-btn" data-a="acc" data-i="${i}" data-name="${esc(a.name)}">저장</button> ${a.reset ? '<small>초기화됨</small>' : `<button class="g-btn" data-a="reset" data-name="${esc(a.name)}" title="비밀번호 초기화">비번 초기화</button>`}</td></tr>`).join('')}
+          </tbody></table>`);
+    }).join('');
+  };
   const show = (st, note) => {
     accOpen = !!out.querySelector('#aAcc')?.open;
+    keepOpen();
     accounts = st.accounts || [];
     out.innerHTML = `
       <div class="adm-box">
@@ -368,13 +396,7 @@ function adminScreen() {
           <button class="g-btn" data-a="refresh">새로고침</button>
         </div>
         <details class="adm-acc" id="aAcc"${accOpen ? ' open' : ''}><summary>학생 계정 ${(st.accounts || []).length}명</summary>
-          <table><thead><tr><th>조</th><th>이름</th><th>역할</th><th>최근 로그인</th><th></th></tr></thead><tbody>
-          ${(st.accounts || []).map((a, i) => `<tr><td><select data-acc-group="${i}" aria-label="${esc(a.name)}의 조">${Array.from({ length: Math.max(st.groups || 1, a.group || 1) }, (_, k) => `<option value="${k + 1}"${a.group === k + 1 ? ' selected' : ''}>${k + 1}조</option>`).join('')}</select></td>
-            <td>${esc(a.name)}</td>
-            <td><select data-acc-role="${i}" aria-label="${esc(a.name)}의 역할">${Object.keys(ROLE_KO).map((r) => `<option value="${r}"${(a.role || 'member') === r ? ' selected' : ''}>${ROLE_KO[r]}</option>`).join('')}</select></td>
-            <td>${a.last ? esc(new Date(a.last).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })) : '-'}</td>
-            <td><button class="g-btn" data-a="acc" data-i="${i}" data-name="${esc(a.name)}">저장</button> ${a.reset ? '<small>초기화됨</small>' : `<button class="g-btn" data-a="reset" data-name="${esc(a.name)}" title="비밀번호 초기화">비번 초기화</button>`}</td></tr>`).join('') || '<tr><td colspan="5">아직 없음</td></tr>'}
-          </tbody></table>
+          ${accRows(st)}
           <p class="gate-foot">조와 역할을 고르고 "저장"을 누르세요. 조장은 조마다 한 명이라, 다른 학생을 조장으로 정하면 원래 조장은 조원이 됩니다. 조장이 다른 조로 옮기거나 조장이 아니게 되면 그 조에 먼저 들어온 조원이 조장을 이어받습니다.</p>
           <p class="gate-foot"><b>조장</b> 우리 조 ERD 작성·수정·삭제, 조원 역할 지정 · <b>조원</b> 우리 조 ERD 작성·수정·삭제 (조장·조원은 다른 조가 보이지 않고 내 ERD를 씀) · <b>검토자</b> 모든 조 보기와 댓글 · <b>방문자</b> 모든 조 보기만.</p>
           <p class="gate-foot">초기화하면 그 학생이 다음에 로그인할 때 입력한 4자리가 새 비밀번호가 됩니다.</p>
@@ -392,13 +414,18 @@ function adminScreen() {
     const box = out.querySelector('#aErds');
     if (!box) return;
     const open = box.open;
+    keepOpen();
+    const byTeam = new Map();
+    erds.forEach((d, i) => { const n = teamName(d.team); if (!byTeam.has(n)) byTeam.set(n, []); byTeam.get(n).push({ d, i }); });
+    const num = (n) => { const m = /^(\d+)조$/.exec(n); return m ? +m[1] : 1e9; };
     box.innerHTML = `<summary>조 ERD 관리 ${erds.length}개</summary>
-      <table><thead><tr><th>조</th><th>ERD</th><th>만든 사람</th><th>마지막 수정</th><th></th></tr></thead><tbody>
-      ${erds.map((d, i) => `<tr><td>${esc(teamName(d.team))}</td><td>${esc(d.name || '이름 없는 ERD')}<small> · 표 ${Number(d.tables) || 0}개</small></td>
+      ${[...byTeam].sort((a, b) => num(a[0]) - num(b[0]) || a[0].localeCompare(b[0], 'ko')).map(([n, rows]) => grpBox(`e${n}`, `<b>${esc(n)}</b> <small>ERD ${rows.length}개</small>`,
+        `<table><thead><tr><th>ERD</th><th>만든 사람</th><th>마지막 수정</th><th></th></tr></thead><tbody>
+      ${rows.map(({ d, i }) => `<tr><td>${esc(d.name || '이름 없는 ERD')}<small> · 표 ${Number(d.tables) || 0}개</small></td>
         <td>${d.known ? esc(d.createdBy || '') : `<small class="adm-unknown">알 수 없음</small>${d.createdBy ? `<br><small>(${esc(d.createdBy)})</small>` : ''}`}</td>
         <td>${esc(d.updatedBy || '')}${d.updatedAt ? `<br><small>${esc(when(+d.updatedAt))}</small>` : ''}</td>
-        <td><button class="g-btn danger" data-a="erddel" data-i="${i}">삭제</button></td></tr>`).join('') || '<tr><td colspan="5">조 ERD가 없습니다.</td></tr>'}
-      </tbody></table>
+        <td><button class="g-btn danger" data-a="erddel" data-i="${i}">삭제</button></td></tr>`).join('')}
+      </tbody></table>`)).join('') || '<p class="gate-foot">조 ERD가 없습니다.</p>'}
       <p class="gate-foot">학생은 조장·조원이면 자기 조의 ERD를 지울 수 있습니다. 만든 사람을 알 수 없거나 수업을 떠난 학생의 ERD는 여기서 지우세요. 지우면 되돌릴 수 없습니다.</p>`;
     box.open = open;
   };

@@ -47,10 +47,14 @@ test('mobile preview, lesson navigation and teacher login', async ({ page }) => 
   await expect(page.locator('.adm-box')).toContainText('테스트 수업');
   await expect(page.locator('.adm-box')).toContainText('TEST-CLASS');
   // the teacher can delete a group ERD, e.g. one whose maker is unknown
-  await page.locator('#aErds summary').click();
-  await expect(page.locator('#aErds summary')).toHaveText('조 ERD 관리 2개');
+  await page.locator('#aErds > summary').click();
+  await expect(page.locator('#aErds > summary')).toHaveText('조 ERD 관리 2개');
+  // one folding section per group
+  await expect(page.locator('#aErds .adm-grp > summary')).toHaveText(['2조 ERD 1개', '3조 ERD 1개']);
+  await page.locator('#aErds [data-grp="e2조"] > summary').click();
+  await page.locator('#aErds [data-grp="e3조"] > summary').click();
   const rows = page.locator('#aErds tbody tr');
-  await expect(rows.first()).toContainText('2조');
+  await expect(rows.first()).toContainText('옛 과제');
   await expect(rows.first()).toContainText('알 수 없음(탈퇴생)');
   await expect(rows.nth(1)).toContainText('한학생');
   await rows.first().locator('[data-a=erddel]').click();

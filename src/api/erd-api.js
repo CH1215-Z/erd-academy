@@ -16,6 +16,26 @@ const colorKey = (v) => {
   const hit = TABLE_COLORS.find(([key, label]) => key === k || label === k);
   return hit ? hit[0] : fail(`color는 ${TABLE_COLORS.map(([key, label]) => `${key}(${label})`).join(', ')} 중 하나예요.`);
 };
+// memo colours, as in the editor's memo palette
+const MEMO_COLORS = [['yellow', '노랑'], ['pink', '분홍'], ['blue', '파랑'], ['green', '초록'], ['gray', '회색']];
+const memoColor = (v) => {
+  const k = String(v ?? '').trim().toLowerCase();
+  const hit = MEMO_COLORS.find(([key, label]) => key === k || label === k);
+  return hit ? hit[0] : fail(`메모 color는 ${MEMO_COLORS.map(([key, label]) => `${key}(${label})`).join(', ')} 중 하나예요.`);
+};
+// a memo by its number in get_erd (1, 2, …) or by part of its text
+const needMemo = (d, ref) => {
+  if (ref == null || ref === '') fail('memo에는 get_erd의 메모 번호나 메모 내용 일부가 필요해요.');
+  if (typeof ref === 'number' || /^\d+$/.test(String(ref).trim())) {
+    return d.memos[Number(ref) - 1] || fail(`${ref}번 메모가 없어요. 메모는 ${d.memos.length}개예요.`);
+  }
+  const q = String(ref).trim();
+  const exact = d.memos.filter((m) => (m.text || '').trim() === q);
+  if (exact.length === 1) return exact[0];
+  const part = d.memos.filter((m) => (m.text || '').includes(q));
+  if (part.length === 1) return part[0];
+  return fail(part.length ? `"${q}"이(가) 들어간 메모가 ${part.length}개예요. 번호로 골라 주세요.` : `"${q}"이(가) 들어간 메모가 없어요.`);
+};
 const num = (v, what) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : fail(`${what}는 숫자여야 해요.`));
 
 export class ApiError extends Error {}
@@ -154,7 +174,7 @@ export function view(e, id) {
     tables: d.tables.map((t) => ({ name: t.physical, logical: t.logical, ...(t.comment ? { comment: t.comment } : {}), color: t.color || 'default', x: Math.round(t.x || 0), y: Math.round(t.y || 0), columns: t.columns.map((c) => colView(d, t, c)) })),
     relations: d.relations.map((r) => ({ parent: tname(r.from), child: tname(r.to), identifying: !!r.identifying, cardinality: r.card || 'z-n',
       columns: r.cols.map((p) => ({ parent: cname(r.from, p.parent), child: cname(r.to, p.child) })) })),
-    memos: d.memos.map((m) => m.text || ''),
+    memos: d.memos.map((m, i) => ({ no: i + 1, text: m.text || '', color: m.color || 'yellow', x: Math.round(m.x || 0), y: Math.round(m.y || 0) })),
   };
 }
 
@@ -330,7 +350,26 @@ export function applyOps(d, ops) {
         place(d, list);
         break;
       }
-      case 'add_memo': d.memos.push({ id: uid('m'), x: 40, y: bottomOf(d, new Set()) + 60, w: 260, h: 140, color: 'yellow', text: String(o.text || '') }); break;
+      case 'add_memo': d.memos.push({ id: uid('m'), x: o.x != null ? num(o.x, 'x') : 40, y: o.y != null ? num(o.y, 'y') : bottomOf(d, new Set()) + 60,
+        w: 260, h: 140, color: o.color != null ? memoColor(o.color) : 'yellow', text: String(o.text || '') }); break;
+      case 'update_memo': {
+        const m = needMemo(d, o.memo);
+        if (o.text != null) m.text = String(o.text);
+        if (o.append != null) m.text = (m.text ? m.text + '\n' : '') + String(o.append);
+        if (o.color != null) m.color = memoColor(o.color);
+        if (o.x != null) m.x = num(o.x, 'x');
+        if (o.y != null) m.y = num(o.y, 'y');
+        if (o.dx != null) m.x = (m.x || 0) + num(o.dx, 'dx');
+        if (o.dy != null) m.y = (m.y || 0) + num(o.dy, 'dy');
+        if (o.width != null) m.w = Math.max(120, num(o.width, 'width'));
+        if (o.height != null) m.h = Math.max(60, num(o.height, 'height'));
+        break;
+      }
+      case 'remove_memo': {
+        const list = o.all ? [...d.memos] : (Array.isArray(o.memos) ? o.memos : [o.memo]).map((r) => needMemo(d, r));
+        d.memos = d.memos.filter((m) => !list.includes(m));
+        break;
+      }
       case 'comments_to_logical': {
         const list = o.table ? [needTable(d, o.table)] : d.tables;
         for (const t of list) for (const c of t.columns) { const m = String(c.comment || '').split(/\r?\n/)[0].trim(); if (m) c.logical = m; }

@@ -30,10 +30,12 @@ rename_erd{name} · update_table{table, name?, logical?, comment?} · remove_tab
 add_column{table, name, type, logical?, pk?, not_null?, unique?, auto_increment?, default?, comment?, after?} ·
 update_column{table, column, name?, logical?, type?, pk?, not_null?, unique?, auto_increment?, default?, comment?} · remove_column{table, column} ·
 set_relation{parent, child, identifying?, cardinality?(z-n, oz-n, z-1, o-n, o-1, n, 1)} · remove_relation{parent, child} ·
-add_memo{text} · comments_to_logical{table?} · set_dialect{dialect} ·
+add_memo{text, color?, x?, y?} · update_memo{memo, text?, append?, color?, x?, y?, dx?, dy?, width?, height?} · remove_memo{memo | memos[] | all:true} ·
+comments_to_logical{table?} · set_dialect{dialect} ·
 set_color{table | tables[] | all:true, color} · move_table{table, x?, y?, dx?, dy?, near?, side?(right, left, below, above)} · arrange{tables?}.
 table·column에는 물리명이나 논리명을 씁니다. 새 관계는 import_sql로 만드세요.
 color는 키나 한국어 이름: ${TABLE_COLORS.map(([k, l]) => `${k}(${l})`).join(', ')}.
+memo는 get_erd memos의 no(1부터)나 메모 내용 일부입니다. 메모 color: yellow(노랑), pink(분홍), blue(파랑), green(초록), gray(회색).
 위치는 캔버스 좌표(px, 오른쪽·아래로 커짐)이며 get_erd의 x·y로 지금 위치를 볼 수 있습니다. near는 다른 테이블 옆에 붙이고, arrange는 격자로 다시 배치합니다.`,
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), operations: { type: 'array', items: { type: 'object', properties: { op: str('작업 이름') }, required: ['op'], additionalProperties: true } } }, required: ['erd_id', 'operations'] },
     annotations: { destructiveHint: true } },

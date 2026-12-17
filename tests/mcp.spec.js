@@ -145,6 +145,43 @@ test('the AI can colour tables and move them', async () => {
   expect(bad.text).toContain('파랑');
 });
 
+test('the AI can edit and delete memos', async () => {
+  const { handler, docs } = fakeServer();
+  const id = (await tool(handler, 'create_erd', { name: '메모', sql: SQL })).data.erd_id;
+  const base = `teams/${teamKey('@acc-1')}/diagrams/${id}/items/`;
+  const memoItems = () => [...docs.keys()].filter((k) => k.startsWith(base) && !k.slice(base.length).startsWith('tb~') && docs.get(k)?.s && JSON.parse(docs.get(k).s).text != null);
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [
+    { op: 'add_memo', text: '회원 가입 규칙' }, { op: 'add_memo', text: '주문 상태 정리', color: '분홍', x: 500, y: 60 }, { op: 'add_memo', text: '나중에 지울 것' },
+  ] });
+  let e = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(e.memos.map((m) => [m.no, m.text, m.color])).toEqual([[1, '회원 가입 규칙', 'yellow'], [2, '주문 상태 정리', 'pink'], [3, '나중에 지울 것', 'yellow']]);
+  expect(e.memos[1]).toMatchObject({ x: 500, y: 60 });
+  expect(memoItems()).toHaveLength(3);
+  const ok = await tool(handler, 'edit_erd', { erd_id: id, operations: [
+    { op: 'update_memo', memo: 1, text: '회원 가입: 이메일 필수', color: 'green' },
+    { op: 'update_memo', memo: '주문 상태', append: '결제 → 배송 → 완료', dx: 20 },
+    { op: 'remove_memo', memo: '지울 것' },
+  ] });
+  expect(ok.error).toBe(false);
+  e = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(e.memos.map((m) => [m.text, m.color])).toEqual([['회원 가입: 이메일 필수', 'green'], ['주문 상태 정리\n결제 → 배송 → 완료', 'pink']]);
+  expect(e.memos[1].x).toBe(520);
+  expect(memoItems()).toHaveLength(2);
+  // a bad memo number stops the whole batch: nothing is saved
+  const missing = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_memo', memo: 1, text: 'x' }, { op: 'remove_memo', memo: 9 }] });
+  expect(missing.error).toBe(true);
+  expect(missing.text).toContain('9번 메모가 없어요');
+  expect((await tool(handler, 'get_erd', { erd_id: id })).data.memos[0].text).toBe('회원 가입: 이메일 필수');
+  // part of a text that two memos share is refused instead of guessing
+  const amb = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'add_memo', text: '주문 취소 규칙' }, { op: 'remove_memo', memo: '주문' }] });
+  expect(amb.error).toBe(true);
+  expect(amb.text).toContain('2개예요');
+  expect((await tool(handler, 'get_erd', { erd_id: id })).data.memos).toHaveLength(2);
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'remove_memo', all: true }] });
+  expect((await tool(handler, 'get_erd', { erd_id: id })).data.memos).toEqual([]);
+  expect(memoItems()).toHaveLength(0);
+});
+
 test('group ERDs are made in the group space', async () => {
   const { handler, docs } = fakeServer();
   const made = await tool(handler, 'create_erd', { name: '조 과제', where: 'group' });

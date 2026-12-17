@@ -777,3 +777,26 @@ details.cons .lbl { margin-top: 10px; }
 .ex-check p { margin: 4px 0 0; font-size: 11.5px; }
 .import-skip { max-height: 260px; overflow: auto; font-size: 12px; padding-left: 18px; } .import-skip li { margin: 3px 0; }
 .erd-details .link-cons { justify-content: flex-start; gap: 6px; margin: 4px 0; }
+
+/* display modes: only key columns, or the table name alone */
+.erd-table .t-more { font-size: 11px; padding: 3px 10px 5px; opacity: .6; }
+.erd-table.cols-none .t-head { border-bottom: 0; }
+#world.rels-hidden #rels { display: none; }
+
+/* the selected table's parents and children stand out, the rest steps back */
+#world.focus-on .erd-table.f-dim { opacity: .28; }
+#world.focus-on .erd-table.f-parent { box-shadow: 0 0 0 2px #f0b429, 0 0 14px #f0b42966; }
+#world.focus-on .erd-table.f-child { box-shadow: 0 0 0 2px #4cc38a, 0 0 14px #4cc38a66; }
+#world.focus-on .erd-table.f-parent.f-child { box-shadow: 0 0 0 2px #7aa7ff, 0 0 14px #7aa7ff66; }
+#world.focus-on #rels .rel.f-dim { opacity: .12; }
+#world.focus-on .erd-memo, #world.focus-on .erd-shape { opacity: .45; }
+.focus-legend { position: absolute; left: 50%; transform: translateX(-50%); top: 52px; z-index: 30; display: flex; gap: 12px; align-items: center; padding: 4px 12px; border-radius: 14px; background: #1f1f1fe6; border: 1px solid #ffffff1f; font-size: 12px; pointer-events: none; }
+.focus-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.focus-legend button { pointer-events: auto; background: none; border: 0; color: inherit; cursor: pointer; opacity: .7; font-size: 12px; }
+.untangle-box { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid #ffffff14; } .untangle-box .muted { flex: 1 1 220px; font-size: 12.5px; }
+.fs-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 8px 0; } .fs-tbl th, .fs-tbl td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #ffffff12; } .fs-tbl tr.role td { opacity: .8; } .fs-tbl s { opacity: .6; }
+.view-pop { position: fixed; z-index: 60; background: #2b2b2b; border: 1px solid #ffffff26; border-radius: 6px; padding: 10px 12px; box-shadow: 0 6px 24px #0008; font-size: 13px; display: flex; flex-direction: column; gap: 6px; min-width: 230px; }
+.view-pop .vp-l { font-size: 11.5px; opacity: .7; }
+.view-pop .vp-row { display: flex; gap: 4px; }
+.view-pop .vp-b { flex: 1; background: #ffffff10; border: 1px solid #ffffff1f; color: inherit; border-radius: 4px; padding: 4px 6px; cursor: pointer; font-size: 12px; }
+.view-pop .vp-b.on { background: #6c5ce7; border-color: #6c5ce7; color: #fff; }

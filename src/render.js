@@ -63,7 +63,8 @@ export function colType(d, col) {
 export const SHOW_DEFAULT = { domain: true, type: true, nn: false, def: false, cmt: false };
 export function showOf(d) { return { ...SHOW_DEFAULT, ...(d.settings?.show || {}) }; }
 
-export function tableHtml(d, t, { selected = false, fks } = {}) {
+// colMode: 'all' columns, only the 'keys' (PK and FK), or 'none' (the table name alone)
+export function tableHtml(d, t, { selected = false, fks, colMode = 'all' } = {}) {
   const light = d.settings?.theme === 'light';
   const th = THEMES[t.color] || THEMES.default;
   const mode = d.view || 'both';
@@ -73,7 +74,8 @@ export function tableHtml(d, t, { selected = false, fks } = {}) {
     ? `<span class="t-log" data-f="t.logical">${esc(t.logical || t.physical)}</span><span class="t-phy" data-f="t.physical">${esc(t.physical)}</span>`
     : `<span class="t-log" data-f="${mode === 'logical' ? 't.logical' : 't.physical'}">${esc(mode === 'logical' ? (t.logical || t.physical) : t.physical)}</span>`;
   let ncell = 0;
-  const rows = t.columns.map((c) => {
+  const shown = colMode === 'none' ? [] : colMode === 'keys' ? t.columns.filter((c) => c.pk || fkSet.has(c.id)) : t.columns;
+  const rows = shown.map((c) => {
     const fk = fkSet.has(c.id);
     const keyColor = c.pk && fk ? '#5fe0e6' : c.pk ? '#f5d10c' : fk ? '#e8a3ae' : '';
     const dom = domainOf(d, c);
@@ -95,9 +97,12 @@ export function tableHtml(d, t, { selected = false, fks } = {}) {
     : `--th:${th.head};--tb:${th.body};--tp:${th.pk}`;
   const style = `left:${t.x}px;top:${t.y}px;${vars}`;
   const cls = `erd-table${selected ? ' sel' : ''}${light ? ' tlight' + (!t.color || t.color === 'default' ? ' tlight-def' : '') : ''}`;
+  const hidden = t.columns.length - shown.length;
+  if (colMode === 'none') return `<div class="${cls} cols-none" data-id="${esc(t.id)}" style="${style}" title="${esc(t.comment || '')}">
+<div class="t-head">${head}</div>${hidden ? `<div class="t-more">컬럼 ${hidden}개</div>` : ''}</div>`;
   return `<div class="${cls}" data-id="${esc(t.id)}" style="${style}" title="${esc(t.comment || '')}">
 <div class="t-head">${head}</div>
-<table class="t-cols"><tbody>${rows || `<tr class="empty"><td class="k"></td><td colspan="${ncell}">&nbsp;</td></tr>`}</tbody></table></div>`;
+<table class="t-cols"><tbody>${rows || (colMode === 'keys' ? '' : `<tr class="empty"><td class="k"></td><td colspan="${ncell}">&nbsp;</td></tr>`)}</tbody></table>${colMode === 'keys' && hidden ? `<div class="t-more">+ 컬럼 ${hidden}개</div>` : ''}</div>`;
 }
 
 export function memoHtml(m, selected) {

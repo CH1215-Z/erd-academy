@@ -4,7 +4,7 @@
 import { TABLE_COLORS } from '../colors.js';
 import { ApiError, connect, session, listErds, loadErd, saveErd, createErd, view, applySql, applyOps, sqlOf } from './erd-api.js';
 import { toSvg, layoutCheck } from './erd-view.js';
-import { commit, listSnapshots, saveSnapshot, restoreSnapshot, history, listComments, addComment, resolveComment, review, validateSql, copyErd, deleteErd, exportCode, FORMATS } from './erd-extra.js';
+import { commit, listSnapshots, saveSnapshot, restoreSnapshot, history, listComments, addComment, resolveComment, review, validateSql, syncForeignKeys, copyErd, deleteErd, exportCode, FORMATS } from './erd-extra.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const INSTRUCTIONS = `ERD 아카데미의 학생 ERD를 읽고 고치는 도구입니다. 이 연결은 한 학생 계정으로 동작하며, 그 학생의 "내 ERD"와 "우리 조 ERD"만 다룹니다.
@@ -15,6 +15,7 @@ const INSTRUCTIONS = `ERD 아카데미의 학생 ERD를 읽고 고치는 도구�
 - 화면 배치를 바꿨으면 view_erd로 그림과 점검 결과를 보고 겹치거나 얽힌 곳이 없는지 확인하세요.
 - "점검해 줘", "검토해 줘"에는 review_erd 결과를 근거로 설명하세요.
 - SQL을 내보내기 전이나 "실행되는지 봐 줘"에는 validate_sql로 그 DBMS에서 막히는 곳(제약조건 이름 중복, 외래키 타입·길이, 예약어, CHECK·인덱스 문제)을 먼저 확인하세요. 정적 검사일 뿐 실제 DB 실행 결과는 아니라고 말하세요.
+- 관계선이 얽혔으면 edit_erd의 untangle로 줄이고 view_erd로 확인하세요. 외래키 논리명이 부모 PK와 다르면 sync_foreign_keys로 미리 보여 준 뒤 맞추세요.
 - CHECK, 여러 컬럼 UNIQUE, 인덱스는 edit_erd의 add_check, add_unique, add_index로 넣습니다. 같은 두 테이블 사이 관계가 여럿이면 add_relation에 columns로 외래키 컬럼 이름을 주세요.
 - ERD 삭제(delete_erd)는 학생이 분명히 원할 때만, ERD 이름을 확인받은 뒤에 하세요.`;
 
@@ -36,7 +37,7 @@ const TOOLS = [
 rename_erd{name} · update_table{table, name?, logical?, comment?} · remove_table{table} ·
 add_column{table, name, type, logical?, pk?, not_null?, unique?, auto_increment?, default?, comment?, domain?, after?} ·
 update_column{table, column, name?, logical?, type?, pk?, not_null?, unique?, auto_increment?, default?, comment?, domain?} · remove_column{table, column} ·
-set_relation{relation | parent, child, columns?, identifying?, cardinality?(z-n, oz-n, z-1, o-n, o-1, n, 1), name?} · remove_relation{relation | parent, child, columns?} ·
+set_relation{relation | parent, child, columns?, identifying?, cardinality?(z-n, oz-n, z-1, o-n, o-1, n, 1), name?, keep_names?(true면 sync_foreign_keys가 이 관계의 논리명을 맞추지 않음)} · remove_relation{relation | parent, child, columns?} ·
 add_table{name, logical?, comment?, color?, columns?[{name, type, logical?, pk?, not_null?, unique?, auto_increment?, default?, comment?, domain?}], x?, y?, near?, side?(right, below)} ·
 add_relation{parent, child, identifying?, cardinality?, columns?[], name?} (부모 PK로 자식에 외래키 컬럼을 만들거나 같은 이름 컬럼을 씁니다. columns를 주면 그 이름의 자식 컬럼을 외래키로 쓰거나 만들어서, 같은 테이블을 여러 번 참조할 수 있습니다) ·
 add_check{table, expr, name?} · update_check{table, check, expr?, name?} · remove_check{table, check | expr} ·
@@ -47,7 +48,8 @@ add_domain{name, type, default?, comment?} · update_domain{domain, name?, type?
 set_description{text} · set_tags{tags[]} ·
 add_memo{text, color?, x?, y?} · update_memo{memo, text?, append?, color?, x?, y?, dx?, dy?, width?, height?} · remove_memo{memo | memos[] | all:true} ·
 comments_to_logical{table?} · set_dialect{dialect} ·
-set_color{table | tables[] | all:true, color} · move_table{table, x?, y?, dx?, dy?, near?, side?(right, left, below, above)} · arrange{tables?}.
+set_color{table | tables[] | all:true, color} · move_table{table, x?, y?, dx?, dy?, near?, side?(right, left, below, above)} · arrange{tables?} ·
+untangle{tables?} (배치는 두고, 들어갈 자리가 맞는 테이블끼리 자리를 바꿔 관계선 교차와 테이블 위를 지나는 선을 줄임; 결과에 전후 개수).
 table·column에는 물리명이나 논리명을 씁니다. relation은 get_erd relations의 id나 name(제약조건 이름)입니다.
 제약조건 이름(name)을 주지 않으면 SQL로 낼 때 FK_자식_컬럼, UQ_테이블_컬럼, CK_테이블_컬럼, IDX_테이블_컬럼으로 겹치지 않게 지어집니다.
 expr은 그 DBMS의 SQL 조건입니다. 예: is_active IN ('Y', 'N') · status IN ('ACTIVE', 'INACTIVE') · confidence BETWEEN 0 AND 1 · end_at >= start_at · start_node_id <> end_node_id · roi IS JSON.
@@ -64,6 +66,9 @@ memo는 get_erd memos의 no(1부터)나 메모 내용 일부입니다. 메모 co
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id') }, required: ['erd_id'] }, annotations: { readOnlyHint: true } },
   { name: 'validate_sql', title: 'SQL 실행 검사', description: '내보낼 SQL이 그 DBMS에서 실행될지 정적으로 검사합니다: 테이블·컬럼·제약조건 이름 중복과 길이, PK 누락, 외래키 대상이 PK/UNIQUE인지, 외래키 타입·길이, 예약어, DBMS 타입, DEFAULT, CHECK 문법, 자동 증가, 인덱스 중복(Oracle ORA-01408), 순환 참조, 필수 관계와 NULL, 같은 이름 외래키의 논리명. runnable이 false면 error를 먼저 고치세요. 실제 DB에서 실행한 결과는 아닙니다.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), dialect: str('데이터베이스 종류 (기본: ERD 설정값)', { enum: ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'] }) }, required: ['erd_id'] }, annotations: { readOnlyHint: true } },
+  { name: 'sync_foreign_keys', title: '참조키 맞추기', description: '외래키 컬럼의 논리명과 타입이 참조하는 부모 PK와 다른 곳을 찾아 맞춥니다. apply가 없거나 false면 바뀔 목록만 보여 줍니다(먼저 학생에게 보여 주세요). 부모 PK와 컬럼 이름이 다른 외래키(START_NODE_ID처럼 역할을 나타내는 이름)는 기본으로 빼고, columns에 "테이블.컬럼"으로 고르면 포함합니다. 설명·NOT NULL·UNIQUE·자동 증가는 바꾸지 않습니다.',
+    inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), apply: { type: 'boolean', description: 'true면 실제로 바꿈 (기본 false: 미리보기)' }, include_roles: { type: 'boolean', description: '역할 이름인 외래키도 목록에 보이기' }, columns: { type: 'array', items: { type: 'string' }, description: '선택: 맞출 외래키 "테이블.컬럼" 목록' } }, required: ['erd_id'] },
+    annotations: { destructiveHint: true } },
   { name: 'export_code', title: '다른 형식으로 내보내기', description: 'ERD를 MongoDB($jsonSchema 검증이 있는 mongosh 스크립트), Mongoose 모델, MongoDB 예시 문서, TypeScript 타입으로 만듭니다. SQL은 export_sql을 쓰세요.',
     inputSchema: { type: 'object', properties: { erd_id: str('ERD id'), format: str('형식', { enum: FORMATS }) }, required: ['erd_id', 'format'] }, annotations: { readOnlyHint: true } },
   { name: 'list_snapshots', title: '스냅샷 목록', description: 'ERD의 스냅샷(저장해 둔 상태) 목록입니다. AI가 바꾸기 직전 상태는 made_by_ai로 표시됩니다.',
@@ -136,6 +141,7 @@ async function callTool(server, key, name, a = {}) {
       content.push({ type: 'text', text: JSON.stringify({ erd_id: a.erd_id, name: e.d.name, ...check }, null, 1) });
       return { content };
     }
+    case 'sync_foreign_keys': return text(await syncForeignKeys(server, s, a.erd_id, a));
     case 'validate_sql': return text(validateSql(await loadErd(server, s, a.erd_id), a.erd_id, a.dialect));
     case 'review_erd': return text(review(await loadErd(server, s, a.erd_id), a.erd_id));
     case 'export_code': return text(exportCode(await loadErd(server, s, a.erd_id), a.format));

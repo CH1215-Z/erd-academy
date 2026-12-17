@@ -6,6 +6,8 @@ import { cleanConstraints, attachImported, importedFkName, newCheck, newUnique, 
 import { itemsOf, setItem, parseKey } from '../model.js';
 import { TABLE_COLORS } from '../colors.js';
 import { layout } from './erd-view.js';
+import { untangle } from '../untangle.js';
+import { followKeyName } from '../fkSync.js';
 
 export const teamKey = (name) => 't' + Array.from(new TextEncoder().encode(name.trim().toLowerCase()))
   .map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 120);
@@ -392,7 +394,13 @@ export function applyOps(d, ops) {
         t.columns.splice(after, 0, c);
         break;
       }
-      case 'update_column': colFields(needCol(needTable(d, o.table), o.column), o); break;
+      case 'update_column': {
+        const t = needTable(d, o.table), c = needCol(t, o.column);
+        const old = c.logical;
+        colFields(c, o);
+        if (c.pk && o.logical != null) followKeyName(d, t, c, old);
+        break;
+      }
       case 'remove_column': {
         const t = needTable(d, o.table), c = needCol(t, o.column);
         if (d.relations.some((r) => r.cols.some((p) => p.parent === c.id || p.child === c.id))) fail(`${t.physical}.${c.physical}은(는) 관계에 쓰이고 있어요. 먼저 remove_relation을 하세요.`);
@@ -402,6 +410,7 @@ export function applyOps(d, ops) {
       case 'set_relation': case 'remove_relation': {
         const r = findRelation(d, o);
         if (o.op === 'remove_relation') { d.relations = d.relations.filter((x) => x !== r); break; }
+        if (o.keep_names != null) { if (o.keep_names) r.keepNames = true; else delete r.keepNames; }
         if (o.name !== undefined) { const n = String(o.name || '').trim(); if (n && !/^[A-Za-z_][\w$#]*$/.test(n)) fail('제약조건 이름은 영문자로 시작하고 영문자·숫자·_만 쓸 수 있어요.'); if (n) r.name = n; else delete r.name; }
         if (o.identifying != null) r.identifying = !!o.identifying;
         if (o.cardinality != null) { if (!CARDS.includes(o.cardinality)) fail(`cardinality는 ${CARDS.join(', ')} 중 하나예요.`); r.card = o.cardinality; }
@@ -516,6 +525,14 @@ export function applyOps(d, ops) {
         place(d, list);
         break;
       }
+      case 'untangle': {
+        // tables trade places where they fit, while that lowers crossing lines
+        const ids = Array.isArray(o.tables) && o.tables.length ? new Set(o.tables.map((n) => needTable(d, n).id)) : null;
+        const res = untangle(d, layout(d), { ids, budget: 2500 });
+        for (const [id, p] of Object.entries(res.moves)) { const t = d.tables.find((x) => x.id === id); t.x = p.x; t.y = p.y; }
+        o._label = `untangle: 관계선 교차 ${res.before.crossings} → ${res.after.crossings}, 테이블 위를 지나는 선 ${res.before.through} → ${res.after.through}, 옮긴 테이블 ${Object.keys(res.moves).length}개`;
+        break;
+      }
       case 'add_memo': d.memos.push({ id: uid('m'), x: o.x != null ? num(o.x, 'x') : 40, y: o.y != null ? num(o.y, 'y') : bottomOf(d, new Set()) + 60,
         w: 260, h: 140, color: o.color != null ? memoColor(o.color) : 'yellow', text: String(o.text || '') }); break;
       case 'update_memo': {
@@ -589,9 +606,17 @@ export function applyOps(d, ops) {
       case 'set_dialect': if (!DIALECTS.includes(o.dialect)) fail(`dialect는 ${DIALECTS.join(', ')} 중 하나예요.`); d.settings.dialect = o.dialect; break;
       default: fail(`모르는 op: ${o.op}`);
     }
-    done.push(o.op);
+    done.push(o._label || o.op);
   }
   for (const t of d.tables) if (t.checks || t.uniques || t.indexes) cleanConstraints(t);
+  // as in the editor: a foreign key holds the parent key's values, so it takes the key's type
+  for (const r of d.relations) {
+    const p = d.tables.find((t) => t.id === r.from), c = d.tables.find((t) => t.id === r.to);
+    for (const pair of r.cols) {
+      const pc = p?.columns.find((x) => x.id === pair.parent), cc = c?.columns.find((x) => x.id === pair.child);
+      if (pc && cc && cc !== pc) { cc.type = pc.type; cc.domainId = pc.domainId || ''; }
+    }
+  }
   return done;
 }
 

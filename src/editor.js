@@ -7,6 +7,8 @@ import {
 } from './render.js';
 import { exportSql, importSql, mapType } from './sql.js';
 import { checkSchema, checkSummary } from './schemaCheck.js';
+import { untangle, lineStats } from './untangle.js';
+import { fkSyncPlan, applyFkSync, followKeyName } from './fkSync.js';
 import { cleanConstraints, remapConstraints, attachImported, importedFkName, newCheck, newUnique, newIndex, constraintNames, checkColumns } from './constraints.js';
 import { zip, tableWorkbook, typescript, diagramPng } from './exporters.js';
 import { mongoShell, mongoose, mongoExamples } from './mongo.js';
@@ -36,6 +38,12 @@ let D;
 let viewport = { zoom: 1, x: 40, y: 40 };
 let sel = { type: null, ids: [] };
 let tool = 'select';
+// how this person looks at the diagram (kept in this browser, not part of the diagram)
+const pref = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
+let colMode = pref('erd:colMode', 'all');        // all | keys | none
+let hideRels = pref('erd:hideRels', '0') === '1';
+let focusRel = pref('erd:focusRel', '1') === '1';
 let identMode = false;
 let editLock = false; // view-only switch for this tab; not saved, so a reload unlocks
 let pendingParent = null;
@@ -697,6 +705,7 @@ function renderLeft() {
   <button class="lt" data-view="both" title="논리명 + 물리명 (Q)">${ICON.both}</button>
   <button class="lt" data-view="logical" title="논리명만 (W)">${ICON.L}</button>
   <button class="lt" data-view="physical" title="물리명만 (E)">${ICON.P}</button>
+  <button class="lt" data-cmd="viewmenu" title="보기: 컬럼(전체·PK/FK만·테이블명만), 관계선, 관계 강조"><span class="material-icons">visibility</span></button>
   <div class="lgroup"><button class="lt sm" data-ident="1" title="식별 관계 (자식의 기본키에 부모 키 포함, 실선)">${ICON.ident}</button><button class="lt sm" data-ident="0" title="비식별 관계 (점선)">${ICON.nonident}</button></div>
 `;
   } else {
@@ -806,7 +815,7 @@ function renderCanvas() {
   const back = isContainer;
   $('nodes').innerHTML = D.shapes.filter(back).map((x) => shapeHtml(x, { selected: ssel.has(x.id) })).join('')
     + D.shapes.filter((x) => !back(x)).map((x) => shapeHtml(x, { selected: ssel.has(x.id) })).join('')
-    + D.tables.map((t) => tableHtml(D, t, { selected: tsel.has(t.id), fks })).join('')
+    + D.tables.map((t) => tableHtml(D, t, { selected: tsel.has(t.id), fks, colMode })).join('')
     + D.memos.map((m) => memoHtml(m, msel.has(m.id))).join('');
   if (pendingFrom) $('nodes').querySelector(`[data-shape="${CSS.escape(pendingFrom.id)}"]`)?.classList.add('pending');
   if (pendingParent) $('nodes').querySelector(`[data-id="${CSS.escape(pendingParent)}"]`)?.classList.add('pending');
@@ -823,6 +832,66 @@ function renderCanvas() {
   renderBadges();
   renderTableTools();
   applyHover();
+  applyFocus();
+}
+
+// the view menu next to the left bar's eye button
+function viewMenu(anchor) {
+  const old = document.querySelector('.view-pop');
+  if (old) { old.remove(); return; }
+  const pop = document.createElement('div');
+  pop.className = 'view-pop';
+  const draw = () => {
+    const opt = (k, l) => `<button class="vp-b${colMode === k ? ' on' : ''}" data-vcol="${k}">${l}</button>`;
+    pop.innerHTML = `<div class="vp-l">컬럼</div><div class="vp-row">${opt('all', '전체')}${opt('keys', 'PK/FK만')}${opt('none', '테이블명만')}</div>
+      <label class="chk"><input type="checkbox" data-vrel${hideRels ? '' : ' checked'}> 관계선 보이기</label>
+      <label class="chk"><input type="checkbox" data-vfocus${focusRel ? ' checked' : ''}> 테이블을 고르면 부모·자식 강조</label>`;
+  };
+  draw();
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = `${r.right + 8}px`;
+  pop.style.top = `${Math.min(r.top, innerHeight - 170)}px`;
+  document.body.appendChild(pop);
+  pop.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-vcol]');
+    if (b) { colMode = b.dataset.vcol; setPref('erd:colMode', colMode); renderCanvas(); draw(); }
+  });
+  pop.addEventListener('change', (e) => {
+    if (e.target.matches('[data-vrel]')) { hideRels = !e.target.checked; setPref('erd:hideRels', hideRels ? '1' : '0'); }
+    if (e.target.matches('[data-vfocus]')) { focusRel = e.target.checked; setPref('erd:focusRel', focusRel ? '1' : '0'); }
+    renderCanvas();
+  });
+  setTimeout(() => document.addEventListener('pointerdown', function off(e) {
+    if (pop.contains(e.target) || anchor.contains(e.target)) return;
+    pop.remove(); document.removeEventListener('pointerdown', off);
+  }), 0);
+}
+
+// one selected table: its parents and children stand out, everything else steps back
+function applyFocus() {
+  const world = $('world');
+  world.classList.toggle('rels-hidden', hideRels);
+  const tid = focusRel && sel.type === 'table' && sel.ids.length === 1 ? sel.ids[0] : null;
+  const rels = tid ? D.relations.filter((r) => r.from === tid || r.to === tid) : [];
+  const on = !!tid && rels.length > 0;
+  world.classList.toggle('focus-on', on);
+  document.querySelector('.focus-legend')?.remove();
+  if (!on) {
+    $('nodes').querySelectorAll('.f-parent, .f-child, .f-dim').forEach((el) => el.classList.remove('f-parent', 'f-child', 'f-dim'));
+    $('rels').querySelectorAll('.rel.f-dim').forEach((el) => el.classList.remove('f-dim'));
+    return;
+  }
+  const parents = new Set(rels.filter((r) => r.to === tid && r.from !== tid).map((r) => r.from));
+  const children = new Set(rels.filter((r) => r.from === tid && r.to !== tid).map((r) => r.to));
+  $('nodes').querySelectorAll('.erd-table').forEach((el) => {
+    const id = el.dataset.id;
+    el.classList.toggle('f-parent', parents.has(id));
+    el.classList.toggle('f-child', children.has(id));
+    el.classList.toggle('f-dim', id !== tid && !parents.has(id) && !children.has(id));
+  });
+  const mine = new Set(rels.map((r) => r.id));
+  $('rels').querySelectorAll('.rel[data-rel]').forEach((el) => el.classList.toggle('f-dim', !mine.has(el.dataset.rel)));
+  $('canvas').insertAdjacentHTML('beforeend', `<div class="focus-legend"><span><i style="background:#f0b429"></i>부모 ${parents.size}</span><span><i style="background:#4cc38a"></i>자식 ${children.size}</span><span class="muted">관계없는 테이블은 흐리게</span></div>`);
 }
 
 function drawRels() {
@@ -861,6 +930,7 @@ function applyTransform() {
 function updateToolButtons() {
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === tool));
   document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === D.view));
+  document.querySelector('[data-cmd=viewmenu]')?.classList.toggle('on', colMode !== 'all' || hideRels);
   document.querySelectorAll('[data-ident]').forEach((b) => b.classList.toggle('on', (b.dataset.ident === '1') === identMode));
   document.querySelector('[data-cmd=seqNumbers]')?.classList.toggle('on', D.seqNumbers !== false);
   $('btnGrid').classList.toggle('on', !!D.settings.grid);
@@ -1055,6 +1125,7 @@ function select(type, ids, additive = false) {
     $('rels').querySelectorAll('.lnk').forEach((el) => el.classList.toggle('sel', ls.has(el.dataset.link)));
     $('rels').querySelectorAll('.msg').forEach((el) => el.classList.toggle('sel', gs.has(el.dataset.msg)));
   }
+  applyFocus();
   renderPanel();
   // the properties panel only takes room while something is selected (desktop); a cleared selection closes it everywhere
   if (!sel.type && panelView === 'auto') document.body.classList.remove('panel-open');
@@ -2205,7 +2276,13 @@ function inlineEdit(tid, cell, typed) {
         const tt = tableById(tid);
         if (!tt) return;
         if (f.startsWith('t.')) tt[f.slice(2)] = v;
-        else { const cc = tt.columns.find((x) => x.id === colId); if (cc) cc[f] = v; }
+        else {
+          const cc = tt.columns.find((x) => x.id === colId);
+          if (!cc) return;
+          const old = cc.logical;
+          cc[f] = v;
+          if (f === 'logical' && cc.pk) followKeyName(D, tt, cc, old);
+        }
       });
       return true;
     },
@@ -2544,6 +2621,7 @@ function panelRel(r) {
   </div>
   <p class="muted">${r.mongo === 'embed' ? `<b>${esc(c.physical)}</b>가 <b>${esc(p.physical)}</b> 문서 안에 ${['z-1', 'o-1', '1'].includes(r.card) ? '하위 문서' : '배열'}로 들어가고, 따로 컬렉션을 만들지 않습니다.` : `<b>${esc(c.physical)}</b>.${esc(r.cols.map((x) => c.columns.find((k) => k.id === x.child)?.physical).filter(Boolean).join(', ') || '외래키')} 필드가 <b>${esc(p.physical)}</b> 문서를 가리킵니다.`}</p>
   <div class="lbl">외래키 컬럼</div><ul class="plain">${pairs || '<li class="muted">부모 테이블에 기본키가 없습니다.</li>'}</ul>
+  <label class="chk"><input type="checkbox" data-k="r.keepNames"${r.keepNames ? ' checked' : ''}> 외래키 논리명을 부모 PK에 맞추지 않음 (역할 이름)</label>
   <label>제약조건 이름<input data-k="r.name" value="${esc(r.name || '')}" class="mono" placeholder="${esc(constraintNames(D, D.settings?.dialect || 'mysql').fk.get(r.id) || '')}" title="비우면 자식 테이블과 외래키 컬럼 이름으로 지어집니다"></label>
   <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>관계 삭제</button></div>
 </div>`;
@@ -3138,6 +3216,7 @@ function applyField(el) {
     else x[f] = val;
   } else if (k.startsWith('l.')) { const l = D.links.find((y) => y.id === sel.ids[0]); if (l) l[k.slice(2)] = val; }
   else if (k.startsWith('g.')) { const m = D.msgs.find((y) => y.id === sel.ids[0]); if (m) m[k.slice(2)] = val; }
+  else if (k === 'r.keepNames') { const r = D.relations.find((y) => y.id === sel.ids[0]); if (r) { if (val) r.keepNames = true; else delete r.keepNames; } }
   else if (k === 'r.name') { const r = D.relations.find((y) => y.id === sel.ids[0]); if (r) { const n = String(val).trim(); if (n) r.name = n; else delete r.name; } }
   else if (/^[kux]\./.test(k) && t) {
     const list = { k: t.checks, u: t.uniques, x: t.indexes }[k[0]] || [];
@@ -3150,8 +3229,10 @@ function applyField(el) {
     const c = t.columns.find((x) => x.id === el.dataset.col);
     if (!c) return;
     const f = k.slice(2);
+    const old = c.logical;
     if (f === 'pk') setColumnKey(t, c, val);
     else c[f] = val;
+    if (f === 'logical' && c.pk) followKeyName(D, t, c, old);
     if (f === 'domainId' && val) { const d = D.domains.find((x) => x.id === val); if (d) { c.type = d.type; if (!c.def && d.def) c.def = d.def; } }
   }
 }
@@ -4056,6 +4137,7 @@ function settingsDialog() {
   <p class="muted">이 다이어그램 id: <span class="mono">${esc(DIAGRAM_ID)}</span></p>
   <div class="row-btns">
     <button class="btn" id="stCmt2Log" title="주석이 있는 컬럼의 논리명을 그 주석으로 바꿉니다"><span class="material-icons">subtitles</span>모든 테이블의 주석을 논리명으로</button>
+    <button class="btn" id="stFkSync" title="외래키 컬럼의 논리명과 타입을 참조하는 PK에 맞춥니다"><span class="material-icons">sync_alt</span>참조키 맞추기</button>
     ${getSample(DIAGRAM_ID) ? '<button class="btn" id="stReset"><span class="material-icons">restart_alt</span>예제로 되돌리기</button>' : ''}
     ${team.shared ? '' : '<button class="btn danger" id="stDelete"><span class="material-icons">delete_outline</span>이 브라우저에서 삭제</button>'}
     <button class="btn" data-close><span class="material-icons">close</span>취소</button>
@@ -4105,6 +4187,7 @@ function settingsDialog() {
     else if (share === 'private' && team.shared) { team.leaveShared?.(); toast('내 브라우저 다이어그램으로 돌아왔어요. 팀에 올린 사본은 팀 목록에 남아 있어요.', 4000); }
   });
   body.querySelector('#stCmt2Log').addEventListener('click', () => { closeModal(); commentsToLogical(D.tables); });
+  body.querySelector('#stFkSync').addEventListener('click', () => { closeModal(); fkSyncDialog(); });
   body.querySelector('#stReset')?.addEventListener('click', () => {
     const before = snap();
     D = ensureShape(getSample(DIAGRAM_ID));
@@ -4158,9 +4241,60 @@ const LAYOUTS = [
 ];
 function arrange() {
   if (!D.tables.length) { toast('정렬할 테이블이 없어요.'); return; }
-  const body = modal('자동 정렬', `<div class="lay-grid">${LAYOUTS.map(([k, ic, n]) => `<button class="lay-b" data-lay="${k}"><span class="material-icons">${ic}</span>${n}</button>`).join('')}</div>
+  const now = D.relations.length ? lineStats(D, rects) : null;
+  const body = modal('자동 정렬', `${now ? `<div class="untangle-box">
+    <button class="btn primary" data-untangle><span class="material-icons">cable</span>관계선 교차 줄이기</button>
+    <span class="muted">지금 교차 <b>${now.crossings}</b>곳${now.through ? ` · 테이블 위를 지나는 선 <b>${now.through}</b>개` : ''}. 배치는 그대로 두고, 들어갈 자리가 맞는 테이블끼리만 자리를 바꿉니다.</span></div>` : ''}
+  <div class="lay-grid">${LAYOUTS.map(([k, ic, n]) => `<button class="lay-b" data-lay="${k}"><span class="material-icons">${ic}</span>${n}</button>`).join('')}</div>
   <p class="muted">선택한 테이블이 2개 이상이면 그 테이블만, 아니면 전체를 정렬합니다. 실행 취소(Ctrl+Z)로 되돌릴 수 있어요.</p>`);
-  body.addEventListener('click', (e) => { const b = e.target.closest('[data-lay]'); if (b) { closeModal(); layoutTables(b.dataset.lay); } });
+  body.addEventListener('click', (e) => {
+    if (e.target.closest('[data-untangle]')) { closeModal(); untangleTables(); return; }
+    const b = e.target.closest('[data-lay]'); if (b) { closeModal(); layoutTables(b.dataset.lay); }
+  });
+}
+// foreign keys whose logical name or type no longer matches the key they copy: see, choose, apply
+function fkSyncDialog() {
+  let roles = false;
+  const body = modal('참조키 맞추기', '<div id="fsBody"></div>', { wide: true });
+  const draw = () => {
+    const plan = fkSyncPlan(D, { roles });
+    const kept = D.relations.filter((r) => r.keepNames).length;
+    const row = (it, i) => `<tr class="${it.role ? 'role' : ''}">
+      <td><input type="checkbox" data-i="${i}"${it.on ? ' checked' : ''}${it.kept ? ' disabled' : ''} aria-label="${esc(it.table)}.${esc(it.column)} 맞추기"></td>
+      <td class="mono">${esc(it.table)}.${esc(it.column)}</td>
+      <td>${it.field === 'type' ? '타입' : '논리명'}${it.role ? ' <small class="muted">역할 이름</small>' : ''}${it.kept ? ' <small class="muted">제외된 관계</small>' : ''}</td>
+      <td><s>${esc(it.from || '')}</s> → <b>${esc(it.to)}</b></td>
+      <td class="mono muted">${esc(it.parent)}</td></tr>`;
+    body.querySelector('#fsBody').innerHTML = `
+      <p class="muted">외래키 컬럼의 논리명과 타입을 참조하는 부모 PK에 맞춥니다. 이름이 부모 PK와 다른 컬럼(예: START_NODE_ID, END_NODE_ID → NODE_ID)은 역할을 나타내는 이름이라 기본으로 빼 둡니다. 설명(주석)과 NOT NULL·UNIQUE·자동 증가는 바꾸지 않아요.</p>
+      <label class="chk"><input type="checkbox" id="fsRoles"${roles ? ' checked' : ''}> 역할 이름인 컬럼도 보기</label>
+      ${plan.length ? `<table class="fs-tbl"><thead><tr><th></th><th>외래키</th><th>항목</th><th>바뀌는 값</th><th>참조하는 PK</th></tr></thead><tbody>${plan.map(row).join('')}</tbody></table>`
+        : '<p><span class="material-icons" style="vertical-align:-5px;color:#4cc38a">check_circle</span> 맞출 곳이 없어요.</p>'}
+      ${kept ? `<p class="muted">논리명을 맞추지 않도록 정한 관계 ${kept}개는 관계 속성에서 바꿀 수 있어요.</p>` : ''}
+      <div class="row-btns"><button class="btn" data-close>닫기</button>${plan.length ? '<button class="btn primary" id="fsGo"><span class="material-icons">sync_alt</span>고른 것 맞추기</button>' : ''}</div>`;
+    body.querySelector('#fsRoles').onchange = (e) => { roles = e.target.checked; draw(); };
+    const go = body.querySelector('#fsGo');
+    if (go) go.onclick = () => {
+      const pick = plan.filter((_, i) => body.querySelector(`[data-i="${i}"]`)?.checked);
+      if (!pick.length) { toast('맞출 항목을 고르세요.'); return; }
+      let n = 0;
+      mutate('Sync foreign keys', () => { n = applyFkSync(D, pick); });
+      closeModal();
+      toast(`외래키 ${n}곳을 부모 PK에 맞췄어요. Ctrl+Z로 되돌릴 수 있어요.`, 3500);
+    };
+  };
+  draw();
+}
+
+function untangleTables() {
+  if (editLock) { lockedToast(); return; }
+  const pick = sel.type === 'table' && sel.ids.length > 1 ? new Set(sel.ids) : null;
+  const res = untangle(D, rects, { ids: pick, budget: 2000 });
+  const n = Object.keys(res.moves).length;
+  if (!n) { toast(`자리를 바꿔서 더 줄일 수 있는 곳을 찾지 못했어요 (교차 ${res.before.crossings}곳).`, 3500); return; }
+  mutate('Untangle relations', () => { for (const [id, p] of Object.entries(res.moves)) { const t = tableById(id); if (t) { t.x = p.x; t.y = p.y; } } });
+  const after = lineStats(D, rects);
+  toast(`관계선 교차 ${res.before.crossings} → ${after.crossings}곳${res.before.through || after.through ? `, 테이블 위를 지나는 선 ${res.before.through} → ${after.through}개` : ''} (테이블 ${n}개 이동, Ctrl+Z로 되돌리기)`, 5000);
 }
 function layoutTables(mode) {
   const pick = sel.type === 'table' && sel.ids.length > 1 ? new Set(sel.ids) : null;
@@ -4340,6 +4474,10 @@ function runCmd(cmd) {
     case 'palette': paletteMenu(); break;
     case 'moreShapes': moreShapesMenu(document.querySelector('.more-btn')); break;
     case 'search': searchDialog(); break;
+    case 'viewmenu': viewMenu(document.querySelector('[data-cmd=viewmenu]')); break;
+    case 'colmode': colMode = { all: 'keys', keys: 'none', none: 'all' }[colMode] || 'all'; setPref('erd:colMode', colMode); renderCanvas(); toast({ all: '모든 컬럼을 보여요.', keys: 'PK와 FK 컬럼만 보여요.', none: '테이블 이름만 보여요.' }[colMode]); break;
+    case 'hiderels': hideRels = !hideRels; setPref('erd:hideRels', hideRels ? '1' : '0'); renderCanvas(); toast(hideRels ? '관계선을 숨겼어요.' : '관계선을 다시 보여요.'); break;
+    case 'focusrel': focusRel = !focusRel; setPref('erd:focusRel', focusRel ? '1' : '0'); renderCanvas(); toast(focusRel ? '테이블을 고르면 부모·자식이 강조돼요.' : '관계 강조를 껐어요.'); break;
     case 'menu': $('edMenu').classList.toggle('open'); break;
     case 'panel': document.body.classList.toggle('panel-open'); break;
     case 'closepanel': document.body.classList.remove('panel-open'); break;

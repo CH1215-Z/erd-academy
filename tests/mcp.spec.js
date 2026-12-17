@@ -70,7 +70,7 @@ test('handshake and tool list follow the MCP shape', async () => {
   const note = await handler(new Request('https://x/erd-mcp/' + KEY, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) }));
   expect(note.status).toBe(202);
   const list = await call(handler, 'tools/list', {});
-  expect(list.result.tools.map((t) => t.name)).toEqual(['list_erds', 'get_erd', 'export_sql', 'create_erd', 'import_sql', 'edit_erd', 'view_erd', 'review_erd', 'validate_sql', 'export_code',
+  expect(list.result.tools.map((t) => t.name)).toEqual(['list_erds', 'get_erd', 'export_sql', 'create_erd', 'import_sql', 'edit_erd', 'view_erd', 'review_erd', 'validate_sql', 'sync_foreign_keys', 'export_code',
     'list_snapshots', 'save_snapshot', 'restore_snapshot', 'get_history', 'list_comments', 'add_comment', 'resolve_comment', 'copy_erd', 'delete_erd']);
   const unknown = await call(handler, 'nope', {});
   expect(unknown.error.code).toBe(-32601);
@@ -471,4 +471,38 @@ test('an ERD written by the AI opens in the editor with its tables and relation'
   await expect(page.locator('#panelBody')).toContainText('홍길동 · AI');
   await page.click('[data-panel=comments]');
   await expect(page.locator('#panelBody')).toContainText('AI가 남긴 의견');
+});
+
+test('untangle swaps tables to cut crossings, and foreign keys follow their parent key', async () => {
+  const { handler } = fakeServer();
+  const id = (await tool(handler, 'create_erd', { name: '맞추기', sql: SQL })).data.erd_id;
+  // a role name (two keys to one table) stays out unless asked for
+  const set = await tool(handler, 'edit_erd', { erd_id: id, operations: [
+    { op: 'update_column', table: 'member', column: 'member_id', logical: '회원 번호' },
+    { op: 'update_column', table: 'orders', column: 'member_id', logical: '주문자' },
+    { op: 'add_relation', parent: 'member', child: 'orders', columns: ['referrer_id'] },
+    { op: 'update_column', table: 'orders', column: 'referrer_id', logical: '추천인' },
+    { op: 'untangle' },
+  ] });
+  expect(set.error).toBe(false);
+  expect(set.text).toMatch(/교차/);
+  const pre = await tool(handler, 'sync_foreign_keys', { erd_id: id });
+  expect(pre.data.apply).toBe(false);
+  expect(pre.data.would_change).toEqual([{ column: 'orders.member_id', field: 'logical', from: '주문자', to: '회원 번호', parent: 'member.member_id' }]);
+  expect(pre.data.not_chosen.map((x) => x.column)).toContain('orders.referrer_id');
+  const done = await tool(handler, 'sync_foreign_keys', { erd_id: id, apply: true });
+  expect(done.data.changed).toBe(1);
+  let erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  const col = (t, c) => erd.tables.find((x) => x.name === t).columns.find((x) => x.name === c);
+  expect(col('orders', 'member_id').logical).toBe('회원 번호');
+  expect(col('orders', 'referrer_id').logical).toBe('추천인');
+  // renaming the parent key carries over to the child with the same name, not to the role name
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_column', table: 'member', column: 'member_id', logical: '회원 ID' }] });
+  erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect(col('orders', 'member_id').logical).toBe('회원 ID');
+  expect(col('orders', 'referrer_id').logical).toBe('추천인');
+  // a parent type change reaches every key column
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_column', table: 'member', column: 'member_id', type: 'INT' }] });
+  erd = (await tool(handler, 'get_erd', { erd_id: id })).data;
+  expect([col('orders', 'member_id').type, col('orders', 'referrer_id').type]).toEqual(['INT', 'INT']);
 });

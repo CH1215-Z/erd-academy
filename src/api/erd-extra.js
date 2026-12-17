@@ -10,6 +10,7 @@ import { fail, blank, needTable, loadErd, saveErd, createErd } from './erd-api.j
 import { checkSchema, checkSummary } from '../schemaCheck.js';
 import { exportSql } from '../sql.js';
 import { constraintNames } from '../constraints.js';
+import { fkSyncPlan, applyFkSync } from '../fkSync.js';
 const DIALECTS_ALL = ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'];
 
 const rid = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -224,6 +225,21 @@ export function validateSql(e, id, dialect) {
     foreign_keys: d.relations.map((r) => N.fk.get(r.id)).filter(Boolean),
     note: '정적 검사예요. 실제 데이터베이스에서 실행해 본 결과는 아니에요.',
   };
+}
+
+// foreign keys that no longer match the key they copy; with apply, fix the chosen ones
+export async function syncForeignKeys(server, s, id, { apply = false, include_roles = false, columns = null } = {}) {
+  const e = await loadErd(server, s, id);
+  const plan = fkSyncPlan(e.d, { roles: true });
+  const want = Array.isArray(columns) && columns.length ? new Set(columns.map((x) => String(x).toLowerCase())) : null;
+  const pick = plan.filter((it) => !it.kept && (want ? want.has(`${it.table}.${it.column}`.toLowerCase()) || want.has(it.column.toLowerCase()) : it.on || (include_roles && it.role)));
+  const view = (it) => ({ column: `${it.table}.${it.column}`, field: it.field, from: it.from, to: it.to, parent: it.parent, ...(it.role ? { role_name: true } : {}), ...(it.kept ? { excluded_relation: true } : {}) });
+  if (!apply) return { erd_id: id, apply: false, would_change: pick.map(view), not_chosen: plan.filter((it) => !pick.includes(it)).map(view),
+    note: '역할 이름(부모 PK와 컬럼 이름이 다른 외래키)은 기본으로 빼요. 바꾸려면 columns에 "테이블.컬럼"을 주세요. apply: true로 실행합니다.' };
+  if (!pick.length) return { erd_id: id, changed: 0 };
+  const pre = JSON.stringify(e.d);
+  const n = applyFkSync(e.d, pick);
+  return { erd_id: id, changed: n, items: pick.map(view), saved: await commit(server, s, e, pre, 'AI 참조키 맞추기') };
 }
 
 export async function copyErd(server, s, id, to, name) {

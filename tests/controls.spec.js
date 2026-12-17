@@ -43,7 +43,7 @@ async function dragTo(page, handle, row, offset = 0) {
 
 test('click left tools, pan, range, frame, memo and view switches', async ({page}) => {
   const left = page.locator('#leftbar');
-  await expect(left.locator('button')).toHaveCount(22);
+  await expect(left.locator('button')).toHaveCount(23);
   for (const key of ['shapes','seq','flow','uml']) {
     const b = left.locator('[data-sub='+key+']');
     await b.click();

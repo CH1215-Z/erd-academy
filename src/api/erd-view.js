@@ -137,13 +137,13 @@ ${tables.map((t) => tableSvg(d, t, rects[t.id], fks)).join('')}
 }
 
 // ---------------------------------------------------------------- layout check in words
-const overlap = (a, b, pad = 0) => a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad;
-function segCross(p1, p2, p3, p4) {
+export const overlap = (a, b, pad = 0) => a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad;
+export function segCross(p1, p2, p3, p4) {
   const d = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
   const d1 = d(p3, p4, p1), d2 = d(p3, p4, p2), d3 = d(p1, p2, p3), d4 = d(p1, p2, p4);
   return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
 }
-function segThroughBox(a, b, r) {
+export function segThroughBox(a, b, r) {
   const inset = { x: r.x + 2, y: r.y + 2, w: r.w - 4, h: r.h - 4 };
   const inside = (p) => p[0] > inset.x && p[0] < inset.x + inset.w && p[1] > inset.y && p[1] < inset.y + inset.h;
   if (inside(a) || inside(b)) return true;

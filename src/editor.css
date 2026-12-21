@@ -896,3 +896,12 @@ textarea.code { width: 100%; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Men
 .keys-grid dt { white-space: nowrap; }
 .keys-grid dd { margin: 0; color: #cfd3da; }
 .keys-grid kbd { display: inline-block; min-width: 16px; padding: 1px 5px; border: 1px solid #ffffff33; border-bottom-width: 2px; border-radius: 4px; background: #ffffff0d; font: 11px ui-monospace, monospace; text-align: center; }
+
+/* another group's ERD: no printing, and no text selection on the canvas */
+.no-copy-note { display: flex; gap: 6px; align-items: center; }
+.no-copy-note .material-icons { font-size: 18px; }
+@media print {
+  body.no-copy > * { display: none !important; }
+  body.no-copy::before { content: '다른 조 ERD는 인쇄할 수 없어요.'; display: block; padding: 40px; font: 20px sans-serif; color: #000; }
+}
+body.no-copy #canvas, body.no-copy #canvas * { user-select: none; -webkit-user-select: none; }

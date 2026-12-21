@@ -184,6 +184,15 @@ test('a group ERD is made in the group and opens from the group list', async ({ 
   await page.click('[data-cmd=export]');
   await expect(page.locator('.toast').last()).toContainText('복사하거나 내보낼 수 없어요');
   await expect(page.locator('.modal')).toHaveCount(0);
+  // no INSERT script to take away, no text copied with the mouse, no printing
+  await page.click('[data-cmd=study]');
+  await page.click('[data-st=dummy]');
+  await expect(page.locator('#stBody')).toContainText('복사하거나 내보낼 수 없어요');
+  await expect(page.locator('#dmGo')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('body')).toHaveClass(/no-copy/);
+  const blocked = await page.evaluate(() => { const e = new Event('copy', { bubbles: true, cancelable: true }); document.querySelector('#canvas').dispatchEvent(e); return e.defaultPrevented; });
+  expect(blocked).toBe(true);
   await page.click('[data-cmd=gallery]');
   await expect(page.locator('.gl-card').filter({ hasText: '조 과제' })).toBeVisible();
   await expect(page.locator('[data-gl=copy]')).toHaveCount(0);

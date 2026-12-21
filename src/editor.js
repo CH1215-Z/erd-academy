@@ -947,6 +947,7 @@ function renderGroupBar() {
 }
 
 function renderCanvas() {
+  document.body.classList.toggle('no-copy', !!noCopyWhyNow());
   pruneSelection();
   const tsel = selectedSet('table');
   const msel = selectedSet('memo');
@@ -3760,8 +3761,10 @@ function duplicateTable(t, point) {
 let CLIP = null, pasteCount = 0;
 const CLIP_TAG = 'erd-studio-clip';
 // another group's ERD in the class: look and comment, but no copies or exports
+const noCopyWhyNow = () => (team.shared && team.noCopyWhy) || '';
+const noCopyNote = () => `<p class="muted no-copy-note"><span class="material-icons">lock</span>${esc(noCopyWhyNow())}</p>`;
 function noCopy() {
-  const why = team.shared && team.noCopyWhy;
+  const why = noCopyWhyNow();
   if (why) toast(why, 4000);
   return !!why;
 }
@@ -4642,6 +4645,7 @@ function studyReq(box) {
 }
 
 function studyDummy(box) {
+  if (noCopyWhyNow()) { box.innerHTML = noCopyNote(); return; }
   const dialect = D.settings?.dialect || 'mysql';
   box.innerHTML = !D.tables.length ? '<p class="muted">테이블이 없어요.</p>' : `<p class="muted">부모 테이블부터 INSERT 문을 만들어요. 외래키는 실제로 만든 부모 행을 가리키고, 기본키·UNIQUE는 겹치지 않으며, CHECK의 IN 목록·범위·비교·순서 조건을 지켜요.</p>
     <div class="opts"><label>데이터베이스 <select id="dmDialect">${DIALECTS.map(([v, n]) => `<option value="${v}"${v === dialect ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
@@ -4691,6 +4695,7 @@ function studyLearn(box) {
     const dl = box.querySelector('#lnDialect').value;
     const out = box.querySelector('#lnOut');
     const show = (sql, explain) => {
+      if (sql && noCopyWhyNow()) { sql = ''; explain = [noCopyWhyNow(), ...explain]; }
       out.innerHTML = `${sql ? `<textarea id="lnSql" class="code" readonly rows="${Math.min(18, sql.split('\n').length + 1)}">${esc(sql)}</textarea><div class="row-btns"><button class="btn" id="lnCopy"><span class="material-icons">content_copy</span>복사</button></div>` : ''}
         <ul class="ln-explain">${explain.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
       if (sql) copyBtn(out, { btn: '#lnCopy', ta: '#lnSql' }, 'SQL을 복사했어요.');
@@ -4788,13 +4793,13 @@ function compareDialog(fromId, toId = '__now') {
       <div data-cpane="sql"${tab === 'sql' ? '' : ' hidden'}>
         <div class="opts"><label>데이터베이스 <select id="cmpDialect">${DIALECTS.map(([v, n]) => `<option value="${v}"${v === dialect ? ' selected' : ''}>${n}</option>`).join('')}</select></label></div>
         <p class="muted">이전 버전으로 만든 데이터베이스를 새 버전에 맞추는 SQL이에요. 지우기 → 이름 바꾸기 → 추가 순서로 써 있어요. 실행 전에 백업하고, 끝의 확인 사항을 읽어 보세요.</p>
-        <textarea id="cmpSql" class="code" readonly rows="16">${esc(alterSql(A, B, dialect, x))}</textarea>
-        <div class="row-btns"><button class="btn" id="cmpCopy"><span class="material-icons">content_copy</span>복사</button><button class="btn" id="cmpSave"><span class="material-icons">download</span>.sql 저장</button></div>
+        ${noCopyWhyNow() ? noCopyNote() : `<textarea id="cmpSql" class="code" readonly rows="16">${esc(alterSql(A, B, dialect, x))}</textarea>
+        <div class="row-btns"><button class="btn" id="cmpCopy"><span class="material-icons">content_copy</span>복사</button><button class="btn" id="cmpSave"><span class="material-icons">download</span>.sql 저장</button></div>`}
       </div>`;
     box.querySelectorAll('[data-ctab]').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.ctab; draw(); }));
     box.querySelector('#cmpDialect').onchange = (e) => { dialect = e.target.value; draw(); };
-    box.querySelector('#cmpCopy').onclick = async () => { const ta = box.querySelector('#cmpSql'); try { await navigator.clipboard.writeText(ta.value); } catch { ta.select(); document.execCommand('copy'); } toast('ALTER SQL을 복사했어요.'); };
-    box.querySelector('#cmpSave').onclick = () => download(`${fileBase()}_alter_${dialect}.zip`, zip([{ name: `${fileBase()}_alter_${dialect}.sql`, data: box.querySelector('#cmpSql').value }]));
+    if (box.querySelector('#cmpCopy')) box.querySelector('#cmpCopy').onclick = async () => { const ta = box.querySelector('#cmpSql'); try { await navigator.clipboard.writeText(ta.value); } catch { ta.select(); document.execCommand('copy'); } toast('ALTER SQL을 복사했어요.'); };
+    if (box.querySelector('#cmpSave')) box.querySelector('#cmpSave').onclick = () => download(`${fileBase()}_alter_${dialect}.zip`, zip([{ name: `${fileBase()}_alter_${dialect}.sql`, data: box.querySelector('#cmpSql').value }]));
     box.querySelector('#cmpMark')?.addEventListener('click', () => {
       const tables = new Map(), cols = new Map();
       for (const t of x.tables) {
@@ -5177,6 +5182,20 @@ function wire() {
     else if (k === '-') zoomCenter(1 / 1.2);
   });
   // Ctrl+V: the paste event carries the system clipboard (our copy, or CREATE TABLE SQL from elsewhere)
+  // another group's ERD: text picked with the mouse is not copied either, nor printed
+  // (what you type yourself in a comment or the chat can still be copied)
+  const blockCopy = (e) => {
+    const why = noCopyWhyNow();
+    if (!why) return;
+    const el = document.activeElement;
+    if (el && el.closest?.('#cmtText, #chatIn') && !el.readOnly && !el.disabled) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    toast(why, 4000);
+  };
+  document.addEventListener('copy', blockCopy, true);
+  document.addEventListener('cut', blockCopy, true);
+  window.addEventListener('beforeprint', () => document.body.classList.toggle('no-copy', !!noCopyWhyNow()));
   document.addEventListener('paste', (e) => {
     if (readOnlyNow() || e.target.closest?.('input, textarea, select, [contenteditable]') || $('modalRoot').innerHTML) return;
     const text = e.clipboardData?.getData('text/plain') || '';

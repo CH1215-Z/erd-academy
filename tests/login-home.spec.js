@@ -409,3 +409,74 @@ test('the admin moves a student to another group and changes the role', async ({
   await expect(page.locator('.home-hero p')).toContainText('3조');
   await expect(page.locator('.home-hero .role-badge')).toHaveText('조장');
 });
+
+// ---------------------------------------------------------------- phones
+const fingers = async (page, steps) => {
+  const cdp = await page.context().newCDPSession(page);
+  for (const [type, ...pts] of steps) await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+};
+const zoomOf = (page) => page.locator('#world').evaluate((el) => new DOMMatrix(getComputedStyle(el).transform)).then((m) => ({ x: m.e, y: m.f, zoom: m.a }));
+async function groupErd(page, name) {
+  await login(page, name, '1111', 2);
+  await page.locator('[data-h=new][data-team="2조"]').tap();
+  await page.fill('.ask input', '조 과제');
+  await page.locator('.ask .primary').tap();
+  await expect(page.locator('#teamChipText')).toContainText('2조');
+}
+
+test.describe('phone', () => {
+  test.use({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+
+  test('the menu holds home, AI and notifications, and a first table is readable', async ({ page }) => {
+    await groupErd(page, '이학생');
+    expect((await zoomOf(page)).zoom).toBeGreaterThanOrEqual(0.8);
+    await page.locator('[data-cmd=menu]').tap();
+    await page.locator('#edMenu [data-cmd=notifs]').tap();
+    const box = await page.locator('#notifMenu').boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(360);
+    await page.locator('[data-cmd=menu]').tap();
+    await page.locator('#edMenu [data-cmd=ai]').tap();
+    const radio = await page.locator('.modal [name=aiMode]').first().boundingBox();
+    const text = await page.locator('.modal .ai-opts label').first().boundingBox();
+    expect(text.height).toBeLessThan(40); // the choice and its words share one line
+    expect(radio.width).toBeLessThan(24);
+    // 16px or more, or iPhones zoom the page when the box gets the focus
+    await page.keyboard.press('Escape');
+    await page.locator('[data-panel=comments]').tap();
+    expect(await page.locator('#cmtText').evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
+    await page.locator('.panel-close').tap();
+    await page.locator('[data-cmd=menu]').tap();
+    await page.locator('#edMenu [data-cmd=home]').tap();
+    await expect(page.locator('#hGroup .home-card')).toContainText('조 과제');
+  });
+
+  test('a pinch that starts on a table zooms without moving it; one finger moves a read-only view', async ({ page }) => {
+    await groupErd(page, '이학생');
+    await page.locator('#leftbar [title*="엔티티"]').first().tap();
+    await page.touchscreen.tap(130, 300);
+    await expect(page.locator('.erd-table')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    const at = () => page.locator('.erd-table').evaluate((el) => [el.style.left, el.style.top]);
+    const before = await at(), z0 = (await zoomOf(page)).zoom;
+    const b = await page.locator('.erd-table .t-head').boundingBox();
+    const x = b.x + b.width / 2, y = b.y + b.height / 2;
+    await fingers(page, [['touchStart', [x, y]], ['touchMove', [x + 12, y + 12]], ['touchStart', [x + 12, y + 12], [x + 60, y + 160]],
+      ['touchMove', [x, y - 40], [x + 80, y + 240]], ['touchEnd']]);
+    expect((await zoomOf(page)).zoom).toBeGreaterThan(z0 * 1.2);
+    expect(await at()).toEqual(before);
+    // the first student's ERD, seen from another group
+    await page.locator('[data-cmd=menu]').tap();
+    await page.locator('#edMenu [data-cmd=home]').tap();
+    await page.locator('#hOut').tap();
+    await login(page, '다른조학생', '3333', 3);
+    await page.locator('.home-team[data-team="2조"]').tap();
+    await page.locator('#hGroup .home-card').tap();
+    await expect(page.locator('#savedState')).toContainText('읽기 전용');
+    const v = await zoomOf(page);
+    await fingers(page, [['touchStart', [200, 600]], ['touchMove', [170, 540]], ['touchMove', [150, 500]], ['touchEnd']]);
+    const w = await zoomOf(page);
+    expect(Math.round(w.x - v.x)).toBe(-50);
+    expect(Math.round(w.y - v.y)).toBe(-100);
+  });
+});

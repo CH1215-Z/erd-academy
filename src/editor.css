@@ -905,3 +905,32 @@ textarea.code { width: 100%; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Men
   body.no-copy::before { content: '다른 조 ERD는 인쇄할 수 없어요.'; display: block; padding: 40px; font: 20px sans-serif; color: #000; }
 }
 body.no-copy #canvas, body.no-copy #canvas * { user-select: none; -webkit-user-select: none; }
+
+/* ---------- phones and tablets ---------- */
+.ed-menu { max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); overflow-y: auto; }
+.ed-rbar { overflow-y: auto; scrollbar-width: none; }
+.ed-rbar::-webkit-scrollbar { display: none; }
+.rbar-bottom { flex: none; }
+.modal, .modal.gallery { max-height: calc(100dvh - 32px); }
+.modal.sheet { max-height: 62vh; }
+@media (max-width: 760px) {
+  .ed-top-right { display: none; }
+  .ed-menu-btn { display: inline-flex; }
+  .ed-bottom { overflow-x: auto; scrollbar-width: none; }
+  .ed-bottom::-webkit-scrollbar { display: none; }
+  .ed-bottom > * { flex: none; }
+  .notif-menu { right: 10px; }
+}
+/* fingers: bigger buttons, and 16px text in inputs so iPhones do not zoom the page on focus */
+@media (pointer: coarse) {
+  #leftbar .lt, .lt.sm { width: 34px; height: 34px; }
+  .lgroup { padding: 4px 1px; }
+  .ed-rbar .lt { width: 36px; height: 34px; }
+  .modal header button, .panel-close { min-width: 40px; min-height: 40px; }
+  .modal input:not([type=checkbox], [type=radio]), .modal select, .modal textarea,
+  .ed-panel input:not([type=checkbox], [type=radio]), .ed-panel select, .ed-panel textarea,
+  .title-input, .zoom-in:focus, .inline-edit { font-size: 16px !important; }
+  .inline-edit { min-width: 150px; min-height: 32px; }
+}
+.ed-menu-btn { position: relative; }
+.ed-menu .rb-count { position: static; }

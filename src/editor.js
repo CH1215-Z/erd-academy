@@ -639,8 +639,13 @@ function buildShell() {
     <button class="tb" data-cmd="search" title="테이블 찾기"><span class="material-icons">search</span></button>
     <button class="tb" data-cmd="keys" title="단축키 안내 (?)"><span class="material-icons">keyboard</span></button>
   </div>
-  <button class="tb ed-menu-btn" data-cmd="menu" aria-label="메뉴"><span class="material-icons">menu</span></button>
+  <button class="tb ed-menu-btn" data-cmd="menu" aria-label="메뉴"><span class="material-icons">menu</span><i class="rb-count notif-n"></i></button>
   <div class="ed-menu" id="edMenu">
+    ${window.ACADEMY?.home ? '<button data-cmd="home"><span class="material-icons">home</span>홈</button>' : ''}
+    <button data-cmd="ai"><span class="material-icons">auto_awesome</span>AI</button>
+    <button data-cmd="notifs"><span class="material-icons">notifications_none</span>알림<i class="rb-count notif-n"></i></button>
+    <button data-cmd="lock"><span class="material-icons">share</span>공개 범위와 공유</button>
+    <button data-cmd="arrange"><span class="material-icons">auto_awesome_mosaic</span>자동 정렬</button>
     <button data-cmd="gallery"><span class="material-icons">photo_library</span>갤러리</button>
     <button data-cmd="new"><span class="material-icons">note_add</span>새 다이어그램</button>
     <button data-cmd="copy"><span class="material-icons">content_copy</span>이 다이어그램 복제</button>
@@ -1231,7 +1236,9 @@ function zoomToPercent(text) {
 function fit() {
   const b = contentBounds();
   const va = visibleArea();
-  const z = Math.min(1.5, Math.max(0.15, Math.min((va.width - 40) / (b.maxX - b.minX), (va.height - 40) / (b.maxY - b.minY))));
+  // an empty board on a phone opens near full size, so the first table is not a speck
+  const least = Object.keys(rects).length || D.memos.length ? 0.15 : 0.8;
+  const z = Math.min(1.5, Math.max(least, Math.min((va.width - 40) / (b.maxX - b.minX), (va.height - 40) / (b.maxY - b.minY))));
   viewport.zoom = z;
   viewport.x = va.left + (va.width - (b.maxX - b.minX) * z) / 2 - b.minX * z;
   viewport.y = va.top + (va.height - (b.maxY - b.minY) * z) / 2 - b.minY * z;
@@ -1872,6 +1879,21 @@ function relPop(o) {
 }
 
 let lastDownTarget = null;
+// A second finger turns what the first one began into a pinch: a table it nudged goes back to where
+// it was, and any other change it made is kept as a normal edit.
+function dropForPinch() {
+  const d = drag;
+  if (!d) return;
+  tempLink = null;
+  $('marquee').style.display = 'none';
+  $('canvas').classList.remove('panning', 'drag-copy');
+  if (d.kind === 'move' && d.moved) {
+    for (const it of d.items) { it.o.x = it.x0; it.o.y = it.y0; }
+    team.live?.(d.items.map((it) => [it.o.id, it.x0, it.y0]));
+  } else if (d.before && (d.moved || d.kind === 'resize')) commit(d.before, 'Edit');
+  if (d.kind !== 'pan') renderCanvas();
+}
+
 function onPointerDown(e) {
   if (e.button === 2) return;
   if (inline) closeInline(true);
@@ -1880,8 +1902,9 @@ function onPointerDown(e) {
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pointers.size === 2) {
     if (drag?.kind === 'grip') cancelGrip();
+    dropForPinch();
     const [a, b] = [...pointers.values()];
-    drag = { kind: 'pinch', dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: viewport.zoom };
+    drag = { kind: 'pinch', dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, zoom: viewport.zoom, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
     return;
   }
   if (e.target.closest('.minimap')) { minimapJump(e); drag = { kind: 'mini' }; canvas.setPointerCapture(e.pointerId); return; }
@@ -1908,6 +1931,10 @@ function onPointerDown(e) {
     else if (rEl) select('rel', [rEl.dataset.rel]);
     else if (mEl) select('memo', [mEl.dataset.memo]);
     else select(null, []);
+    // nothing can be moved here, so dragging moves the view (with a mouse, only from an empty spot)
+    if (e.pointerType !== 'touch' && (tEl || mEl || rEl)) return;
+    drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: viewport.x, vy: viewport.y };
+    canvas.setPointerCapture(e.pointerId); canvas.classList.add('panning');
     return;
   }
   if (tool.startsWith('duplicate:')) {
@@ -2145,7 +2172,11 @@ function onPointerMove(e) {
     const [a, b] = [...pointers.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y);
     const r = $('canvas').getBoundingClientRect();
-    zoomAt((drag.zoom * d) / drag.dist / viewport.zoom, (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top);
+    // two fingers also carry the canvas along
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    viewport.x += mx - drag.mx; viewport.y += my - drag.my;
+    drag.mx = mx; drag.my = my;
+    zoomAt((drag.zoom * d) / drag.dist / viewport.zoom, mx - r.left, my - r.top);
     return;
   }
   if (drag.kind === 'mini') { minimapJump(e); return; }
@@ -3056,7 +3087,7 @@ function notifyFor(text, target, re) {
 }
 function renderNotifs() {
   const n = mineNotifs().filter((x) => !x.read).length;
-  const c = $('notifCount'); if (c) c.textContent = n ? String(n) : '';
+  for (const c of document.querySelectorAll('#notifCount, .notif-n')) c.textContent = n ? String(n) : '';
   const b = document.querySelector('.bell-btn .material-icons'); if (b) b.textContent = n ? 'notifications_active' : 'notifications_none';
   if ($('notifMenu')?.classList.contains('open')) fillNotifMenu();
 }

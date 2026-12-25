@@ -6,7 +6,7 @@
 .gate-head p { margin: 2px 0 0; color: #b8b8c0; font-size: 14px; }
 #gate form, .ask { display: flex; flex-direction: column; gap: 12px; }
 #gate label, .ask label { display: flex; flex-direction: column; gap: 5px; font-size: 13.5px; color: #c9c9d1; }
-#gate input, .ask input { font: 16px/1.3 inherit; font-family: inherit; padding: 11px 12px; border-radius: 8px; border: 1px solid #ffffff26; background: #18181a; color: #fff; outline: none; }
+#gate input, .ask input { font-size: 16px; line-height: 1.3; font-family: inherit; padding: 11px 12px; border-radius: 8px; border: 1px solid #ffffff26; background: #18181a; color: #fff; outline: none; }
 #gate input:focus, .ask input:focus { border-color: #8b7cf6; box-shadow: 0 0 0 3px #8b7cf640; }
 .g-btn { min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #ffffff26; background: #2f2f34; color: #fff; font: 700 15px inherit; font-family: inherit; cursor: pointer; }
 .g-btn:hover { background: #3a3a40; }

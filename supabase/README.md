@@ -6,7 +6,7 @@
 - `docs`: 다이어그램·댓글·스냅샷·변경 이력·알림
 
 세 테이블은 브라우저에서 직접 읽거나 쓸 수 없습니다(RLS, 정책 없음).
-브라우저는 `class_public`, `login`, `class_info`, `doc_get/doc_list/doc_set/doc_delete`, `my_erd_delete` 함수만 부르고,
+브라우저는 `class_public`, `login`, `class_info`, `doc_get/doc_list/doc_changes/doc_set/doc_delete`, `my_erd_delete` 함수만 부르고,
 이 함수들이 토큰과 잠금 여부를 확인합니다. 잠긴 수업은 서버가 모든 저장을 거부합니다.
 관리자 기능(`admin_*`)은 관리자 비밀번호를 서버에서 확인합니다.
 
@@ -33,6 +33,8 @@ ERD 삭제(`erd_delete`)는 내 ERD면 주인이, 조 ERD면 만든 사람만 �
 방문자는 모든 조를 보기만 합니다. 검토자·방문자는 내 ERD도 쓰거나 지우지 못합니다(있던 것은 볼 수 있음). 조장은 `group_set_role`로 조원 역할을 바꾸거나 조장을 넘깁니다.
 실시간 채널(`20261220_team_rooms.sql`): ERD 변경과 커서·드래그는 팀(조, 또는 내 ERD)마다 따로 있는 채널로만 오갑니다.
 채널 이름은 `team_room`이 그 팀을 읽을 수 있는 사람에게만 주는 HMAC 값이라 그 팀을 읽을 수 없는 사람(다른 학생의 내 ERD 등)은 엿들을 수 없고, 수업 채널에는 누가 어디 있는지만 갑니다.
+동시 편집(`20261225_concurrent_edits.sql`): `doc_set`에 `p_prev`(보고 고친 버전)를 주면 그 버전일 때만 저장하고, 아니면 저장하지 않고 지금 내용을 돌려줍니다.
+`doc_changes`는 최근에 바뀐 문서와, 문서 목록이 달라졌을 때만 목록을 돌려줍니다.
 "모든 참여자 내보내기"를 하면 채널 비밀값도 새로 바뀝니다.
 
 ### 빈 DB에 처음부터 만들기

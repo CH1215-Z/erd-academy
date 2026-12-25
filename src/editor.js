@@ -104,9 +104,9 @@ const team = createTeam({
   applyLive: (list) => applyLive(list),
   hasPreviews: () => previews.size > 0,
   clearPreviews: () => { previews.clear(); clearTimeout(previewTimeout); previewTimeout = null; },
-  updateCursor: (id,cur) => {
+  updateCursor: (id,cur,ms) => {
     const p = remotePeers.find(p => p.peer === id);
-    if (p) { p.cur = cur; paintCursor(p); }
+    if (p) { p.cur = cur; paintCursor(p, ms); }
   },
   renderRemote: (peers) => {
     for (const old of remotePeers) {
@@ -400,7 +400,8 @@ function expirePreviews() {
 }
 
 // teammates' pointers and selections
-function paintCursor(p) {
+// ms: glide there until the next message is due; panning and zooming move it at once
+function paintCursor(p, ms = 45) {
   const layer = $('pointers');
   if (!layer) return;
   if (!p.cur) { p.node?.remove(); p.node = null; return; }
@@ -412,6 +413,7 @@ function paintCursor(p) {
     p.node = el;
   }
   const sx = viewport.x + p.cur[0]*viewport.zoom, sy = viewport.y + p.cur[1]*viewport.zoom;
+  p.node.style.transitionDuration = `${ms}ms`;
   p.node.style.transform = `translate3d(${sx}px,${sy}px,0)`;
 }
 
@@ -1892,6 +1894,7 @@ function dropForPinch() {
     team.live?.(d.items.map((it) => [it.o.id, it.x0, it.y0]));
   } else if (d.before && (d.moved || d.kind === 'resize')) commit(d.before, 'Edit');
   if (d.kind !== 'pan') renderCanvas();
+  team.settled?.();
 }
 
 function onPointerDown(e) {

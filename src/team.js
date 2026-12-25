@@ -37,14 +37,17 @@ export function createTeam(ed) {
   let unsubList = null, unsubItems = null, unsubParent = null, loadTimer = null, deleteArmed = null;
   // per item: what the store holds (as far as we know), what we sent and are waiting to see back
   let base = new Map(), sent = new Map(), inflight = new Set(), order = new Map();
-  let loaded = false, seeded = false, flushTimer = null, metaTimer = null, lastMetaAt = 0, deferred = [];
+  let loaded = false, seeded = false, flushTimer = null, metaTimer = null, lastMetaAt = 0;
+  const waiting = new Map(); // item -> its newest change, received during a drag
   // The title item of the empty diagram shown while someone else's diagram loads. The sharer
   // may write the real title after the tables, so this placeholder must never be sent as an edit.
   let blankMeta = null;
   const placeholder = (key, L) => key === 'meta' && blankMeta !== null && L === blankMeta && !base.has('meta');
   let errorShown = false;
-  // Keep the common base for two writes that commit before either broadcast arrives.
-  const revisions = new Map(), lastWrites = new Map();
+  // The store refuses a write that did not start from the version it holds, so every version
+  // builds on the one before it. revisions: that version. writing: the clock of our own write
+  // on its way, to order two edits of the same field.
+  const revisions = new Map(), writing = new Map(), sentRev = new Map();
   let sequence = 0;
   // A drag can be seen before its database write. Carry a logical clock over
   // both paths so a later handoff beats a delayed save, even with skewed clocks.
@@ -137,6 +140,8 @@ export function createTeam(ed) {
     T.room?.presence({ ...pres }).catch(() => {});
   }
   T.editing = edit => { if (T.shared) presence({ edit }); };
+  // the more people edit at once, the longer between two messages (nobody else here: none)
+  const pace = (share, least) => { const ms = T.room?.pace?.(share) ?? 0; return ms === Infinity ? ms : Math.max(least, Math.min(ms, 3000)); };
   let cursorTimer, hideTimer, lastCursor = -Infinity;
   function sendCursor() {
     cursorTimer = null;
@@ -154,7 +159,9 @@ export function createTeam(ed) {
     pres.cur = [Math.round(x),Math.round(y)];
     if (moving) { clearTimeout(cursorTimer); cursorTimer = null; return; }
     if (cursorTimer) return;
-    const wait = 45 - (performance.now()-lastCursor);
+    const every = pace(.4, 45);
+    if (every === Infinity) return;
+    const wait = every - (performance.now()-lastCursor);
     if (wait > 0) cursorTimer = setTimeout(sendCursor,wait); else sendCursor();
   };
   function onCursor({from,data}) {
@@ -164,7 +171,7 @@ export function createTeam(ed) {
     const cur = data.cur;
     if (cur !== null && !(Array.isArray(cur) && cur.length === 2 && cur.every(Number.isFinite))) return;
     p.presence.cur = cur;
-    ed.updateCursor(from,cur);
+    ed.updateCursor(from,cur,Math.min(pace(.4, 45), 1000));
   }
   T.selection = (sel) => { if (T.shared) presence({ sel: sel && sel.type ? { type: sel.type, ids: sel.ids.slice(0, 50) } : null }); };
 
@@ -187,7 +194,9 @@ export function createTeam(ed) {
   T.live = (items) => {
     if (!T.shared || !T.room || T.readOnly) return;
     livePending = items.slice(0, 200);
-    const delay = 20 - (performance.now() - lastMove);
+    const every = pace(.15, 20);
+    if (every === Infinity) { livePending = null; return; }
+    const delay = every - (performance.now() - lastMove);
     if (delay <= 0) sendMove();
     else if (!liveTimer) liveTimer = setTimeout(sendMove, delay);
   };
@@ -208,7 +217,7 @@ export function createTeam(ed) {
     ed.applyLive(it);
     // One fallback read after motion stops if the final broadcast never arrived.
     clearTimeout(verifyMove);
-    verifyMove = setTimeout(checkMove, 350);
+    verifyMove = setTimeout(checkMove, Math.max(350, Math.min(2 * pace(.15, 20), 2500)));
   }
 
   // ---------------------------------------------------------------- writing
@@ -252,6 +261,7 @@ export function createTeam(ed) {
     }
   }
 
+  const revOf = (data) => data.rev || `${data.c}:${data.at}`;
   function write(key, L) {
     const session = T.shared;
     const ref = itemsCol(session.id).doc(key);
@@ -263,18 +273,23 @@ export function createTeam(ed) {
     inflight.add(key);
     sent.set(key, L ?? null);
     const rev = CLIENT + ':' + ++sequence;
+    sentRev.set(key, sequence);
     const prev = revisions.get(key) || '';
-    const tick = ++clock;
-    if (L !== undefined) lastWrites.set(key, { rev, prev, before: base.get(key), clock: tick });
-    const p = L === undefined ? ref.delete()
-      : ref.set({ s: L, rev, prev, clock: tick, k: key.split('~')[0], by: T.nick || '이름 없음', at: Date.now(), c: CLIENT, o: order.get(key) });
-    p.then(() => {
-      if (T.shared !== session) return;
+    const before = base.get(key);
+    writing.set(key, ++clock);
+    const body = { s: L, rev, prev, clock, k: key.split('~')[0], by: T.nick || '이름 없음', at: Date.now(), c: CLIENT, o: order.get(key) };
+    const p = L === undefined ? ref.delete() : ref.set(body, { prev });
+    p.then((now) => {
+      // a teammate saved this item first. Still here: onItems has merged it, and it goes out again.
+      if (T.shared !== session) { if (now) return saveLeft(ref, body, before, now); return; }
       inflight.delete(key);
+      writing.delete(key);
+      if (sent.get(key) === (L ?? null)) sent.delete(key);
       T.queuePush();
     }).catch((e) => {
       if (T.shared !== session) return;
       inflight.delete(key);
+      writing.delete(key);
       sent.delete(key);
       const code = e && e.code;
       if (code === 'invalid_argument') {
@@ -285,9 +300,20 @@ export function createTeam(ed) {
         return;
       }
       if (code === 'quota_exceeded') { ed.toast('저장 공간이 가득 찼습니다. 쓰지 않는 팀 다이어그램을 지워 주세요.', 5000); return; }
-      base.set(key, '\u0000retry'); // make the next pass write it again
       setTimeout(() => T.queuePush(), code === 'resource_exhausted' ? 2000 : 3000);
     });
+  }
+
+  // the diagram was left while this item was being saved: merge and save without the screen
+  async function saveLeft(ref, body, before, now) {
+    for (let i = 0; now && i < 6; i++) {
+      const s = JSON.stringify(merge3(before === undefined ? undefined : JSON.parse(before), JSON.parse(body.s), JSON.parse(now.s)));
+      if (s === now.s) return;
+      const prev = revOf(now);
+      before = now.s;
+      body = { ...body, s, prev, rev: CLIENT + ':' + ++sequence, clock: Math.max(clock, now.clock || 0) + 1 };
+      now = await ref.set(body, { prev });
+    }
   }
 
   // what the gallery card shows besides the name
@@ -313,15 +339,31 @@ export function createTeam(ed) {
   // ---------------------------------------------------------------- reading
   function onItems(snap, diaId) {
     if (!T.shared || T.shared.id !== diaId) return;
+    // In the middle of a drag: keep the newest version of each item and merge it with the
+    // result of the drag afterwards. Merging now would undo one of the two.
+    if (loaded && ed.busy()) { for (const ch of snap.docChanges()) waiting.set(ch.doc.id, ch); return; }
+    const first = !loaded && !snap.metadata.fromCache;
+    const changes = snap.docChanges();
+    for (const ch of changes) waiting.delete(ch.doc.id);
+    merge([...waiting.values(), ...changes]);
+    waiting.clear();
+    if (first) {
+      loaded = true;
+      clearTimeout(loadTimer);
+      ed.loadedTeam(order);
+      T.queuePush();
+    }
+    status();
+  }
+  function merge(changes) {
     const cur = ed.items();
     const out = [];
-    for (const ch of snap.docChanges()) {
+    for (const ch of changes) {
       const key = ch.doc.id;
       const data = ch.doc.data() || {};
       if (ch.type === 'removed') {
         const B = base.get(key);
         revisions.delete(key);
-        lastWrites.delete(key);
         base.delete(key);
         if (sent.get(key) === null) { sent.delete(key); continue; }
         const L = cur.get(key);
@@ -332,8 +374,9 @@ export function createTeam(ed) {
       if (s == null) continue;
       if (Number.isFinite(data.o)) order.set(key, data.o);
       observeClock(data.clock);
-      const previousRev = revisions.get(key);
-      revisions.set(key, data.rev || `${data.c}:${data.at}`);
+      // our own save came back inside a newer version: that save is what they started from
+      if (sent.get(key) != null && data.prev && data.prev === `${CLIENT}:${sentRev.get(key)}`) { base.set(key, sent.get(key)); sent.delete(key); writing.delete(key); }
+      revisions.set(key, revOf(data));
       if (data.c === CLIENT && sent.get(key) === s) {
         base.set(key, s);
         sent.delete(key);
@@ -344,19 +387,6 @@ export function createTeam(ed) {
       const B = base.get(key);
       base.set(key, s);
       if (L === s) continue;
-      const mine = lastWrites.get(key);
-      if (mine && mine.rev === previousRev && mine.prev === data.prev && mine.before && L) {
-        // Acknowledging our own save advanced base, but this peer still edited its predecessor.
-        // Both clients must use the same order when the same field changed twice.
-        try {
-          const localFirst = Number.isSafeInteger(data.clock) && data.clock !== mine.clock
-            ? mine.clock > data.clock : mine.rev > data.rev;
-          const [first, second] = localFirst ? [L, s] : [s, L];
-          const merged = merge3(JSON.parse(mine.before), JSON.parse(first), JSON.parse(second));
-          out.push([key, JSON.stringify(merged)]);
-          continue;
-        } catch { /* fall through to ordinary reconciliation for legacy items */ }
-      }
       if (L === undefined) {
         if (sent.get(key) === null && B !== undefined) continue; // we deleted it; our delete goes out again
         out.push([key, s]);
@@ -364,32 +394,29 @@ export function createTeam(ed) {
         out.push([key, s]);
       } else {
         // both sides changed the same item: keep both edits where they touch different fields
-        try { out.push([key, JSON.stringify(merge3(B && B[0] !== '\u0000' ? JSON.parse(B) : undefined, JSON.parse(L), JSON.parse(s)))]); }
+        // the same field changed twice: the later one stays, by the clock of our save on its way
+        const mineFirst = !(writing.get(key) < data.clock);
+        try {
+          const [first, second] = mineFirst ? [L, s] : [s, L];
+          out.push([key, JSON.stringify(merge3(B === undefined ? undefined : JSON.parse(B), JSON.parse(first), JSON.parse(second)))]);
+        }
         catch { out.push([key, s]); }
       }
     }
-    const first = !loaded && !snap.metadata.fromCache;
     if (out.length) apply(out);
-    if (first) {
-      loaded = true;
-      clearTimeout(loadTimer);
-      ed.loadedTeam(order);
-      T.queuePush();
-    }
-    status();
   }
 
   function apply(list) {
-    if (ed.busy()) { deferred.push(...list); return; }
     T.applying = true;
     try { ed.applyItems(list); } finally { T.applying = false; }
     T.queuePush(); // merged items, if any, go back out
   }
   T.settled = () => {
-    if (!deferred.length) { if (T.shared) T.queuePush(); return; }
-    const m = new Map(deferred); // the latest value per key wins
-    deferred = [];
-    apply([...m.entries()]);
+    if (!T.shared || ed.busy()) return;
+    const changes = [...waiting.values()];
+    waiting.clear();
+    if (changes.length) { merge(changes); status(); }
+    T.queuePush();
   };
 
   // ---------------------------------------------------------------- open / leave
@@ -402,12 +429,12 @@ export function createTeam(ed) {
     ed.clearPreviews();
     clock = 0;
     revisions.clear();
-    lastWrites.clear();
+    writing.clear(); sentRev.clear();
     if (unsubItems) { unsubItems(); unsubItems = null; }
     if (unsubParent) { unsubParent(); unsubParent = null; }
     clearTimeout(flushTimer); flushTimer = null;
     clearTimeout(metaTimer); metaTimer = null;
-    base = new Map(); sent = new Map(); inflight = new Set(); order = new Map(); deferred = [];
+    base = new Map(); sent = new Map(); inflight = new Set(); order = new Map(); waiting.clear();
     loaded = false; seeded = false; blankMeta = null; T.readOnly = false; T.readOnlyWhy = ''; T.noCopyWhy = ''; errorShown = false;
   }
 
@@ -623,7 +650,7 @@ export function createTeam(ed) {
       const snap = await T.db.doc(room.path).get();
       if (!body.isConnected || rooms.get(room.path) !== room) return;
       if (!snap.exists) { ed.toast('삭제된 프로젝트입니다.'); return; }
-      if (T.shared && (inflight.size || flushTimer || deferred.length)) {
+      if (T.shared && (inflight.size || flushTimer || waiting.size)) {
         ed.toast('현재 프로젝트 저장이 끝나면 다시 눌러 주세요.'); return;
       }
       ed.closeModal();

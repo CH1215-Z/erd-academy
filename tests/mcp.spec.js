@@ -26,6 +26,8 @@ function fakeServer({ png = false } = {}) {
       case 'doc_set': {
         if (state.readOnly) { status = 400; result = { message: 'ai_read_only' }; break; }
         if (state.failSet?.(a.p_path)) { status = 500; result = { message: 'network down' }; break; }
+        // like the server: someone saved this item after the writer read it
+        if (state.saved?.(a)) { result = state.saved(a); break; }
         // like the server: an ERD's own document keeps the creator it was first written by
         const erd = /^teams\/[^/]+\/diagrams\/[^/]+$/.test(a.p_path);
         const old = docs.get(a.p_path);
@@ -715,6 +717,18 @@ test('AI safety: read-only and expired addresses, version conflicts, and rollbac
   for (const [k, v] of before) expect(after.get(k).s).toBe(v.s);
   // and no "before" snapshot is left behind for a change that did not happen
   expect((await tool(handler, 'list_snapshots', { erd_id: id })).data.snapshots).toHaveLength(snapCount);
+
+  // a student saves the same table between the check and the write: the server refuses the write
+  // and the AI's other items go back too
+  state.saved = (a) => (a.p_path === tkey && a.p_prev ? { ...docs.get(tkey), rev: 'student:2', by: '박학생' } : null);
+  const late = await tool(handler, 'edit_erd', { erd_id: id, operations: [
+    { op: 'add_memo', text: '늦은 메모' }, { op: 'update_table', table: 'member', logical: '회원3' },
+  ] });
+  state.saved = null;
+  expect(late.error).toBe(true);
+  expect(late.text).toContain('박학생');
+  for (const [k, v] of before) expect(docs.get(k).s).toBe(v.s);
+  expect([...docs.keys()].filter((k) => k.startsWith(base + '/items/')).sort()).toEqual([...before.keys()].sort());
 
   // an expired address is refused with a clear message, and the key is never echoed
   state.expired = true;

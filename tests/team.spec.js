@@ -2,8 +2,8 @@ import { test, expect } from '@playwright/test';
 
 // Simulate the classroom RPC store and Supabase Realtime for isolated browser contexts.
 // No test traffic reaches a real class.
-function classroom({ drop = () => false, omitPresence = false, onTrack = () => {}, delay = () => 0, seen = () => {} } = {}) {
-  const docs = new Map();
+function classroom({ drop = () => false, omitPresence = false, onTrack = () => {}, delay = () => 0, seen = () => {}, stored = new Map() } = {}) {
+  const docs = stored;
   // one entry per joined channel: a socket joins the class channel and one per team
   const peers = new Map(); // socket -> Map(topic -> { key, send, meta })
   let revision = 0;
@@ -27,7 +27,7 @@ function classroom({ drop = () => false, omitPresence = false, onTrack = () => {
         }
         return route.fulfill({ status: 202, contentType: 'application/json', body: '{}' });
       }
-      const { p_path: key, p_parent: parent, p_data: data, p_team: team } = route.request().postDataJSON();
+      const { p_path: key, p_parent: parent, p_data: data, p_team: team, p_prev: prev } = route.request().postDataJSON();
       const wait = route.request().url().endsWith('/doc_set') ? delay(key) : 0;
       if (wait) await new Promise(r => setTimeout(r, wait));
       let result = null;
@@ -35,7 +35,11 @@ function classroom({ drop = () => false, omitPresence = false, onTrack = () => {
         case 'class_info':
         case 'login': result = { nick, class: '데이터 수업', token: 'mock', room: 'test' }; break;
         case 'doc_get': result = docs.get(key) ?? null; break;
-        case 'doc_set': docs.set(key, data); break;
+        // like the server: a write that started from an older version comes back with the current one
+        case 'doc_set':
+          if (prev != null && docs.has(key) && docs.get(key).rev !== prev) result = docs.get(key);
+          else docs.set(key, data);
+          break;
         case 'doc_delete': docs.delete(key); break;
         case 'team_room': result = 'room-' + team; break;
         case 'doc_list':
@@ -350,6 +354,64 @@ test('a diagram opened before its title is saved keeps the sharer\'s title', asy
   await page.waitForTimeout(2000);
   await expect(page.locator('#title')).toHaveText('School');
   await expect(other.locator('#title')).toHaveText('School');
+  await other.close();
+});
+
+// Every student changes a different column of the same table at the same moment. The store sees
+// all the saves before anyone hears of the others, so each one but the first starts from an
+// old version: none of the edits may be lost, on any screen or in the store.
+test('four students saving one table at the same moment lose nothing', async ({ browser, page }) => {
+  const stored = new Map();
+  let slow = false;
+  const enter = classroom({ stored, delay: (key) => (slow && key.endsWith('~student') ? 150 : 0) });
+  const all = [page];
+  for (let i = 0; i < 3; i++) all.push(await browser.newPage());
+  await Promise.all(all.map((p, i) => enter(p, '학생' + i)));
+  await page.click('.team-entry'); await page.click('[data-tm=share]'); await page.click('[data-tm=resume]');
+  await Promise.all(all.slice(1).map(async (p) => { await p.click('.team-entry'); await p.click('[data-tm=open]'); }));
+  await Promise.all(all.map((p) => expect(p.locator('#teamCount')).toHaveText('4')));
+  const cell = (p, i) => p.locator('[data-id=student] tr[data-col]').nth(i % 3).locator(i < 3 ? '[data-f=physical]' : '[data-f=type]');
+  const values = (round) => [`${round}0`, `${round}1`, `${round}2`, `VARCHAR(${round.charCodeAt(0)})`];
+  slow = true;
+  for (const round of ['a', 'b', 'c']) {
+    await Promise.all(all.map(async (p, i) => { await cell(p, i).dblclick(); await p.fill('.inline-edit', values(round)[i]); }));
+    await Promise.all(all.map((p) => p.keyboard.press('Shift+Enter')));
+    for (const p of all) for (let i = 0; i < 4; i++) await expect(cell(p, i)).toHaveText(values(round)[i]);
+    await expect.poll(() => {
+      const t = JSON.parse([...stored].find(([k]) => k.endsWith('~student'))[1].s);
+      return [...t.columns.map((c) => c.physical), t.columns[0].type];
+    }).toEqual(values(round));
+  }
+  await Promise.all(all.slice(1).map((p) => p.close()));
+});
+
+test('a teammate\'s edit to a table being dragged and the drag both stay', async ({ browser, page }) => {
+  const enter = classroom();
+  const other = await browser.newPage();
+  await enter(page, 'A'); await enter(other, 'B');
+  await page.click('.team-entry'); await page.click('[data-tm=share]'); await page.click('[data-tm=resume]');
+  await other.click('.team-entry'); await other.click('[data-tm=open]');
+  await expect(page.locator('#teamCount')).toHaveText('2');
+  const table = '.erd-table[data-id=student]';
+  const cell = (p) => p.locator(table + ' tr[data-col]').nth(1).locator('[data-f=physical]');
+  const left = (p) => p.locator(table).evaluate((el) => el.style.left);
+  await expect(cell(other)).toBeVisible();
+  const from = await left(page);
+  const { x, y } = await page.locator(table + ' .t-head').boundingBox();
+  await page.mouse.move(x + 20, y + 10); await page.mouse.down();
+  await page.mouse.move(x + 60, y + 10);
+  await cell(other).dblclick();
+  await other.fill('.inline-edit', 'while_dragging');
+  await other.keyboard.press('Shift+Enter');
+  await other.waitForTimeout(500);
+  await page.mouse.move(x + 100, y + 10);
+  await page.mouse.up();
+  for (const p of [page, other]) await expect(cell(p)).toHaveText('while_dragging');
+  const to = await left(page);
+  expect(to).not.toBe(from);
+  await expect.poll(() => left(other)).toBe(to);
+  await page.waitForTimeout(600);
+  expect(await left(page)).toBe(to);
   await other.close();
 });
 

@@ -52,10 +52,14 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
     }
   };
   // a change seen here (own write, or a teammate's broadcast) goes to every listener at once
-  const deliver = (path, data) => {
+  // (sure: straight from the store, so it is taken even if its clock looks older)
+  const deliver = (path, data, sure) => {
     for (const f of docSubs.get(path) || []) f(data);
-    for (const h of colSubs.get(parentOf(path)) || []) h(path, data);
+    for (const h of colSubs.get(parentOf(path)) || []) h(path, data, sure);
   };
+  // Each save of an item carries a higher clock than the one before it; a broadcast that
+  // arrives late must not put an older version back.
+  const older = (a, b) => Number.isSafeInteger(a?.clock) && Number.isSafeInteger(b?.clock) && a.clock < b.clock;
   const SMALL = 60000;
   const onDoc = async ({ payload }) => {
     if (!payload || typeof payload.path !== 'string') return;
@@ -77,13 +81,15 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
         const ch = sb.channel(`erd-${name}`, { config: { broadcast: { self: false, ack: false } } });
         ch.on('broadcast', { event: 'doc' }, onDoc);
         ch.on('broadcast', { event: 'ev' }, ({ payload }) => onEv(payload, false));
-        ch.subscribe((status) => { if (status === 'SUBSCRIBED') catchUp(); });
+        ch.subscribe((status) => { if (status === 'SUBSCRIBED') { catchUp(); if (k === mine.team) announceDoing(true); } });
         return ch;
       }).catch(() => { teamChans.delete(k); return null; }));
     }
     return teamChans.get(k);
   };
   const announce = (path, data) => {
+    // with many people editing, the change history follows at the regular look instead of at once
+    if (/\/log\/[^/]+$/.test(path) && room.pace(.15) > 100 && room.pace(.15) !== Infinity) return;
     const body = data != null && JSON.stringify(data).length < SMALL ? { path, data } : { path, fetch: data != null, gone: data == null };
     teamChannel(teamOf(path)).then((ch) => ch?.send({ type: 'broadcast', event: 'doc', payload: body })).catch(() => {});
   };
@@ -101,7 +107,14 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
   const docRef = (path) => ({
     path, id: idOf(path),
     get: async () => snapDoc(path, await call('doc_get', { p_path: path })),
-    set: async (body) => { await call('doc_set', { p_path: path, p_data: body }); deliver(path, body); announce(path, body); },
+    // prev: the version this write started from. When a teammate saved first, nothing is
+    // written; their version is delivered here and returned, for the caller to merge and retry.
+    set: async (body, { prev } = {}) => {
+      const now = await call('doc_set', { p_path: path, p_data: body, ...(prev == null ? {} : { p_prev: prev }) });
+      if (now) { deliver(path, now, true); return now; }
+      deliver(path, body); announce(path, body);
+      return null;
+    },
     delete: async () => { await call('doc_delete', { p_path: path }); deliver(path, null); announce(path, null); },
     onSnapshot: (next, onErr) => {
       let last; let alive = true;
@@ -119,7 +132,7 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
       };
       readers.add(poll);
       poll();
-      const t = setInterval(poll, 20000);
+      const t = setInterval(() => { if (!document.hidden) poll(); }, 20000);
       return () => { alive = false; clearInterval(t); readers.delete(poll); set.delete(receive); if (!set.size) docSubs.delete(path); };
     },
   });
@@ -145,7 +158,8 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
         const send = (changes) => { const docs = sorted(cache); next({ docs, size: docs.length, empty: !docs.length, docChanges: () => changes, metadata: { fromCache: false, hasPendingWrites: false } }); };
         // A slow list response must never roll back newer broadcasts, even on first load.
         let pending = null, again = false;
-        const onChange = (path, data) => {
+        const onChange = (path, data, sure) => {
+          if (!sure && data && older(data, cache.get(path))) return;
           if (pending) pending.set(path, data);
           if (!loaded) return;
           const had = cache.has(path);
@@ -157,25 +171,46 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
         };
         const set = colSubs.get(parent) || new Set(); set.add(onChange); colSubs.set(parent, set);
         teamChannel(teamOf(parent));
-        // the full list now and then: covers a missed broadcast or a dropped connection
+        // Now and then: covers a missed broadcast or a dropped connection. The first time reads the
+        // whole list; after that only what was saved since the last look, plus which ids exist
+        // when that changed. Null means the whole list is needed after all.
+        let lookedAt = 0, sig = null, looks = 0;
+        const delta = async () => {
+          const start = performance.now();
+          const r = await call('doc_changes', { p_parent: parent, p_age: (start - lookedAt) / 1000 + 10, p_sig: ++looks % 12 ? sig : null }).catch((e) => { if (e.code === 'not_member') throw e; return null; });
+          if (!r || !Array.isArray(r.rows) || r.n > lim) return null;
+          const fresh = new Map(cache);
+          for (const x of r.rows) fresh.set(x.path, x.data);
+          if (r.ids) {
+            const ids = new Set(r.ids.map((id) => `${parent}/${id}`));
+            for (const p of ids) if (!fresh.has(p)) return null;
+            for (const p of fresh.keys()) if (!ids.has(p)) fresh.delete(p);
+          }
+          lookedAt = start; sig = r.sig;
+          return [...fresh];
+        };
         const read = async () => {
           pending = new Map();
-          let rows;
-          try { rows = await list(); } catch (e) { if (alive && !loaded) onErr?.(e); return; }
+          let rows, whole = false;
+          try {
+            rows = loaded ? await delta() : null;
+            if (!rows) { const start = performance.now(); rows = await list(); lookedAt = start; whole = true; }
+          } catch (e) { if (alive && !loaded) onErr?.(e); return; }
           if (!alive) return;
           const fresh = new Map(rows);
           for (const [path, data] of pending) {
             if (data == null) fresh.delete(path);
-            else fresh.set(path, data);
+            else if (!older(data, fresh.get(path))) fresh.set(path, data);
           }
+          const complete = !whole || rows.length < lim || !order;
           const changes = [];
           for (const [p, d] of fresh) {
             if (!cache.has(p)) changes.push({ type: 'added', doc: snapDoc(p, d) });
             else if (JSON.stringify(cache.get(p)) !== JSON.stringify(d)) changes.push({ type: 'modified', doc: snapDoc(p, d) });
           }
           // a limited list only proves absence inside the window it returned
-          if (rows.length < lim || !order) for (const [p, d] of cache) if (!fresh.has(p)) changes.push({ type: 'removed', doc: snapDoc(p, d) });
-          if (rows.length < lim || !order) cache = fresh; else for (const [p, d] of fresh) cache.set(p, d);
+          if (complete) for (const [p, d] of cache) if (!fresh.has(p)) changes.push({ type: 'removed', doc: snapDoc(p, d) });
+          if (complete) cache = fresh; else for (const [p, d] of fresh) cache.set(p, d);
           if (changes.length || !loaded) { loaded = true; send(changes); }
         };
         let t;
@@ -185,7 +220,8 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
           clearTimeout(t);
           try { await read(); } finally {
             pending = null;
-            const delay = !loaded || !joined ? 3000 : parent.endsWith('/items') ? 5000 : 15000;
+            // a tab in the background looks rarely; coming back to it looks at once (visible)
+            const delay = document.hidden ? 60000 : !loaded || !joined ? 3000 : parent.endsWith('/items') ? 5000 : 15000;
             if (alive) t = setTimeout(refresh, again ? 0 : delay);
             again = false;
           }
@@ -208,6 +244,7 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
   const db = { doc: docRef, collection };
 
   // ---------------------------------------------------------------- room
+  const PER_SECOND = 35;
   const peerFns = []; const topicFns = {};
   let mine = {}; let joined = false;
   // Presence tracks membership only. Keep recent broadcast snapshots while
@@ -221,7 +258,7 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
       if (p?.nick) state.set(key, p);
     }
     for (const [key, entry] of recent) {
-      if (now-entry.at < 18000) state.set(key, entry.p);
+      if (now < entry.until) state.set(key, entry.p);
       else recent.delete(key);
     }
     state.set(myKey, mine);
@@ -230,7 +267,10 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
     }));
   };
   const firePeers = () => { const list = peers(); for (const f of peerFns) f({ peers: list }); };
-  // who is where goes to the whole class; everything else only to the team being edited
+  // Every message costs one for the sender and one for each receiver, and the free plan allows
+  // about 100 a second for the whole class. So who is where (peer) goes to the class only when it
+  // changes and in a slow heartbeat, what someone is doing (sel) goes to their team, and
+  // pointers and drags slow down as more people are editing (room.pace).
   const broadcast = (topic, data) => {
     if (topic === 'peer') { if (joined) channel.send({ type: 'broadcast', event: 'ev', payload: { topic, data, from: myKey } }).catch(() => {}); return; }
     if (!joined || !mine.team) return;
@@ -245,25 +285,55 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
       if (joined && status !== 'ok') trackTimer = setTimeout(trackMember, 3000);
     }).catch(() => { if (joined) trackTimer = setTimeout(trackMember, 3000); });
   }
-  // Request one snapshot from existing tabs on join, even if presence sync is empty.
-  let requestingPeers = true;
-  const announcePeer = () => {
+  const where = () => ({ team: mine.team, teamName: mine.teamName, nick: mine.nick, dia: mine.dia });
+  let classTimer, sentAt = 0;
+  const beat = () => { const n = peers().length; return Math.max(6000, n * n * 100); }; // 30 people: 90 s
+  const announcePeer = (extra) => {
     if (!joined || !mine.nick) return;
-    broadcast('peer', requestingPeers ? { ...mine, requestPeers:true } : mine);
-    requestingPeers = false;
+    clearTimeout(classTimer);
+    classTimer = setTimeout(announcePeer, beat());
+    sentAt = performance.now();
+    broadcast('peer', { ...where(), beat: beat(), ...extra });
   };
+  // Presence lists who is already here. If it came back empty, ask them once; with many
+  // people the answers are spread out.
+  let askTimer, answerTimer;
+  const askPeers = () => {
+    clearTimeout(askTimer);
+    askTimer = setTimeout(() => {
+      if (!Object.entries(channel.presenceState()).some(([key, metas]) => key !== myKey && metas.at(-1)?.p?.nick)) announcePeer({ requestPeers: true });
+    }, 1200);
+  };
+  const answerPeers = () => {
+    if (answerTimer) return;
+    answerTimer = setTimeout(() => { answerTimer = null; announcePeer(); }, Math.random() * Math.min(6000, peers().length ** 2 * 10));
+  };
+  // selecting and typing in quick succession: the first at once, then the latest when it is due
+  let doingTimer, didAt = -Infinity;
+  const doing = () => {
+    if (doingTimer) return;
+    const ms = room.pace(.3);
+    const wait = (ms === Infinity ? 0 : Math.min(ms, 3000)) - (performance.now() - didAt);
+    if (wait <= 0) announceDoing();
+    else doingTimer = setTimeout(announceDoing, wait);
+  };
+  const announceDoing = (ask) => { clearTimeout(doingTimer); doingTimer = null; didAt = performance.now(); if (mine.team && mine.dia) broadcast('sel', { t: mine.team, d: mine.dia, sel: mine.sel ?? null, edit: mine.edit ?? null, cur: mine.cur ?? null, ...(ask ? { ask: true } : {}) }); };
   const resume = () => {
     if (document.hidden) return;
     if (!sb.realtime.isConnected()) sb.realtime.connect();
-    if (joined) { trackMember(); announcePeer(); }
+    if (joined) { trackMember(); if (performance.now() - sentAt > 5000) announcePeer(); }
   };
   window.addEventListener('online', resume);
   document.addEventListener('visibilitychange', resume);
   const heartbeat = setInterval(() => {
-    announcePeer();
-    if ([...recent.values()].some(entry => performance.now()-entry.at >= 18000)) firePeers();
+    if ([...recent.values()].some(entry => performance.now() >= entry.until)) firePeers();
   }, 6000);
   channel.on('presence', { event: 'sync' }, firePeers);
+  // someone closed the page: forget them soon, unless they are heard from again
+  channel.on('presence', { event: 'leave' }, ({ key }) => {
+    const entry = recent.get(key);
+    if (entry) entry.until = Math.min(entry.until, performance.now() + 18000);
+  });
   function onEv(payload, fromClass) {
     if (!payload || typeof payload.topic !== 'string') return;
     const {topic, data, from} = payload;
@@ -271,18 +341,29 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
     if (topic === 'peer') {
       if (!fromClass) return;
       if (typeof data?.nick !== 'string' || !data.nick) return;
-      const previous = recent.get(from);
-      recent.set(from, {p:data, at:performance.now()});
-      if (data.requestPeers && !previous?.p.requestPeers) announcePeer();
-      if (!previous || JSON.stringify(previous.p) !== JSON.stringify(data)) firePeers();
+      const previous = recent.get(from)?.p;
+      const { requestPeers, beat: every, ...said } = data;
+      const p = { ...said };
+      // what they are doing came on the team channel; keep it while they stay in the same ERD
+      if (previous && previous.team === p.team && previous.dia === p.dia) for (const k of ['sel', 'edit', 'cur']) if (!(k in p)) p[k] = previous[k];
+      recent.set(from, { p, until: performance.now() + 3 * Math.min(Math.max(Number(every) || 6000, 6000), 600000) });
+      if (requestPeers) answerPeers();
+      if (!previous || JSON.stringify(previous) !== JSON.stringify(p)) firePeers();
       return;
     }
-    if (topic === 'cur' || topic === 'mv') {
-      const entry = recent.get(from);
-      if (entry && data?.t === entry.p.team && data.d === entry.p.dia) {
-        entry.at = performance.now();
-        entry.p.cur = data.cur;
+    if (topic === 'cur' || topic === 'mv' || topic === 'sel') {
+      if (typeof data?.t !== 'string' || typeof data.d !== 'string') return;
+      let entry = recent.get(from);
+      if (!entry) {
+        const known = channel.presenceState()[from]?.at(-1)?.p;
+        if (known?.nick) recent.set(from, entry = { p: { ...known }, until: 0 });
       }
+      if (entry && data.t === entry.p.team && data.d === entry.p.dia) {
+        entry.until = Math.max(entry.until, performance.now() + 3 * beat());
+        if (data.cur !== undefined) entry.p.cur = data.cur;
+        if (topic === 'sel') { entry.p.sel = data.sel; entry.p.edit = data.edit; firePeers(); }
+      }
+      if (topic === 'sel') { if (data.ask && data.t === mine.team && data.d === mine.dia) announceDoing(); return; }
     }
     if (Object.hasOwn(topicFns,topic)) for (const f of topicFns[topic]) f({ data, from });
   }
@@ -290,11 +371,21 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
   const room = {
     presence: async (p) => {
       const changed = ['team','teamName','nick','dia'].some(key => mine[key] !== p[key]);
+      const did = JSON.stringify([mine.sel ?? null, mine.edit ?? null]) !== JSON.stringify([p.sel ?? null, p.edit ?? null]);
       mine = { ...p };
       if (mine.team) teamChannel(mine.team); // listen to the team being edited
       firePeers();
-      announcePeer();
-      if (changed) trackMember();
+      if (changed) {
+        trackMember(); announcePeer();
+        teamChannel(mine.team).then((ch) => { if (ch?.state === 'joined') announceDoing(true); }); // otherwise asked on joining it
+      } else if (did) doing();
+    },
+    // How long to wait between two pointer (share .4: about that part of the class is moving at
+    // any moment) or drag (.15) messages so the whole class stays within its share of the limit.
+    pace: (share) => {
+      const all = peers().map((x) => x.presence).filter((x) => x?.team && x.dia);
+      const together = all.filter((x) => x.team === mine.team && x.dia === mine.dia).length;
+      return together < 2 ? Infinity : all.length * together * share / PER_SECOND * 1000;
     },
     onPeers: (f) => { peerFns.push(f); setTimeout(() => f({ peers: peers() }), 0); return () => {}; },
     emit: async (topic, data) => {
@@ -305,7 +396,7 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
   };
   channel.subscribe((status) => {
     joined = status === 'SUBSCRIBED';
-    if (joined) { requestingPeers = true; trackMember(); announcePeer(); }
+    if (joined) { trackMember(); announcePeer(); askPeers(); }
     catchUp();
   });
 
@@ -324,7 +415,7 @@ export function createBackend({ token, roomKey, onKicked, onLockedWrite }) {
     document.removeEventListener('visibilitychange', visible);
     window.removeEventListener('online', catchUp);
     clearTimeout(trackTimer);
-    clearInterval(heartbeat);
+    clearInterval(heartbeat); clearTimeout(classTimer); clearTimeout(askTimer); clearTimeout(answerTimer); clearTimeout(doingTimer);
     window.removeEventListener('online', resume);
     document.removeEventListener('visibilitychange', resume);
     for (const p of teamChans.values()) p.then((ch) => ch && sb.removeChannel(ch)).catch(() => {});

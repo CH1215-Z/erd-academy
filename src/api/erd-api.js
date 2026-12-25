@@ -188,7 +188,10 @@ export async function saveErd(server, s, e) {
   const paths = [];
   const done = []; // [key, 'set' | 'del'] in the order they went through
   const jobs = [
-    ...writes.map(([key, data]) => () => server.rpc('doc_set', { p_token: s.token, p_path: `${e.base}/items/${key}`, p_data: data }).then(() => { done.push(key); paths.push(`${e.base}/items/${key}`); })),
+    ...writes.map(([key, data]) => () => server.rpc('doc_set', { p_token: s.token, p_path: `${e.base}/items/${key}`, p_data: data, ...(e.raw && (data.prev || !e.raw.has(key)) ? { p_prev: data.prev } : {}) }).then((now) => {
+      // saved by someone else between the check above and this write: nothing was written
+      if (now) throw new Conflict(`다른 사람이 같은 부분을 먼저 고쳤어요${now.by ? ` (${now.by})` : ''}: ${itemLabel(key, now)}. get_erd로 다시 읽고 다시 시도하세요`);
+      done.push(key); paths.push(`${e.base}/items/${key}`); })),
     ...gone.map((key) => () => server.rpc('doc_delete', { p_token: s.token, p_path: `${e.base}/items/${key}` }).then(() => { done.push(key); paths.push(`${e.base}/items/${key}`); })),
   ];
   let failed = null;

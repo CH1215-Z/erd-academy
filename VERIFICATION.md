@@ -123,7 +123,7 @@
 | `20261219_role_rules.sql` | 역할 규칙 |
 | `20261220_team_rooms.sql` | 조별 실시간 채널 |
 | `20261221_view_other_groups.sql` | 다른 조 보기·댓글 |
-| `20261222_ai_security.sql` | 연결 주소 기간·읽기 전용·사용 기록 |
+| `20261222_ai_security.sql` | 연결 주소 기간·읽기 전용·사용 기록 (기간은 이후 `20261223_ai_key_no_expiry.sql`에서 없앰) |
 
 모두 운영 DB에 적용했고, 로컬 PostgreSQL 16에서 권한별로 시험했어요.
 

@@ -280,7 +280,7 @@ function homeScreen(s, note) {
 const MCP_BASE = 'https://ryopsvadirmbvxclbgve.supabase.co/functions/v1/erd-mcp/';
 const AI_GUIDE = (url) => `
   <details class="ai-guide"><summary>Claude에 연결하기</summary><ol>
-    <li>claude.ai → <b>설정</b> → <b>커넥터</b> → <b>사용자 지정 커넥터 추가</b></li>
+    <li>claude.ai → <b>설정</b> → <b>커넥터</b> → <b>사용자 지정 커넥터 추가</b> (무료 계정도 1개까지 추가할 수 있어요)</li>
     <li>이름은 <b>ERD 아카데미</b>, URL에는 연결 주소를 붙여 넣고 추가</li>
     <li>대화창의 도구(＋) 메뉴에서 ERD 아카데미를 켜고 "내 ERD 목록 보여 줘"라고 말해 보세요</li></ol></details>
   <details class="ai-guide"><summary>ChatGPT에 연결하기</summary><ol>
@@ -290,7 +290,8 @@ const AI_GUIDE = (url) => `
     <li>메뉴가 다르게 보이면: <b>설정</b> → <b>앱(커넥터)</b> → <b>고급 설정</b>의 <b>개발자 모드</b>를 켠 뒤 <b>앱 만들기</b>로 추가해도 돼요 (유료 플랜이 필요할 수 있어요)</li></ol></details>
   <details class="ai-guide"><summary>Gemini에 연결하기</summary><ol>
     <li>gemini.google.com → <b>설정</b> → <b>앱(연결된 앱)</b> → <b>맞춤 앱 추가</b>에 연결 주소를 MCP 서버 URL로 넣기 (계정·지역에 따라 아직 안 보일 수 있어요)</li>
-    <li>Gemini CLI라면 <code>~/.gemini/settings.json</code>에 아래처럼 넣으세요<pre>{ "mcpServers": { "erd-academy": { "httpUrl": "${esc(url || '연결 주소')}" } } }</pre></li></ol></details>
+    <li>무료 구글 계정이나 Google AI Pro·Ultra를 쓴다면 아래 <b>Antigravity</b>로 연결하세요. Gemini CLI의 개인 구글 로그인은 2026년 6월에 끝났어요</li>
+    <li>유료 API 키나 회사용 Code Assist로 Gemini CLI를 쓴다면 <code>~/.gemini/settings.json</code>에 아래처럼 넣으세요<pre>{ "mcpServers": { "erd-academy": { "httpUrl": "${esc(url || '연결 주소')}" } } }</pre></li></ol></details>
   <details class="ai-guide"><summary>Antigravity에 연결하기</summary><ol>
     <li>에이전트 패널 위쪽의 <b>…</b> 메뉴 → <b>MCP Servers</b> → <b>Manage MCP Servers</b> → <b>View raw config</b>로 <code>mcp_config.json</code>을 여세요</li>
     <li>아래처럼 넣고 저장하세요. 주소 칸 이름은 <code>httpUrl</code>이 아니라 <code>serverUrl</code>이에요<pre>{ "mcpServers": { "erd-academy": { "serverUrl": "${esc(url || '연결 주소')}" } } }</pre></li>

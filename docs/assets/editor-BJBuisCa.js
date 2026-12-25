@@ -1,4 +1,4 @@
-import{d as dl,g as ra,b as so,a as ir}from"./index-Dvetb5jZ.js";const wo="ERD 스튜디오",lr=`<svg class="brand-logo" viewBox="0 0 70 41" role="img" aria-label="${wo} home" fill="none" stroke="#8b7cf6" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+import{d as dl,g as ra,b as so,a as ir}from"./index-CxY3OTma.js";const wo="ERD 스튜디오",lr=`<svg class="brand-logo" viewBox="0 0 70 41" role="img" aria-label="${wo} home" fill="none" stroke="#8b7cf6" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
   <rect x="3" y="4" width="22" height="15" rx="3"/>
   <line x1="3" y1="10" x2="25" y2="10"/>
   <rect x="45" y="4" width="22" height="15" rx="3"/>

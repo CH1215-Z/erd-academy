@@ -34,14 +34,24 @@ ERD 삭제(`erd_delete`)는 내 ERD면 주인이, 조 ERD면 만든 사람만 �
 실시간 채널(`20261220_team_rooms.sql`): ERD 변경과 커서·드래그는 팀(조, 또는 내 ERD)마다 따로 있는 채널로만 오갑니다.
 채널 이름은 `team_room`이 그 팀을 읽을 수 있는 사람에게만 주는 HMAC 값이라 그 팀을 읽을 수 없는 사람(다른 학생의 내 ERD 등)은 엿들을 수 없고, 수업 채널에는 누가 어디 있는지만 갑니다.
 "모든 참여자 내보내기"를 하면 채널 비밀값도 새로 바뀝니다.
-마이그레이션: `migrations/20261216_accounts.sql`
+
+### 빈 DB에 처음부터 만들기
+
+`migrations/`의 파일을 아래 순서로 실행합니다. 같은 날짜 파일은 이름순이 아니라 이 순서로 실행하세요.
+
+1. `20261210_academy_core`
+2. `20261216_accounts` → `20261216_accounts_hardening` → `20261216_ai_keys`
+3. `20261217_admin_login` → `20261217_erd_owner` → `20261217_admin_erds`
+4. `20261218_roles`부터는 날짜순
+
+그다음 위의 "새 수업 만들기"로 수업을 하나 넣습니다.
 
 ## AI connection (MCP server `erd-mcp`)
 
 Students make a connection address on the home page ("AI 연결"). It looks like
 `https://ryopsvadirmbvxclbgve.supabase.co/functions/v1/erd-mcp/erd_…`, and they add it to Claude
 (custom connector), ChatGPT (developer mode app, no authentication) or Gemini (custom app, or
-`httpUrl` in Gemini CLI). Only a hash of the key is stored (`ai_keys`). A new address cancels the old
+`httpUrl` in Gemini CLI, which since June 2026 needs a paid key or Code Assist). Only a hash of the key is stored (`ai_keys`). A new address cancels the old
 one, and "everyone out" on the teacher page ends every AI connection.
 
 The server code lives in `src/api` and is tested in `tests/mcp.spec.js`. `npm run build` bundles it

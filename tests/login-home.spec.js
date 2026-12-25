@@ -258,6 +258,7 @@ test('the home page makes an AI connection address and shows how to add it', asy
   await page.click('[data-ai=new]');
   await expect(page.locator('#aiUrl')).toHaveValue(/\/functions\/v1\/erd-mcp\/erd_[0-9a-f]{48}$/);
   await expect(page.locator('.ai-guide summary')).toHaveText(['Claude에 연결하기', 'ChatGPT에 연결하기', 'Gemini에 연결하기', 'Antigravity에 연결하기']);
+  await expect(page.locator('.ai-guide').nth(2)).toContainText('Gemini CLI의 개인 구글 로그인은 2026년 6월에 끝났어요');
   await expect(page.locator('.ai-guide pre').last()).toContainText('"serverUrl": "https://');
   // what to ask, grouped, including the newer tools
   await page.locator('.ai-examples summary').click();

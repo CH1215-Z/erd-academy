@@ -47,13 +47,17 @@ const ROLE_HELP = {
   guest: '로그인 없이 모든 조의 ERD를 볼 수만 있어요. 만들거나 고치려면 이름과 비밀번호로 들어오세요.',
 };
 const roleOf = (s) => (s && ROLE_KO[s.role] ? s.role : 'member');
+// a new student waits until the group's leader (or the admin) accepts; until then only My ERD can be changed
+const joinedIn = (s) => !s.joined || s.joined === 'ok';
 const isGuest = (s) => roleOf(s) === 'guest';
 const writer = (s) => ['leader', 'member'].includes(roleOf(s));
 // everyone sees every group (another student's My ERD stays private)
 const seesTeam = (s, team) => !!team && (!team.startsWith('@') || team === personalTeam(s));
 // may this student change ERDs of the team (a group name or the personal '@…' space)?
-const canEditTeam = (s, team) => !!team && writer(s) && (team === personalTeam(s) || (!!s.group && team === groupName(s.group)));
+const canEditTeam = (s, team) => !!team && writer(s) && (team === personalTeam(s) || (!!s.group && joinedIn(s) && team === groupName(s.group)));
+const WAITING = '조장이 수락하기 전에는 조 ERD를 보기만 할 수 있어요.';
 const readOnlyWhy = (s, team) => (canEditTeam(s, team) ? ''
+  : !joinedIn(s) ? WAITING
   : roleOf(s) === 'reviewer' ? '검토자는 보기와 댓글만 할 수 있어요.'
     : roleOf(s) === 'visitor' ? '방문자는 보기만 할 수 있어요.'
       : isGuest(s) ? '게스트는 보기만 할 수 있어요.'
@@ -61,7 +65,7 @@ const readOnlyWhy = (s, team) => (canEditTeam(s, team) ? ''
 // who may delete an ERD: whoever may change the team's ERDs (My ERD, or one's own group as leader or member)
 const canDeleteErd = (s, team) => canEditTeam(s, team);
 // copying (a copy in My ERD or this browser, Ctrl+C, export) only from what one may change
-const noCopyWhy = (s, team) => (canEditTeam(s, team) ? '' : isGuest(s) ? '게스트는 보기만 할 수 있어요. 복사하거나 내보낼 수 없어요.' : '다른 조 ERD는 복사하거나 내보낼 수 없어요. 보기와 댓글만 할 수 있어요.');
+const noCopyWhy = (s, team) => (canEditTeam(s, team) ? '' : isGuest(s) ? '게스트는 보기만 할 수 있어요. 복사하거나 내보낼 수 없어요.' : !joinedIn(s) ? '조장이 수락하기 전에는 조 ERD를 복사하거나 내보낼 수 없어요.' : '다른 조 ERD는 복사하거나 내보낼 수 없어요. 보기와 댓글만 할 수 있어요.');
 
 async function joinScreen(msg) {
   const last = ls.get('erda:last') || {};
@@ -81,7 +85,7 @@ async function joinScreen(msg) {
         <form id="joinForm" autocomplete="off">
           <label>이름<span>${icon('user')}<input id="jName" required pattern=".*\\S.*" maxlength="24" placeholder="수업에서 사용할 이름" value="${esc(last.name || '')}"></span></label>
           <label>비밀번호 (숫자 4자리)<span>${icon('lock')}<input id="jPin" type="password" required inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" autocomplete="off"></span></label>
-          <label>조 <small class="j-hint">처음 고른 조로 정해져요</small><span>${icon('group')}<select id="jGroup" required>${opts}</select></span></label>
+          <label>조 <small class="j-hint">조장이 수락하면 정해져요</small><span>${icon('group')}<select id="jGroup" required>${opts}</select></span></label>
           <button class="g-btn primary" type="submit">들어가기 ${icon('arrow')}</button>
         </form>
         <small>${icon('info')}처음이면 입력한 비밀번호로 바로 만들어져요.</small>
@@ -132,7 +136,7 @@ async function joinScreen(msg) {
       const r = await rpc('login', { p_name: name, p_pin: pin.value, p_group: group });
       if (r && r.error === 'bad_pin') { fail('비밀번호가 맞지 않아요. 처음 왔는데 이 메시지가 나오면 같은 이름이 이미 있으니 다른 이름(예: 홍길동2)을 쓰세요. 비밀번호를 잊었다면 관리자에게 초기화를 부탁하세요.'); return; }
       ls.set('erda:last', { name, group });
-      const s = { token: r.token, room: r.room, cls: r.class, nick: r.nick, locked: r.locked, group: r.group, groups: r.groups, account: r.account, role: r.role || 'member' };
+      const s = { token: r.token, room: r.room, cls: r.class, nick: r.nick, locked: r.locked, group: r.group, groups: r.groups, account: r.account, role: r.role || 'member', joined: r.joined || 'ok' };
       ls.set(SKEY, s);
       ls.set('erda:last', { name, group: r.group });
       const note = r.moved ? `${groupName(r.group)}로 들어왔어요. 조는 처음 고른 조로 정해져 있어서, 바꾸려면 관리자에게 말해 주세요.` : '';
@@ -169,22 +173,25 @@ function openErd(s, team, id) {
   start(s, team);
 }
 
+let homeTimer = 0;
 function homeScreen(s, note) {
   const mine = personalTeam(s), guest = isGuest(s), own = guest ? '' : groupName(s.group), role = roleOf(s);
   const groups = Math.max(Number(s.groups) || 0, Number(s.group) || 0, 1);
   let view = own || groupName(1); // the group whose ERDs are listed
   let armed = null;
+  let asking = []; // students who want to join (the leader sees them)
   let crew = null; // my group's students with their roles
   const el = screen(`
     <div class="home">
       <header class="home-top"><div class="wordmark"><img src="./favicon.svg" alt="">ERD 아카데미</div>
         <button class="g-btn" id="hOut">${icon('logout')}${guest ? '나가기' : '로그아웃'}</button></header>
-      <section class="home-hero"><h1>${esc(s.nick)}</h1><p>${esc(s.cls || '')} ${own ? `· ${esc(own)} ` : ''}<span class="role-badge r-${role}" title="${esc(ROLE_HELP[role])}">${esc(ROLE_KO[role])}</span></p><span class="home-avatar">${esc([...s.nick][0] || '?')}</span></section>
+      <section class="home-hero"><h1>${esc(s.nick)}</h1><p>${esc(s.cls || '')} ${own ? `· ${esc(own)} ` : ''}${guest || joinedIn(s) ? `<span class="role-badge r-${role}" title="${esc(ROLE_HELP[role])}">${esc(ROLE_KO[role])}</span>` : `<span class="role-badge r-wait">${s.joined === 'no' ? '거절됨' : '수락 대기'}</span>`}</p><span class="home-avatar">${esc([...s.nick][0] || '?')}</span></section>
       ${note ? `<p class="gate-msg" role="alert">${esc(note)}</p>` : ''}
       ${s.locked && !guest ? '<p class="gate-msg">수업이 잠겨 있어 지금은 보기와 내보내기만 할 수 있어요.</p>' : ''}
+      <div id="hJoin"></div>
       <section class="home-sec"><h2>TEAM</h2>
         <div class="home-teams" id="hTeams"></div>
-        <p class="home-role">${esc(ROLE_KO[role])}: ${esc(ROLE_HELP[role])}</p>
+        ${guest || joinedIn(s) ? `<p class="home-role">${esc(ROLE_KO[role])}: ${esc(ROLE_HELP[role])}</p>` : ''}
       </section>
       <section class="home-sec"><h2><span id="hGroupName"></span> ERD <span id="hGroupAdd"></span></h2>
         <div class="home-grid" id="hGroup"><p class="home-empty">불러오는 중…</p></div></section>
@@ -203,7 +210,7 @@ function homeScreen(s, note) {
   let lists = { mine: [], grp: [] };
   const fillTeams = () => {
     // every group can be looked at; only one's own group (as leader or member) can be changed
-    el.querySelector('#hTeams').innerHTML = Array.from({ length: groups }, (_, i) => groupName(i + 1)).filter((g) => seesTeam(s, g)).map((g) => `<button class="home-team${g === view ? ' on' : ''}${g === own ? ' mine' : ''}" data-h="team" data-team="${esc(g)}" title="${esc(g === own ? '우리 조' : `${g} 보기`)}"><b>${esc([...g][0])}</b><span>${esc(g)}${g === own ? ' (우리 조)' : ''}</span></button>`).join('');
+    el.querySelector('#hTeams').innerHTML = Array.from({ length: groups }, (_, i) => groupName(i + 1)).filter((g) => seesTeam(s, g)).map((g) => `<button class="home-team${g === view ? ' on' : ''}${g === own ? ' mine' : ''}" data-h="team" data-team="${esc(g)}" title="${esc(g === own ? '우리 조' : `${g} 보기`)}"><b>${esc([...g][0])}</b><span>${esc(g)}${g === own ? (joinedIn(s) ? ' (우리 조)' : ' (신청한 조)') : ''}</span></button>`).join('');
     el.querySelector('#hGroupName').textContent = view;
     el.querySelector('#hGroupAdd').innerHTML = canEditTeam(s, view)
       ? `<button class="home-add" data-h="new" data-team="${esc(view)}" title="${esc(view)}에 새 ERD"${s.locked ? ' disabled' : ''}>${icon('plus')}</button>`
@@ -214,8 +221,27 @@ function homeScreen(s, note) {
     if (!guest) el.querySelector('#hMine').innerHTML = lists.mine.map((d) => card(d, mine, canDeleteErd(s, mine))).join('') || `<p class="home-empty">${canEditTeam(s, mine) ? '아직 내 ERD가 없어요. + 를 눌러 만들어 보세요.' : '내 ERD가 없어요.'}</p>`;
     el.querySelector('#hGroup').innerHTML = lists.grp.map((d) => card(d, view, canDeleteErd(s, view))).join('') || `<p class="home-empty">${esc(view)}에 공유된 ERD가 없어요.</p>`;
   };
+  // the student who waits sees how it stands; the leader sees who asks
+  const fillJoin = () => {
+    const box = el.querySelector('#hJoin');
+    const lead = (crew || []).find((m) => m.role === 'leader');
+    if (!guest && !joinedIn(s)) {
+      box.innerHTML = s.joined === 'no'
+        ? `<p class="join-note" role="status">${esc(own)} 조장이 참여 요청을 거절했어요. 로그아웃한 뒤 다른 조를 골라 다시 들어오거나 관리자에게 말해 주세요.</p>`
+        : `<p class="join-note" role="status">${esc(own)} 조장${lead ? `(${esc(lead.name)})` : ''}의 수락을 기다리고 있어요. 수락하기 전에는 조 ERD를 보기만 할 수 있어요. 내 ERD는 지금도 만들 수 있어요.</p>`;
+      return;
+    }
+    const wait = asking.filter((x) => !x.no), no = asking.filter((x) => x.no);
+    const row = (x) => `<li><b>${esc(x.name)}</b>${x.no ? '<small>거절함</small>' : ''}
+      <button class="g-btn sm yes" data-h="accept" data-name="${esc(x.name)}"${s.locked ? ' disabled' : ''}>수락</button>
+      ${x.no ? '' : `<button class="g-btn sm" data-h="refuse" data-name="${esc(x.name)}"${s.locked ? ' disabled' : ''}>거절</button>`}</li>`;
+    box.innerHTML = role === 'leader' && asking.length ? `<section class="home-sec join-ask"><h2>참여 요청 ${wait.length ? `<span class="join-n">${wait.length}</span>` : ''}</h2>
+      ${wait.length ? `<ul class="crew">${wait.map(row).join('')}</ul><p class="home-note">수락하면 우리 조 ERD를 함께 고칠 수 있어요. 우리 조 학생이 맞는지 확인하고 눌러 주세요.</p>` : ''}
+      ${no.length ? `<details class="join-no"><summary>거절한 요청 ${no.length}명</summary><ul class="crew">${no.map(row).join('')}</ul></details>` : ''}</section>` : '';
+  };
   const fillCrew = () => {
     if (guest) return;
+    fillJoin();
     const box = el.querySelector('#hCrew');
     if (!crew) { box.innerHTML = '<p class="home-empty">구성원을 불러오지 못했어요.</p>'; return; }
     const lead = role === 'leader' && !s.locked;
@@ -230,7 +256,20 @@ function homeScreen(s, note) {
     try { const g = await listErds(s, at); if (at === view) { lists.grp = g; fill(); } } catch { el.querySelector('#hGroup').innerHTML = '<p class="home-empty">목록을 불러오지 못했어요. 새로고침해 보세요.</p>'; }
   };
   const loadCrew = async () => {
-    try { const g = await rpc('group_info', { p_token: s.token }); crew = g.members || []; if (g.role && g.role !== s.role) { s.role = g.role; ls.set(SKEY, s); } } catch { crew = null; }
+    try {
+      const g = await rpc('group_info', { p_token: s.token });
+      if (!el.isConnected) return;
+      const was = joinedIn(s), roleWas = s.role;
+      crew = g.members || []; asking = g.asking || [];
+      if (g.role) s.role = g.role;
+      if (g.joined) s.joined = g.joined;
+      if (g.group) s.group = g.group;
+      ls.set(SKEY, s);
+      if (was !== joinedIn(s) || roleOf({ role: roleWas }) !== role || roleOf(s) !== role) {
+        homeScreen(s, !was && joinedIn(s) ? (roleOf(s) === 'leader' ? `${groupName(s.group)}의 조장이 되었어요.` : `조장이 수락했어요. 이제 ${groupName(s.group)} ERD를 함께 고칠 수 있어요.`) : '');
+        return;
+      }
+    } catch { crew = null; }
     fillCrew();
   };
   const load = async () => {
@@ -244,7 +283,15 @@ function homeScreen(s, note) {
   };
   fillTeams();
   load();
-  if (!guest) loadCrew();
+  if (!guest) {
+    loadCrew();
+    // while the page is open: has the leader answered, does anyone ask?
+    clearInterval(homeTimer);
+    homeTimer = setInterval(() => {
+      if (!el.isConnected || !el.querySelector('#hJoin') || started) { clearInterval(homeTimer); return; }
+      if (!document.hidden && !armed && !el.querySelector('#hCrew select:focus') && (!joinedIn(s) || roleOf(s) === 'leader')) loadCrew();
+    }, 15000);
+  }
   el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('.home-card')) e.target.click(); });
   el.addEventListener('change', async (e) => {
     const sel = e.target.closest('[data-crew]');
@@ -264,6 +311,15 @@ function homeScreen(s, note) {
       view = b.dataset.team; lists.grp = []; fillTeams();
       el.querySelector('#hGroup').innerHTML = '<p class="home-empty">불러오는 중…</p>';
       loadGroup();
+    } else if (h === 'accept' || h === 'refuse') {
+      b.disabled = true;
+      try {
+        const g = await rpc('group_accept', { p_token: s.token, p_name: b.dataset.name, p_ok: h === 'accept' });
+        crew = g.members || crew; asking = g.asking || []; fillCrew();
+      } catch (err) {
+        if (err.message === 'not_asking') loadCrew(); // already answered, or moved to another group
+        else { b.disabled = false; toast('처리하지 못했어요. 새로고침해 보세요.'); }
+      }
     } else if (h === 'lead') {
       const name = b.dataset.name;
       if (armed !== '@' + name) { armed = '@' + name; fillCrew(); return; }
@@ -413,13 +469,13 @@ function adminScreen() {
     }
     return [...byGrp].map(([g, rows]) => {
       const lead = rows.find((x) => x.a.role === 'leader');
-      const head = `<b>${g ? `${g}조` : '조 없음'}</b> <small>${rows.length}명${lead ? ` · 조장 ${esc(lead.a.name)}` : ''}</small>`;
+      const head = `<b>${g ? `${g}조` : '조 없음'}</b> <small>${rows.length}명${lead ? ` · 조장 ${esc(lead.a.name)}` : ''}</small>${rows.some((x) => x.a.joined === 'wait') ? ` <span class="join-n">수락 대기 ${rows.filter((x) => x.a.joined === 'wait').length}</span>` : ''}`;
       return grpBox(`a${g}`, head, `<table><thead><tr><th>조</th><th>이름</th><th>역할</th><th>최근 로그인</th><th></th></tr></thead><tbody>
           ${rows.map(({ a, i }) => `<tr><td><select data-acc-group="${i}" aria-label="${esc(a.name)}의 조">${Array.from({ length: Math.max(st.groups || 1, a.group || 1) }, (_, k) => `<option value="${k + 1}"${a.group === k + 1 ? ' selected' : ''}>${k + 1}조</option>`).join('')}</select></td>
-            <td>${esc(a.name)}</td>
-            <td><select data-acc-role="${i}" aria-label="${esc(a.name)}의 역할">${Object.keys(ROLE_KO).map((r) => `<option value="${r}"${(a.role || 'member') === r ? ' selected' : ''}>${ROLE_KO[r]}</option>`).join('')}</select></td>
+            <td>${esc(a.name)}${a.joined === 'wait' ? ' <small>수락 대기</small>' : a.joined === 'no' ? ' <small>거절됨</small>' : ''}</td>
+            <td><select data-acc-role="${i}" aria-label="${esc(a.name)}의 역할">${Object.keys(ROLE_KO).filter((r) => r !== 'guest').map((r) => `<option value="${r}"${(a.role || 'member') === r ? ' selected' : ''}>${ROLE_KO[r]}</option>`).join('')}</select></td>
             <td>${a.last ? esc(shortDate(a.last)) : '-'}</td>
-            <td><button class="g-btn" data-a="acc" data-i="${i}" data-name="${esc(a.name)}">저장</button> ${a.reset ? '<small>초기화됨</small>' : `<button class="g-btn" data-a="reset" data-name="${esc(a.name)}" title="비밀번호 초기화">비번 초기화</button>`}</td></tr>`).join('')}
+            <td><button class="g-btn" data-a="acc" data-i="${i}" data-name="${esc(a.name)}">${a.joined && a.joined !== 'ok' ? '수락·저장' : '저장'}</button> ${a.reset ? '<small>초기화됨</small>' : `<button class="g-btn" data-a="reset" data-name="${esc(a.name)}" title="비밀번호 초기화">비번 초기화</button>`}</td></tr>`).join('')}
           </tbody></table>`);
     }).join('');
   };
@@ -442,7 +498,7 @@ function adminScreen() {
         </div>
         <details class="adm-acc" id="aAcc"${accOpen ? ' open' : ''}><summary>학생 계정 ${(st.accounts || []).length}명</summary>
           ${accRows(st)}
-          <p class="gate-foot">조와 역할을 고르고 "저장"을 누르세요. 조장은 조마다 한 명이라, 다른 학생을 조장으로 정하면 원래 조장은 조원이 됩니다. 조장이 다른 조로 옮기거나 조장이 아니게 되면 그 조에 먼저 들어온 조원이 조장을 이어받습니다.</p>
+          <p class="gate-foot">조와 역할을 고르고 "저장"을 누르세요. 조장은 조마다 한 명이라, 다른 학생을 조장으로 정하면 원래 조장은 조원이 됩니다. 조장이 다른 조로 옮기거나 조장이 아니게 되면 그 조에 먼저 들어온 조원이 조장을 이어받습니다. 새 학생은 조장이 수락해야 조 ERD를 고칠 수 있고, 조장이 없을 때는 여기서 "수락·저장"을 눌러 대신 수락할 수 있습니다.</p>
           <p class="gate-foot"><b>조장</b> 우리 조 ERD 작성·수정·삭제, 조원 역할 지정 · <b>조원</b> 우리 조 ERD 작성·수정·삭제 (조장·조원은 내 ERD도 쓰고, 다른 조 ERD는 보기와 댓글만 · 복사·삭제 불가) · <b>검토자</b> 모든 조 보기와 댓글 · <b>방문자</b> 모든 조 보기만.</p>
           <p class="gate-foot">초기화하면 그 학생이 다음에 로그인할 때 입력한 4자리가 새 비밀번호가 됩니다.</p>
         </details>
@@ -588,8 +644,25 @@ async function start(s, team) {
   await import('../editor.js');
   setLocked(s.locked, s.cls);
   setInterval(async () => {
-    try { const r = await rpc('class_info', { p_token: s.token }); setLocked(r.locked, r.class); } catch (e) { if (e.code === 'not_member') kicked(); }
+    try { const r = await rpc('class_info', { p_token: s.token }); setLocked(r.locked, r.class); joinNews(s, r); } catch (e) { if (e.code === 'not_member') kicked(); }
   }, 30000);
+}
+// told in the editor: the leader answered, or (for the leader) someone asks to join
+let told = 0;
+function joinNews(s, r) {
+  if (!joinedIn(s) && r.joined === 'ok') {
+    s.joined = 'ok'; s.role = r.role || s.role; ls.set(SKEY, s);
+    toast('조장이 수락했어요. 새로고침하면 조 ERD를 고칠 수 있어요.', 12000);
+  }
+  const n = Number(r.asking) || 0;
+  if (n > told) toast(`우리 조에 들어오려는 학생이 ${n}명 있어요. 홈에서 수락해 주세요.`, 8000);
+  told = n;
+}
+function toast(m, ms = 5000) {
+  const t = document.createElement('div');
+  t.className = 'gate-toast'; t.setAttribute('role', 'status'); t.textContent = m;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), ms);
 }
 let alerted = false;
 function alertOnce(m) { if (alerted) return; alerted = true; const t = document.createElement('div'); t.className = 'gate-toast'; t.textContent = m; document.body.appendChild(t); }
@@ -602,7 +675,7 @@ async function boot() {
     const r = await rpc('class_info', { p_token: s.token });
     // a session from the old class-code entry has no account: log in again
     if (r.account === null && r.role !== 'guest') { ls.del(SKEY); joinScreen('로그인 방식이 바뀌었어요. 이름, 비밀번호 4자리, 조로 들어와 주세요.'); return; }
-    const cur = { ...s, locked: r.locked, cls: r.class, nick: r.nick, room: r.room, group: r.group ?? s.group, groups: r.groups ?? s.groups, account: r.account ?? s.account, role: r.role || 'member' };
+    const cur = { ...s, locked: r.locked, cls: r.class, nick: r.nick, room: r.room, group: r.group ?? s.group, groups: r.groups ?? s.groups, account: r.account ?? s.account, role: r.role || 'member', joined: r.joined || 'ok' };
     ls.set(SKEY, cur);
     // an ERD link or a diagram in this browser (?id=) opens the editor; otherwise the home page
     if (isGuest(cur) ? location.hash.startsWith('#diagram=') : !cur.account || (location.hash !== '#home' && (location.hash.startsWith('#diagram=') || new URLSearchParams(location.search).has('id')))) start(cur);

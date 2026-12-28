@@ -9,7 +9,7 @@ function server(page) {
   let me = null;
   // like the server: leaders and members write My ERD and their own group; reviewers only comment
   const denied = (p) => {
-    if (!me || me.role === 'visitor') return true;
+    if (!me || me.role === 'visitor' || me.role === 'guest') return true;
     if (me.role === 'reviewer') return p.startsWith('teams/t40') || !(/^teams\/[^/]+\/diagrams\/[^/]+\/comments\/[^/]+$/.test(p) || /^teams\/[^/]+\/notifs\//.test(p));
     if (p.startsWith('teams/t40')) return false;
     if (/^teams\/[^/]+\/diagrams\/[^/]+\/comments\/[^/]+$/.test(p) || /^teams\/[^/]+\/notifs\//.test(p)) return false;
@@ -29,7 +29,7 @@ function server(page) {
     route = r;
     const fn = route.request().url().split('/').pop();
     const a = route.request().postDataJSON() || {};
-    const own = (p) => !p.startsWith('teams/t40') || (me && p.startsWith('teams/' + personal(me.id)));
+    const own = (p) => !p.startsWith('teams/t40') || (me?.id && p.startsWith('teams/' + personal(me.id)));
     let result = null;
     switch (fn) {
       case 'class_public': result = { class: '테스트 수업', groups: 4, locked: false }; break;
@@ -42,7 +42,10 @@ function server(page) {
         result = { token: 'tok-' + acc.id, room: 'room', class: '테스트 수업', nick: a.p_name, locked: false, group: acc.group, groups: 4, account: acc.id, role: acc.role, moved: acc.group !== a.p_group };
         break;
       }
-      case 'class_info': result = { class: '테스트 수업', locked: false, room: 'room', nick: [...accounts].find(([, v]) => v === me)?.[0], account: me?.id, group: me?.group, groups: 4, role: me?.role }; break;
+      case 'guest_login': me = { role: 'guest' };
+        result = { token: 'tok-guest', room: 'room', class: '테스트 수업', nick: '게스트', locked: false, group: null, groups: 4, account: null, role: 'guest' }; break;
+      case 'class_info': if (me?.role === 'guest') { result = { class: '테스트 수업', locked: false, room: 'room', nick: '게스트', account: null, group: null, groups: 4, role: 'guest' }; break; }
+        result = { class: '테스트 수업', locked: false, room: 'room', nick: [...accounts].find(([, v]) => v === me)?.[0], account: me?.id, group: me?.group, groups: 4, role: me?.role }; break;
       case 'group_info': result = crew(); break;
       case 'group_set_role': {
         const t = accounts.get(a.p_name);
@@ -380,6 +383,43 @@ test('roles: a reviewer looks at other groups, and the leader hands over', async
   await expect(page.locator('#hGroup .home-card')).toContainText('2조 설계');
   await expect(page.locator('[data-h=new]')).toHaveCount(0);
   await expect(page.locator('.home-ro').last()).toContainText('방문자는 내 ERD를 만들거나 고칠 수 없어요');
+});
+
+test('a guest enters without a name or password and can only look', async ({ page }) => {
+  await login(page, '갑', '1111', 2);
+  await page.locator('[data-h=new][data-team="2조"]').click();
+  await page.fill('.ask input', '2조 설계');
+  await page.click('.ask .primary');
+  await expect(page.locator('#teamChipText')).toContainText('2조');
+  await page.click('[data-cmd=home]');
+  await page.click('#hOut');
+  const calls = [];
+  page.on('request', (q) => { if (q.url().includes('/rpc/')) calls.push(q.url().split('/').pop()); });
+  await page.click('#guestIn');
+  await expect(page.locator('.home-hero h1')).toHaveText('게스트');
+  await expect(page.locator('.home-team')).toHaveCount(4);
+  await expect(page.locator('.home-team.mine')).toHaveCount(0);
+  await expect(page.locator('#hMine, #hCrew, #hAi, [data-h=new]')).toHaveCount(0);
+  await page.click('.home-team[data-team="2조"]');
+  await expect(page.locator('#hGroup .home-card')).toContainText('2조 설계');
+  await expect(page.locator('.home-del')).toHaveCount(0);
+  // a reload keeps the guest in
+  await page.reload();
+  await expect(page.locator('.home-hero .role-badge')).toHaveText('게스트');
+  await page.click('.home-team[data-team="2조"]');
+  await page.locator('#hGroup .home-card').click();
+  await expect(page.locator('#savedState')).toContainText('읽기 전용 · 게스트');
+  await expect(page.locator('body')).toHaveClass(/no-copy/);
+  await page.keyboard.press('n');
+  await page.mouse.click(500, 400);
+  await expect(page.locator('.erd-table')).toHaveCount(0);
+  await page.locator('[data-cmd=ai]').first().click();
+  await expect(page.locator('#aiMcp')).toContainText('게스트는 AI를 연결할 수 없어요');
+  await page.keyboard.press('Escape');
+  await page.locator('[data-cmd=home]').first().click();
+  await page.click('#hOut');
+  await expect(page.locator('#guestIn')).toBeVisible();
+  expect(calls.filter((c) => /doc_set|doc_delete|erd_delete|ai_key|group_/.test(c))).toEqual([]);
 });
 
 test('the admin moves a student to another group and changes the role', async ({ page }) => {

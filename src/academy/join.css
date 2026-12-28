@@ -280,7 +280,16 @@ body { margin: 0 }
 .role-badge.r-leader { background: #6352ea }
 .role-badge.r-member { background: #3f7d5a }
 .role-badge.r-reviewer { background: #b7791f }
-.role-badge.r-visitor { background: #6b6b76 }
+.role-badge.r-visitor, .role-badge.r-guest { background: #6b6b76 }
+.guest-in { margin-top: 14px; padding-top: 14px; border-top: 1px solid #e3e3ea }
+.welcome .guest-in .g-btn { display: block; width: 100%; min-height: 44px; border: 1px solid #c9c7dc; border-radius: 8px; background: #fff; color: #4a3fc0; font-weight: 700; cursor: pointer }
+.welcome .guest-in .g-btn:hover { background: #f4f2ff }
+.welcome .guest-in small { display: block; margin-top: 8px; color: #6d6d7a; font-size: 13px; text-align: center }
+@media (min-width: 761px) and (max-height: 900px) {
+  .welcome main { padding: 24px 0 }
+  .entry { padding-bottom: 0 }
+  .entry > p { margin: 10px 0 20px }
+}
 .home-teams { flex-wrap: wrap }
 .home-team { cursor: pointer }
 .home-team:hover b { outline: 2px solid #8b7cf6 }

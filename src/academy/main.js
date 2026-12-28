@@ -652,7 +652,7 @@ let told = 0;
 function joinNews(s, r) {
   if (!joinedIn(s) && r.joined === 'ok') {
     s.joined = 'ok'; s.role = r.role || s.role; ls.set(SKEY, s);
-    toast('조장이 수락했어요. 새로고침하면 조 ERD를 고칠 수 있어요.', 12000);
+    toast('조장이 수락했어요. 새로고침한 뒤 조 ERD를 다시 열면 고칠 수 있어요.', 12000);
   }
   const n = Number(r.asking) || 0;
   if (n > told) toast(`우리 조에 들어오려는 학생이 ${n}명 있어요. 홈에서 수락해 주세요.`, 8000);

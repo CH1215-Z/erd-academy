@@ -51,6 +51,10 @@ test('a table takes any colour code; the picker stays beside it', async ({ page 
   await expect(t).toHaveCSS('background-color', 'rgb(172, 72, 36)');
   await expect(pop(page).locator('.cp-recent button')).toHaveCount(1);
   await expect(pop(page).locator('.cp-recent button')).toHaveAttribute('aria-pressed', 'true');
+  // one row, however many there are
+  const cells = page.locator('.cp-recent > *');
+  await expect(cells).toHaveCount(10);
+  expect(await cells.evaluateAll((els) => new Set(els.map((x) => x.offsetTop)).size)).toBe(1);
   await page.fill('.cp-hex', '#123456');
   await page.click('.cp-code [type=submit]');
   await expect.poll(async () => (await saved(page)).tables[0].color).toBe('#123456');

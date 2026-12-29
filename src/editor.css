@@ -522,14 +522,14 @@ textarea.code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, 
 .cp-tabs button[aria-pressed=true] { background: #6d5ce8; color: #fff; }
 .cp-list h5 { margin: 8px -10px 7px; padding: 3px 10px; background: #1b1c1f; font-size: 11.5px; font-weight: 600; color: #d5d7dd; }
 .cp-list h5:first-child { margin-top: 0; }
-.cp-top { display: flex; gap: 6px; align-items: stretch; }
-.cp-recent { flex: 1; display: grid; grid-template-columns: repeat(11, 1fr); gap: 2px; align-content: start; }
+.cp-top { display: flex; gap: 6px; align-items: center; }
+.cp-recent { flex: 1; display: grid; grid-template-columns: repeat(10, 1fr); gap: 2px; }
 .cp-grid { display: grid; grid-template-columns: repeat(14, 1fr); gap: 2px; }
 .cp-recent > *, .cp-grid > * { width: auto; height: auto; aspect-ratio: 1; border-radius: 2px; }
 .tt-pop .sw:hover { position: relative; z-index: 1; }
 .tt-pop .sw[aria-pressed=true] { position: relative; z-index: 2; box-shadow: 0 0 0 1px #1f2023, 0 0 0 3px #fff; }
 .cp-empty { background: #ffffff0d; }
-.cp-pick, .cp-now { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 5px; }
+.cp-pick, .cp-now { flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; }
 .cp-pick { display: grid; place-items: center; background: #f4f4f4; color: #222; cursor: pointer; }
 .cp-now { overflow: hidden; background: repeating-conic-gradient(#bbb 0 25%, #fff 0 50%) 0 0 / 10px 10px; box-shadow: 0 0 0 1px #ffffff3d; }
 .cp-now i { display: block; width: 100%; height: 100%; }

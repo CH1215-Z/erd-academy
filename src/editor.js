@@ -1584,7 +1584,7 @@ function swatchRow(kind, value) {
   return `<div class="swatches">${colorCells(kind, set, now)}${own ? colorCells(kind, codeCells([own]), own) : ''}<button class="sw more" data-act="colormore" data-kind="${kind}" title="더 많은 색, 색깔 코드" aria-label="더 많은 색, 색깔 코드"><span class="material-icons">add</span></button></div>`;
 }
 // the colours used last, kept in this browser
-const RECENT = 22;
+const RECENT = 10; // one row
 const recentColors = () => { try { return JSON.parse(pref('erd:colors', '[]')).map(hexOf).filter(Boolean).slice(0, RECENT); } catch { return []; } };
 const keepColor = (hex) => setPref('erd:colors', JSON.stringify([hex, ...recentColors().filter((c) => c !== hex)].slice(0, RECENT)));
 

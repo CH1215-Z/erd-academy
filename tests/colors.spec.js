@@ -94,7 +94,7 @@ test('memos, shapes and lines use the same picker', async ({ page }) => {
   await expect.poll(async () => { const d = await saved(page); return [d.memos[0].color, d.shapes[0].fill, d.shapes[0].stroke, d.shapes[1].fill, d.links[0].color]; }).toEqual(['#102030', '#ABCDEF', '#E8242B', 'white', '#00AA55']);
 });
 
-test('the custom field, transparency and a palette of one\'s own', async ({ page }) => {
+test('the custom field and transparency', async ({ page }) => {
   await open(page);
   const memo = page.locator('.erd-memo'), hex = page.locator('.cp-hex');
   const color = async () => (await saved(page)).memos[0].color;
@@ -125,12 +125,6 @@ test('the custom field, transparency and a palette of one\'s own', async ({ page
   await page.locator('.cp-alpha').fill('0');
   await expect.poll(color).toBe('#336699');
 
-  await page.fill('.cp-new input', '우리 조 <b>');
-  await page.keyboard.press('Enter');
-  await expect(page.locator('.cp-sets')).toHaveValue('우리 조 <b>');
-  await expect(page.locator('.cp-grid button')).toHaveCount(1 + await page.locator('.cp-recent button').count());
-  await page.click('[data-cp=drop]');
-  await expect(page.locator('.cp-grid button')).toHaveCount(84);
   // back to the usual colour
   await page.locator('.cp-grid button').first().click();
   await expect.poll(color).toBe('yellow');

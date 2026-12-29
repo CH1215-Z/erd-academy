@@ -1583,13 +1583,10 @@ function swatchRow(kind, value) {
   const own = now[0] === '#' && hexOf(now);
   return `<div class="swatches">${colorCells(kind, set, now)}${own ? colorCells(kind, codeCells([own]), own) : ''}<button class="sw more" data-act="colormore" data-kind="${kind}" title="더 많은 색, 색깔 코드" aria-label="더 많은 색, 색깔 코드"><span class="material-icons">add</span></button></div>`;
 }
-// kept in this browser: the colours used last, and palettes saved from them
-const listPref = (k) => { try { const v = JSON.parse(pref(k, '[]')); return Array.isArray(v) ? v : []; } catch { return []; } };
-const codes = (v) => (Array.isArray(v) ? v : []).map(hexOf).filter(Boolean);
+// the colours used last, kept in this browser
 const RECENT = 22;
-const recentColors = () => codes(listPref('erd:colors')).slice(0, RECENT);
+const recentColors = () => { try { return JSON.parse(pref('erd:colors', '[]')).map(hexOf).filter(Boolean).slice(0, RECENT); } catch { return []; } };
 const keepColor = (hex) => setPref('erd:colors', JSON.stringify([hex, ...recentColors().filter((c) => c !== hex)].slice(0, RECENT)));
-const myPalettes = () => listPref('erd:palettes').filter((p) => p && typeof p.name === 'string').map((p) => ({ name: p.name, colors: codes(p.colors) }));
 
 const colorEls = (type, ids) => ids.map((id) => {
   const q = CSS.escape(id);
@@ -1620,7 +1617,7 @@ function colorPop(btn, kind) {
   pop.setAttribute('role', 'dialog');
   pop.setAttribute('aria-label', '색상');
   const q = (s) => pop.querySelector(s);
-  let hsl = { h: 0, s: 1, l: 0.5 }, alpha = 1, palette = ''; // palette: name of a saved one, '' = the built-in
+  let hsl = { h: 0, s: 1, l: 0.5 }, alpha = 1;
   const code = () => withAlpha(hslHex(hsl), alpha);
   // hue and saturation stay where they are for colours that do not have them (white, black, gray)
   const take = (hex) => {
@@ -1647,9 +1644,7 @@ function colorPop(btn, kind) {
     const shown = hexOf(set.find(([k]) => k === now)?.[1] || now);
     if (shown) take(shown); else alpha = 1;
     const at = now[0] === '#' ? now : '';
-    const recent = recentColors(), mine = myPalettes();
-    const saved = mine.find((p) => p.name === palette);
-    if (!saved) palette = '';
+    const recent = recentColors();
     // the first cell: no fill for shapes, the usual colour for the rest
     const first = kind === 'fill' ? 'none' : none;
     const lead = set.filter(([k]) => k === first).map(([k, v]) => [k, v, kind === 'fill' ? '채우기 없음' : '기본색']);
@@ -1658,9 +1653,8 @@ function colorPop(btn, kind) {
 <div class="cp-list">${parts.length > 1 ? `<div class="cp-tabs">${parts.map((k) => `<button data-part="${k}" aria-pressed="${k === kind}">${COLOR_KINDS[k].label}</button>`).join('')}</div>` : ''}
 <h5>최근에 쓴 색</h5>
 <div class="cp-top"><div class="cp-recent">${colorCells(kind, codeCells(recent), at)}${'<i class="cp-empty"></i>'.repeat(RECENT - recent.length)}</div>${window.EyeDropper ? '<button class="cp-pick" data-cp="pick" title="화면에서 색 가져오기" aria-label="화면에서 색 가져오기"><span class="material-icons">colorize</span></button>' : ''}<span class="cp-now" title="지금 색"><i></i></span></div>
-<h5>${label === '색' ? '색' : label + ' 색'}<select class="cp-sets" aria-label="팔레트 고르기"><option value="">기본 팔레트</option>${mine.map((p) => `<option${p.name === palette ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>${saved ? '<button data-cp="drop" title="이 팔레트 지우기" aria-label="이 팔레트 지우기"><span class="material-icons">delete_outline</span></button>' : ''}</h5>
-<div class="cp-grid">${colorCells(kind, [...lead, ...codeCells(saved ? saved.colors : GRID_COLORS)], at.slice(0, 7) || now)}</div>
-<form class="cp-new"><span class="material-icons">palette</span><input maxlength="20" placeholder="새 팔레트 이름" aria-label="새 팔레트 이름" autocomplete="off"><button title="최근에 쓴 색을 팔레트로 저장" aria-label="최근에 쓴 색을 팔레트로 저장"><span class="material-icons">add</span></button></form>
+<h5>${label === '색' ? '색' : label + ' 색'}</h5>
+<div class="cp-grid">${colorCells(kind, [...lead, ...codeCells(GRID_COLORS)], at.slice(0, 7) || now)}</div>
 <div class="cp-line"><label>투명도<input type="range" class="cp-alpha" min="0" max="100"></label><input type="number" class="cp-pct" min="0" max="100" aria-label="투명도 (%)">%</div>
 <h5>사용자 정의 색상</h5>
 <div class="cp-custom"><div class="cp-field" data-drag="field" tabindex="0" role="application" aria-label="색조와 밝기. 화살표 키로 옮기기"><i></i></div><div class="cp-sat" data-drag="sat" tabindex="0" role="application" aria-label="선명도. 위아래 화살표 키로 옮기기" title="선명도"><i></i></div></div></div>
@@ -1711,7 +1705,6 @@ function colorPop(btn, kind) {
     // a cell of the grid keeps the transparency that is set; a recent colour brings its own
     else if (b) { const c = b.dataset.color; apply(c[0] === '#' && !b.closest('.cp-recent') ? withAlpha(c, c.length === 9 ? alphaOf(c) : alpha) : c); }
     else if (act === 'close') close();
-    else if (act === 'drop') { setPref('erd:palettes', JSON.stringify(myPalettes().filter((p) => p.name !== palette))); palette = ''; draw(); }
     else if (act === 'pick') new window.EyeDropper().open().then((r) => { const hex = hexOf(r.sRGBHex); if (hex && pop.isConnected) apply(withAlpha(hex, alpha)); }, () => { /* cancelled */ });
   });
   pop.addEventListener('input', (e) => {
@@ -1719,20 +1712,9 @@ function colorPop(btn, kind) {
     if (e.target.matches('.cp-alpha, .cp-pct')) { alpha = 1 - Math.max(0, Math.min(100, Number(e.target.value) || 0)) / 100; show(); }
     else if (e.target.matches('.cp-hex')) { const hex = hexOf(e.target.value); if (hex) { const a = alpha; take(hex); if (hex.length < 9) alpha = a; show(true); } }
   });
-  pop.addEventListener('change', (e) => {
-    if (e.target.matches('.cp-alpha, .cp-pct')) apply(code());
-    else if (e.target.matches('.cp-sets')) { palette = e.target.value; draw(); }
-  });
+  pop.addEventListener('change', (e) => { if (e.target.matches('.cp-alpha, .cp-pct')) apply(code()); });
   pop.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (e.target.matches('.cp-new')) {
-      const name = q('.cp-new input').value.trim(), colors = recentColors();
-      if (!name) { say('팔레트 이름을 먼저 써 주세요.'); return; }
-      if (!colors.length) { say('최근에 쓴 색이 없어요. 색을 몇 개 고른 뒤 저장해 주세요.'); return; }
-      setPref('erd:palettes', JSON.stringify([...myPalettes().filter((p) => p.name !== name), { name, colors }].slice(-20)));
-      palette = name; draw();
-      return;
-    }
     if (!hexOf(q('.cp-hex').value)) { say('색깔 코드는 #FF6B35처럼 0~9, A~F 여섯 자리로 써 주세요.'); return; }
     apply(code());
   });

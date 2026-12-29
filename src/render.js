@@ -16,7 +16,8 @@ function shades(mini) {
   const rgb = rgbOf(mini);
   const mix = (base, ratio) => '#' + rgb.map(n =>
     Math.round(base + (n-base)*ratio).toString(16).padStart(2,'0')).join('');
-  return { mini, head: mix(0,Math.min(1,98/brightness(mini))), body: mix(38,0.16), pk: mix(80,0.62) };
+  const see = mini.slice(7); // a see-through colour stays so in every part
+  return { mini, head: mix(0,Math.min(1,98/brightness(mini))) + see, body: mix(38,0.16) + see, pk: mix(80,0.62) + see };
 }
 export const THEMES = Object.fromEntries(palette.map(([key,label,mini]) =>
   [key, { label, ...(originalThemes[key] || shades(mini)) }]));
@@ -103,7 +104,7 @@ export function tableHtml(d, t, { selected = false, fks, colMode = 'all' } = {})
   }).join('');
   if (!ncell) ncell = 1 + (mode === 'both' ? 1 : 0) + Object.values(show).filter(Boolean).length;
   const vars = light
-    ? `--th:${t.color && t.color !== 'default' ? th.head : '#c9cfdb'};--tb:#ffffff;--tp:${t.color && t.color !== 'default' ? th.pk + '44' : '#fbe7c6'}`
+    ? `--th:${t.color && t.color !== 'default' ? th.head : '#c9cfdb'};--tb:#ffffff;--tp:${t.color && t.color !== 'default' ? th.pk.slice(0, 7) + '44' : '#fbe7c6'}`
     : `--th:${th.head};--tb:${th.body};--tp:${th.pk}`;
   const style = `left:${t.x}px;top:${t.y}px;${vars}`;
   const cls = `erd-table${selected ? ' sel' : ''}${light ? ' tlight' + (!t.color || t.color === 'default' ? ' tlight-def' : '') : ''}`;

@@ -2,7 +2,7 @@ import './site.css';
 import './editor.css';
 import { LOGO_SVG, BOOKS_SVG, BRAND, toast, mountNotice, wireCommon, newDiagramId } from './site.js';
 import { getSample, blankDiagram, defaultDomains } from './samples.js';
-import { MORE_COLORS, hexOf, paint } from './colors.js';
+import { GRID_COLORS, hexOf, paint, alphaOf, withAlpha, hslOf, hslHex } from './colors.js';
 import {
   THEMES, themeOf, memoFill, MEMO_COLORS, CARDS, CARD_ORDER, REL_COLORS, esc, cardIcon, tableHtml, memoHtml, measure, drawRelations, fkColumnIds, colType, showOf, SHOW_DEFAULT,
 } from './render.js';
@@ -1583,8 +1583,13 @@ function swatchRow(kind, value) {
   const own = now[0] === '#' && hexOf(now);
   return `<div class="swatches">${colorCells(kind, set, now)}${own ? colorCells(kind, codeCells([own]), own) : ''}<button class="sw more" data-act="colormore" data-kind="${kind}" title="더 많은 색, 색깔 코드" aria-label="더 많은 색, 색깔 코드"><span class="material-icons">add</span></button></div>`;
 }
-const recentColors = () => { try { return JSON.parse(pref('erd:colors', '[]')).map(hexOf).filter(Boolean).slice(0, 9); } catch { return []; } };
-const keepColor = (hex) => setPref('erd:colors', JSON.stringify([hex, ...recentColors().filter((c) => c !== hex)].slice(0, 9)));
+// kept in this browser: the colours used last, and palettes saved from them
+const listPref = (k) => { try { const v = JSON.parse(pref(k, '[]')); return Array.isArray(v) ? v : []; } catch { return []; } };
+const codes = (v) => (Array.isArray(v) ? v : []).map(hexOf).filter(Boolean);
+const RECENT = 22;
+const recentColors = () => codes(listPref('erd:colors')).slice(0, RECENT);
+const keepColor = (hex) => setPref('erd:colors', JSON.stringify([hex, ...recentColors().filter((c) => c !== hex)].slice(0, RECENT)));
+const myPalettes = () => listPref('erd:palettes').filter((p) => p && typeof p.name === 'string').map((p) => ({ name: p.name, colors: codes(p.colors) }));
 
 const colorEls = (type, ids) => ids.map((id) => {
   const q = CSS.escape(id);
@@ -1603,10 +1608,6 @@ function colorSpot() {
   return on.length ? { x: Math.max(...on.map((r) => r.x + r.w)), y: Math.min(...on.map((r) => r.y)) - 24 } : null;
 }
 
-// the swatches come round or square; the choice is this browser's
-const showSwatchShape = () => document.body.classList.toggle('sw-square', pref('erd:swatch', 'round') === 'square');
-showSwatchShape();
-
 let closeColorPop = null;
 function colorPop(btn, kind) {
   closeColorPop?.();
@@ -1618,22 +1619,54 @@ function colorPop(btn, kind) {
   pop.className = 'tt-pop';
   pop.setAttribute('role', 'dialog');
   pop.setAttribute('aria-label', '색상');
-  const hexNow = () => {
-    const now = colorNow(kind, ids);
-    const v = COLOR_KINDS[kind].set.find(([k]) => k === now)?.[1] || now;
-    return hexOf(v) || '';
+  const q = (s) => pop.querySelector(s);
+  let hsl = { h: 0, s: 1, l: 0.5 }, alpha = 1, palette = ''; // palette: name of a saved one, '' = the built-in
+  const code = () => withAlpha(hslHex(hsl), alpha);
+  // hue and saturation stay where they are for colours that do not have them (white, black, gray)
+  const take = (hex) => {
+    alpha = alphaOf(hex);
+    if (hex.slice(0, 7) === hslHex(hsl)) return;
+    const n = hslOf(hex);
+    hsl = { h: n.s ? n.h : hsl.h, s: n.l > 0 && n.l < 1 ? n.s : hsl.s, l: n.l };
+  };
+  // everything in the picker follows a drag; the item itself changes on letting go
+  const show = (typing) => {
+    const hex = code(), solid = hex.slice(0, 7), clear = Math.round((1 - alpha) * 100);
+    q('.cp-now i').style.background = hex;
+    if (!typing) q('.cp-hex').value = solid;
+    q('.cp-alpha').value = clear;
+    if (document.activeElement !== q('.cp-pct')) q('.cp-pct').value = clear;
+    const dot = q('.cp-field i');
+    dot.style.left = hsl.h / 3.6 + '%'; dot.style.top = hsl.l * 100 + '%'; dot.style.background = solid;
+    q('.cp-sat').style.background = `linear-gradient(${hslHex({ ...hsl, s: 1 })}, ${hslHex({ ...hsl, s: 0 })})`;
+    q('.cp-sat i').style.top = (1 - hsl.s) * 100 + '%';
   };
   const draw = () => {
-    const now = colorNow(kind, ids), hex = hexNow(), recent = recentColors();
-    const more = kind === 'table' ? MORE_COLORS : [...TABLE_SET.map(([, v]) => hexOf(v)), ...MORE_COLORS];
-    const top = pop.querySelector('.cp-list')?.scrollTop || 0;
-    const square = pref('erd:swatch', 'round') === 'square';
-    pop.innerHTML = `<div class="cp-head"><b>색상</b><span class="cp-look" role="group" aria-label="색 칸 모양"><button data-look="round" title="원형으로 보기" aria-label="원형으로 보기" aria-pressed="${!square}"><i></i></button><button data-look="square" title="사각형으로 보기" aria-label="사각형으로 보기" aria-pressed="${square}"><i></i></button></span></div>${parts.length > 1 ? `<div class="cp-tabs">${parts.map((k) => `<button data-part="${k}" aria-pressed="${k === kind}">${COLOR_KINDS[k].label}</button>`).join('')}</div>` : ''}
-<div class="cp-list"><h5>기본 색</h5><div class="cp-grid">${colorCells(kind, COLOR_KINDS[kind].set, now)}</div>
-<h5>더 많은 색</h5><div class="cp-grid">${colorCells(kind, codeCells(more), now)}</div>
-${recent.length ? `<h5>최근에 쓴 색</h5><div class="cp-grid cp-recent">${colorCells(kind, codeCells(recent), now)}</div>` : ''}</div>
-<form class="cp-code"><input type="color" value="${(hex || '#888888').toLowerCase()}" title="색 직접 고르기" aria-label="색 직접 고르기"><input class="cp-hex" value="${hex}" placeholder="#FF6B35" maxlength="9" spellcheck="false" autocomplete="off" aria-label="색깔 코드"><button type="submit">적용</button></form><p class="cp-err" role="alert"></p>`;
-    pop.querySelector('.cp-list').scrollTop = top;
+    const { set, label, none } = COLOR_KINDS[kind];
+    const now = colorNow(kind, ids);
+    const shown = hexOf(set.find(([k]) => k === now)?.[1] || now);
+    if (shown) take(shown); else alpha = 1;
+    const at = now[0] === '#' ? now : '';
+    const recent = recentColors(), mine = myPalettes();
+    const saved = mine.find((p) => p.name === palette);
+    if (!saved) palette = '';
+    // the first cell: no fill for shapes, the usual colour for the rest
+    const first = kind === 'fill' ? 'none' : none;
+    const lead = set.filter(([k]) => k === first).map(([k, v]) => [k, v, kind === 'fill' ? '채우기 없음' : '기본색']);
+    const top = q('.cp-list')?.scrollTop || 0;
+    pop.innerHTML = `<header class="cp-title"><b>${label === '색' ? '색상' : label}</b><button data-cp="close" title="닫기" aria-label="닫기"><span class="material-icons">close</span></button></header>
+<div class="cp-list">${parts.length > 1 ? `<div class="cp-tabs">${parts.map((k) => `<button data-part="${k}" aria-pressed="${k === kind}">${COLOR_KINDS[k].label}</button>`).join('')}</div>` : ''}
+<h5>최근에 쓴 색</h5>
+<div class="cp-top"><div class="cp-recent">${colorCells(kind, codeCells(recent), at)}${'<i class="cp-empty"></i>'.repeat(RECENT - recent.length)}</div>${window.EyeDropper ? '<button class="cp-pick" data-cp="pick" title="화면에서 색 가져오기" aria-label="화면에서 색 가져오기"><span class="material-icons">colorize</span></button>' : ''}<span class="cp-now" title="지금 색"><i></i></span></div>
+<h5>${label === '색' ? '색' : label + ' 색'}<select class="cp-sets" aria-label="팔레트 고르기"><option value="">기본 팔레트</option>${mine.map((p) => `<option${p.name === palette ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>${saved ? '<button data-cp="drop" title="이 팔레트 지우기" aria-label="이 팔레트 지우기"><span class="material-icons">delete_outline</span></button>' : ''}</h5>
+<div class="cp-grid">${colorCells(kind, [...lead, ...codeCells(saved ? saved.colors : GRID_COLORS)], at.slice(0, 7) || now)}</div>
+<form class="cp-new"><span class="material-icons">palette</span><input maxlength="20" placeholder="새 팔레트 이름" aria-label="새 팔레트 이름" autocomplete="off"><button title="최근에 쓴 색을 팔레트로 저장" aria-label="최근에 쓴 색을 팔레트로 저장"><span class="material-icons">add</span></button></form>
+<div class="cp-line"><label>투명도<input type="range" class="cp-alpha" min="0" max="100"></label><input type="number" class="cp-pct" min="0" max="100" aria-label="투명도 (%)">%</div>
+<h5>사용자 정의 색상</h5>
+<div class="cp-custom"><div class="cp-field" data-drag="field" tabindex="0" role="application" aria-label="색조와 밝기. 화살표 키로 옮기기"><i></i></div><div class="cp-sat" data-drag="sat" tabindex="0" role="application" aria-label="선명도. 위아래 화살표 키로 옮기기" title="선명도"><i></i></div></div></div>
+<form class="cp-code"><label>HEX<input class="cp-hex" placeholder="#FF6B35" maxlength="9" spellcheck="false" autocomplete="off" aria-label="색깔 코드"></label><button type="submit">적용</button></form><p class="cp-err" role="alert"></p>`;
+    q('.cp-list').scrollTop = top;
+    show();
   };
   // beside what is being coloured, so the change can be seen: right, or left when there is no room
   const place = () => {
@@ -1659,7 +1692,13 @@ ${recent.length ? `<h5>최근에 쓴 색</h5><div class="cp-grid cp-recent">${co
     closeColorPop = null;
   };
   closeColorPop = close;
-  const apply = (value) => { setColor(kind, ids, value); draw(); };
+  const say = (m) => { q('.cp-err').textContent = m; };
+  const apply = (value) => {
+    const on = document.activeElement, back = ['cp-field', 'cp-sat', 'cp-alpha', 'cp-pct', 'cp-hex'].find((c) => on?.classList.contains(c));
+    if (value[0] === '#') keepColor(value);
+    setColor(kind, ids, value); draw();
+    if (back) q('.' + back).focus({ preventScroll: true });
+  };
   draw();
   document.body.appendChild(pop);
   document.body.classList.add('picking-color'); // a selected line shows its own colour meanwhile
@@ -1667,23 +1706,63 @@ ${recent.length ? `<h5>최근에 쓴 색</h5><div class="cp-grid cp-recent">${co
   document.addEventListener('pointerdown', outside, true);
   document.addEventListener('keydown', key, true);
   pop.addEventListener('click', (e) => {
-    const part = e.target.closest('[data-part]'), b = e.target.closest('[data-color]');
-    const look = e.target.closest('[data-look]');
-    if (look) { setPref('erd:swatch', look.dataset.look); showSwatchShape(); draw(); } else if (part) { kind = part.dataset.part; draw(); place(); } else if (b) apply(b.dataset.color);
+    const part = e.target.closest('[data-part]'), b = e.target.closest('[data-color]'), act = e.target.closest('[data-cp]')?.dataset.cp;
+    if (part) { kind = part.dataset.part; draw(); place(); }
+    // a cell of the grid keeps the transparency that is set; a recent colour brings its own
+    else if (b) { const c = b.dataset.color; apply(c[0] === '#' && !b.closest('.cp-recent') ? withAlpha(c, c.length === 9 ? alphaOf(c) : alpha) : c); }
+    else if (act === 'close') close();
+    else if (act === 'drop') { setPref('erd:palettes', JSON.stringify(myPalettes().filter((p) => p.name !== palette))); palette = ''; draw(); }
+    else if (act === 'pick') new window.EyeDropper().open().then((r) => { const hex = hexOf(r.sRGBHex); if (hex && pop.isConnected) apply(withAlpha(hex, alpha)); }, () => { /* cancelled */ });
   });
   pop.addEventListener('input', (e) => {
-    pop.querySelector('.cp-err').textContent = '';
-    const hex = pop.querySelector('.cp-hex'), wheel = pop.querySelector('[type=color]');
-    if (e.target === wheel) hex.value = wheel.value.toUpperCase();
-    else if (hexOf(hex.value)) wheel.value = hexOf(hex.value).toLowerCase();
+    say('');
+    if (e.target.matches('.cp-alpha, .cp-pct')) { alpha = 1 - Math.max(0, Math.min(100, Number(e.target.value) || 0)) / 100; show(); }
+    else if (e.target.matches('.cp-hex')) { const hex = hexOf(e.target.value); if (hex) { const a = alpha; take(hex); if (hex.length < 9) alpha = a; show(true); } }
   });
-  const own = () => {
-    const hex = hexOf(pop.querySelector('.cp-hex').value);
-    if (!hex) { pop.querySelector('.cp-err').textContent = '색깔 코드는 #FF6B35처럼 0~9, A~F 여섯 자리로 써 주세요.'; return; }
-    keepColor(hex); apply(hex); place();
-  };
-  pop.addEventListener('change', (e) => { if (e.target.type === 'color') own(); });
-  pop.addEventListener('submit', (e) => { e.preventDefault(); own(); });
+  pop.addEventListener('change', (e) => {
+    if (e.target.matches('.cp-alpha, .cp-pct')) apply(code());
+    else if (e.target.matches('.cp-sets')) { palette = e.target.value; draw(); }
+  });
+  pop.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (e.target.matches('.cp-new')) {
+      const name = q('.cp-new input').value.trim(), colors = recentColors();
+      if (!name) { say('팔레트 이름을 먼저 써 주세요.'); return; }
+      if (!colors.length) { say('최근에 쓴 색이 없어요. 색을 몇 개 고른 뒤 저장해 주세요.'); return; }
+      setPref('erd:palettes', JSON.stringify([...myPalettes().filter((p) => p.name !== name), { name, colors }].slice(-20)));
+      palette = name; draw();
+      return;
+    }
+    if (!hexOf(q('.cp-hex').value)) { say('색깔 코드는 #FF6B35처럼 0~9, A~F 여섯 자리로 써 주세요.'); return; }
+    apply(code());
+  });
+  pop.addEventListener('pointerdown', (e) => {
+    const area = e.target.closest('[data-drag]');
+    if (!area || e.button) return;
+    e.preventDefault();
+    area.focus({ preventScroll: true });
+    area.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      const r = area.getBoundingClientRect(), x = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)), y = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+      if (area.dataset.drag === 'sat') hsl.s = 1 - y;
+      else { hsl.h = x * 359.9; hsl.l = y; if (!hsl.s) hsl.s = 1; } // from gray every point would stay gray
+      say(''); show();
+    };
+    move(e);
+    area.addEventListener('pointermove', move);
+    area.addEventListener('pointerup', () => apply(code()), { once: true });
+    area.addEventListener('pointercancel', draw, { once: true });
+  });
+  pop.addEventListener('keydown', (e) => {
+    const area = e.target.closest('[data-drag]'), d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!area || !d) return;
+    e.preventDefault(); e.stopPropagation(); // the arrows would move the table
+    const to = (v) => Math.max(0, Math.min(1, v));
+    if (area.dataset.drag === 'sat') hsl.s = to(hsl.s - d[1] * 0.02);
+    else { hsl.h = Math.max(0, Math.min(359.9, hsl.h + d[0] * 4)); hsl.l = to(hsl.l + d[1] * 0.02); }
+    show();
+  });
+  pop.addEventListener('keyup', (e) => { if (e.target.closest('[data-drag]') && e.key.startsWith('Arrow')) apply(code()); });
 }
 function editDetails(t, column) {
   const original = { ...(column || t) };

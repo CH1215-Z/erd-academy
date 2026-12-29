@@ -136,8 +136,8 @@ test('all table and row buttons with real data changes', async ({page}) => {
   await page.click('.erd-details [type=submit]');
   await expect(t.locator('.t-log')).toHaveText('회원');
   await page.click('[data-tt=color]');
-  await page.click('.tt-pop [data-color=blue]');
-  await expect(t).toHaveCSS('background-color','rgb(28, 79, 134)');
+  await page.click('.tt-pop .cp-grid [data-color="#1C75BC"]');
+  await expect(t).toHaveCSS('background-color','rgb(28, 116, 187)');
   await page.click('[data-tt=dup]');
   await expect(page.locator('.erd-table')).toHaveCount(1);
   await page.keyboard.press('Escape');
@@ -382,20 +382,20 @@ test('table colour grid, compact buttons and undo',async ({page})=>{
   const t = await entity(page,'members');
   expect((await page.locator('.tt-r').boundingBox()).width).toBe(104);
   await page.click('[data-tt=color]');
-  const colors = page.locator('.tt-pop .cp-grid').first().locator('button');
-  await expect(colors).toHaveCount(36);
-  expect(await colors.evaluateAll(btns=>new Set(btns.map(b=>b.offsetTop)).size)).toBe(4);
-  await page.click('.tt-pop [data-color=plum]');
-  await expect(t).toHaveCSS('background-color','rgb(84, 40, 133)');
+  const colors = page.locator('.tt-pop .cp-grid button');
+  await expect(colors).toHaveCount(84);
+  expect(await colors.evaluateAll(btns=>new Set(btns.map(b=>b.offsetTop)).size)).toBe(6);
+  await page.click('.tt-pop .cp-grid [data-color="#6A2D91"]');
+  await expect(t).toHaveCSS('background-color','rgb(106, 45, 145)');
   await page.keyboard.press('Control+z');
   await expect(t).toHaveCSS('background-color','rgb(25, 25, 25)');
   await page.keyboard.press('Control+Shift+z');
   await page.click('[data-tt=color]');
-  await expect(page.locator('.tt-pop [data-color=plum]')).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('.tt-pop .cp-grid [data-color="#6A2D91"]')).toHaveAttribute('aria-pressed','true');
   await page.keyboard.press('Escape');
   await expect(page.locator('.tt-pop')).toHaveCount(0);
   await page.reload();
-  await expect(t).toHaveCSS('background-color','rgb(84, 40, 133)');
+  await expect(t).toHaveCSS('background-color','rgb(106, 45, 145)');
 });
 
 test('selecting text in a dialog and letting go outside keeps the dialog open', async ({page}) => {

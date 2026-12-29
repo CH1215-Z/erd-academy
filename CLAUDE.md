@@ -77,8 +77,8 @@ CHROMIUM_PATH=/opt/pw-browsers/chromium npx playwright test --trace off --report
 
 ### 색
 
-- 테이블·메모·도형·연결선의 색은 `blue` 같은 이름이나 `#FF6B35` 같은 코드로 저장해요. 색은 화면의 style에 들어가니 꼭 `src/colors.js`의 `hexOf`·`paint`나 `themeOf`를 거쳐서 쓰세요. 저장된 값을 그대로 넣으면 안 돼요.
-- 색상 선택창(`editor.js`의 `colorPop`)은 고르는 대상의 오른쪽에 떠요. 색 칸은 원형(기본)과 사각형 두 가지이고, 고른 모양은 그 브라우저에만 저장돼요. 둘 다 사용자가 정한 것이에요.
+- 테이블·메모·도형·연결선의 색은 `blue` 같은 이름이나 `#FF6B35` 같은 코드로 저장해요. 투명도가 있으면 뒤에 두 자리가 더 붙어요(`#FF6B3580`). 색은 화면의 style에 들어가니 꼭 `src/colors.js`의 `hexOf`·`paint`나 `themeOf`를 거쳐서 쓰세요. 저장된 값을 그대로 넣으면 안 돼요.
+- 색상 선택창(`editor.js`의 `colorPop`)은 고르는 대상의 오른쪽에 떠요. 구성(최근에 쓴 색, 색 칸, 내 팔레트, 투명도, 사용자 정의 색상, HEX)은 사용자가 보낸 그림을 따른 것이에요. 최근에 쓴 색과 내 팔레트는 그 브라우저에만 저장돼요.
 
 ### 권한
 

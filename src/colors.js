@@ -11,24 +11,39 @@ export const TABLE_COLORS = [
   ['pink','분홍','#cc51ae'], ['berry','산딸기','#a92356'], ['wine','와인','#791740'], ['gray','회색','#888888'], ['charcoal','먹색','#424242'],
 ];
 
-// More colours for the picker, light to dark. These, and any code typed in, are stored as the code itself.
-export const MORE_COLORS = [
-  '#F9B4B4', '#F9CDB4', '#F9E4B4', '#E8F9B4', '#B4F9CB', '#B4F9F3', '#B4DCF9', '#B9B4F9', '#F9B4ED',
-  '#F36868', '#F39B68', '#F3C968', '#D0F368', '#68F396', '#68F3E7', '#68B9F3', '#7468F3', '#F368DC',
-  '#BB1B1B', '#BB561B', '#BB8B1B', '#93BB1B', '#1BBB50', '#1BBBAE', '#1B78BB', '#281BBB', '#BB1BA1',
-  '#571919', '#573019', '#574419', '#485719', '#19572E', '#195752', '#193D57', '#1E1957', '#57194D',
-];
-
-// '#FF6B35' from a colour code (ff6b35, #f63 …), or null. Colours end up in style attributes, so
-// nothing but a real code may pass.
+const tint = (hex, k) => '#' + rgbOf(hex).map((n) => Math.round(n + (255 - n) * k).toString(16).padStart(2, '0')).join('').toUpperCase();
+const HUES = ['#E8242B', '#C2226A', '#6A2D91', '#4B4FA6', '#1C75BC', '#3FB8AF', '#1FA04B', '#9ACA3C', '#F4E81C', '#FBB615', '#F58220', '#F15A29', '#8B5E3C', '#4E2E1C'];
+// '#FF6B35' from a colour code (ff6b35, #f63 …), or null. Eight digits carry the opacity at the end
+// (#FF6B3580). Colours end up in style attributes, so nothing but a real code may pass.
 export const hexOf = (v) => {
-  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(v ?? '').trim());
-  return m ? '#' + (m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1]).toUpperCase() : null;
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(String(v ?? '').trim());
+  return m ? '#' + (m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1]).toUpperCase().replace(/^(.{6})FF$/, '$1') : null;
 };
 const storedHex = (v) => (typeof v === 'string' && v[0] === '#' ? hexOf(v) : null);
 // what a stored colour (a name of the set, or a code) looks like
 export const paint = (set, v, fallback) => (Object.hasOwn(set, v ?? '') ? set[v] : storedHex(v) || set[fallback]);
-export const rgbOf = (hex) => hex.slice(1).match(/../g).map((x) => parseInt(x, 16));
+export const rgbOf = (hex) => hex.slice(1, 7).match(/../g).map((x) => parseInt(x, 16));
+export const alphaOf = (hex) => (hex.length === 9 ? parseInt(hex.slice(7), 16) / 255 : 1);
+export const withAlpha = (hex, a) => hexOf(hex.slice(0, 7) + Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, '0'));
 export const brightness = (hex) => { const [r, g, b] = rgbOf(hex); return r * 0.299 + g * 0.587 + b * 0.114; };
-// text on a memo or shape of this colour: named ones are light enough for dark text
-export const inkOn = (v, dark, light) => { const h = storedHex(v); return h && brightness(h) < 128 ? light : dark; };
+// text on a memo or shape of this colour (a see-through one lets the dark canvas, #282828, show):
+// named ones are light enough for dark text
+export const inkOn = (v, dark, light) => { const h = storedHex(v); return h && brightness(h) * alphaOf(h) + 40 * (1 - alphaOf(h)) < 128 ? light : dark; };
+// the picker's own colours: white to black (13, after the "default" cell), then 14 hues, strong to pale
+export const GRID_COLORS = [
+  ...['FF', 'EC', 'D6', 'C2', 'AC', '96', '80', '6A', '54', '40', '2C', '18', '00'].map((x) => '#' + x + x + x),
+  ...[0, 0.2, 0.4, 0.6, 0.78].flatMap((k) => HUES.map((h) => tint(h, k))),
+];
+
+// for the custom colour field: hue 0–360, saturation and lightness 0–1
+export function hslOf(hex) {
+  const [r, g, b] = rgbOf(hex).map((x) => x / 255);
+  const max = Math.max(r, g, b), d = max - Math.min(r, g, b), l = max - d / 2;
+  const h = !d ? 0 : max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return { h: h * 60, s: d ? d / (1 - Math.abs(2 * l - 1)) : 0, l };
+}
+export function hslHex({ h, s, l }) {
+  const a = s * Math.min(l, 1 - l);
+  const at = (n) => { const k = (n + h / 30) % 12; return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); };
+  return '#' + [0, 8, 4].map((n) => at(n).toString(16).padStart(2, '0')).join('').toUpperCase();
+}

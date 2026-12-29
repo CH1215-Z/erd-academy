@@ -2,7 +2,7 @@
 // both names, the editor's own relation lines and crow's feet from render.js), and a layout check
 // in words (overlaps, crossing lines, lines through tables) for AIs that cannot see images.
 // No DOM here: text widths are estimated from the font's shapes, close to the editor's sizes.
-import { THEMES, MEMO_COLORS, REL_COLORS, fkColumnIds, connectionPorts, relationPath, relationSvg } from '../render.js';
+import { themeOf, memoFill, memoInk, REL_COLORS, fkColumnIds, connectionPorts, relationPath, relationSvg } from '../render.js';
 
 export const FONT = 'ERD Sans';
 const BG = '#282828';
@@ -52,7 +52,7 @@ function keyIcon(x, y, color) {
   return `<g transform="translate(${x},${y})" stroke="${color}" stroke-width="2" fill="none"><circle cx="5" cy="6" r="3.6"/><path d="M8.6 6 H20 M14 6 v3.5 M17.5 6 v3"/></g>`;
 }
 function tableSvg(d, t, r, fks) {
-  const th = THEMES[t.color] || THEMES.default;
+  const th = themeOf(t.color);
   const out = [`<g><rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="${th.head}"/>`,
     `<text x="${r.x + PAD + 2}" y="${r.y + 18}" font-size="14" font-weight="700" fill="#fff">${esc(t.logical || t.physical)}</text>`,
     `<text x="${r.x + r.w - PAD - 2}" y="${r.y + 18}" font-size="14" text-anchor="end" fill="#ffffffd9">${esc(t.physical)}</text>`];
@@ -93,7 +93,7 @@ function wrap(text, width, size) {
 function memoSvg(m) {
   const w = m.w || 260, h = m.h || 140;
   const lines = wrap(m.text, w - 20, 14).slice(0, Math.max(1, Math.floor((h - 16) / 20)));
-  return `<g><rect x="${m.x}" y="${m.y}" width="${w}" height="${h}" rx="2" fill="${MEMO_COLORS[m.color] || MEMO_COLORS.yellow}"/>${lines.map((l, i) => `<text x="${m.x + 10}" y="${m.y + 23 + i * 20}" font-size="14" fill="#222">${esc(l)}</text>`).join('')}</g>`;
+  return `<g><rect x="${m.x}" y="${m.y}" width="${w}" height="${h}" rx="2" fill="${memoFill(m.color)}"/>${lines.map((l, i) => `<text x="${m.x + 10}" y="${m.y + 23 + i * 20}" font-size="14" fill="${memoInk(m.color)}">${esc(l)}</text>`).join('')}</g>`;
 }
 
 // focus: table names to show (with what touches them); otherwise the whole ERD

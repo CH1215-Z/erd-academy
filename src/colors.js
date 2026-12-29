@@ -10,3 +10,25 @@ export const TABLE_COLORS = [
   ['navy','남색','#174577'], ['lavender','라벤더','#9f67d1'], ['purple','보라'], ['plum','자두','#542885'],
   ['pink','분홍','#cc51ae'], ['berry','산딸기','#a92356'], ['wine','와인','#791740'], ['gray','회색','#888888'], ['charcoal','먹색','#424242'],
 ];
+
+// More colours for the picker, light to dark. These, and any code typed in, are stored as the code itself.
+export const MORE_COLORS = [
+  '#F9B4B4', '#F9CDB4', '#F9E4B4', '#E8F9B4', '#B4F9CB', '#B4F9F3', '#B4DCF9', '#B9B4F9', '#F9B4ED',
+  '#F36868', '#F39B68', '#F3C968', '#D0F368', '#68F396', '#68F3E7', '#68B9F3', '#7468F3', '#F368DC',
+  '#BB1B1B', '#BB561B', '#BB8B1B', '#93BB1B', '#1BBB50', '#1BBBAE', '#1B78BB', '#281BBB', '#BB1BA1',
+  '#571919', '#573019', '#574419', '#485719', '#19572E', '#195752', '#193D57', '#1E1957', '#57194D',
+];
+
+// '#FF6B35' from a colour code (ff6b35, #f63 …), or null. Colours end up in style attributes, so
+// nothing but a real code may pass.
+export const hexOf = (v) => {
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(v ?? '').trim());
+  return m ? '#' + (m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1]).toUpperCase() : null;
+};
+const storedHex = (v) => (typeof v === 'string' && v[0] === '#' ? hexOf(v) : null);
+// what a stored colour (a name of the set, or a code) looks like
+export const paint = (set, v, fallback) => (Object.hasOwn(set, v ?? '') ? set[v] : storedHex(v) || set[fallback]);
+export const rgbOf = (hex) => hex.slice(1).match(/../g).map((x) => parseInt(x, 16));
+export const brightness = (hex) => { const [r, g, b] = rgbOf(hex); return r * 0.299 + g * 0.587 + b * 0.114; };
+// text on a memo or shape of this colour: named ones are light enough for dark text
+export const inkOn = (v, dark, light) => { const h = storedHex(v); return h && brightness(h) < 128 ? light : dark; };

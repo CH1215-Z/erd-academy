@@ -4,7 +4,7 @@
 import { importSql, exportSql } from '../sql.js';
 import { cleanConstraints, attachImported, importedFkName, newCheck, newUnique, newIndex, constraintNames } from '../constraints.js';
 import { itemsOf, setItem, parseKey } from '../model.js';
-import { TABLE_COLORS } from '../colors.js';
+import { TABLE_COLORS, hexOf } from '../colors.js';
 import { layout } from './erd-view.js';
 import { untangle } from '../untangle.js';
 import { groupBoxesOf, membersOf, boxAround, packGroups, GROUP_COLORS, inBox } from '../groups.js';
@@ -15,18 +15,20 @@ export const teamKey = (name) => 't' + Array.from(new TextEncoder().encode(name.
 export const uid = (p) => p + Math.random().toString(36).slice(2, 9);
 const DIALECTS = ['mysql', 'postgresql', 'oracle', 'mssql', 'sqlite'];
 const CARDS = ['z-n', 'oz-n', 'z-1', 'o-n', 'o-1', 'n', '1'];
-// a colour by its key (blue) or Korean name (파랑)
+// a colour by its key (blue), Korean name (파랑) or code (#FF6B35)
+const CODE = '중 하나이거나 #FF6B35 같은 색깔 코드예요.';
+const codeOf = (v) => (String(v ?? '').trim()[0] === '#' ? hexOf(v) : null);
 const colorKey = (v) => {
   const k = String(v ?? '').trim().toLowerCase();
   const hit = TABLE_COLORS.find(([key, label]) => key === k || label === k);
-  return hit ? hit[0] : fail(`color는 ${TABLE_COLORS.map(([key, label]) => `${key}(${label})`).join(', ')} 중 하나예요.`);
+  return hit ? hit[0] : codeOf(v) || fail(`color는 ${TABLE_COLORS.map(([key, label]) => `${key}(${label})`).join(', ')} ${CODE}`);
 };
 // memo colours, as in the editor's memo palette
 const MEMO_COLORS = [['yellow', '노랑'], ['pink', '분홍'], ['blue', '파랑'], ['green', '초록'], ['gray', '회색']];
 const memoColor = (v) => {
   const k = String(v ?? '').trim().toLowerCase();
   const hit = MEMO_COLORS.find(([key, label]) => key === k || label === k);
-  return hit ? hit[0] : fail(`메모 color는 ${MEMO_COLORS.map(([key, label]) => `${key}(${label})`).join(', ')} 중 하나예요.`);
+  return hit ? hit[0] : codeOf(v) || fail(`메모 color는 ${MEMO_COLORS.map(([key, label]) => `${key}(${label})`).join(', ')} ${CODE}`);
 };
 // a memo by its number in get_erd (1, 2, …) or by part of its text
 const needMemo = (d, ref) => {
@@ -289,7 +291,7 @@ const needGroup = (d, n) => {
   const k = String(n ?? '').trim().toLowerCase();
   return list.find((g) => g.text.toLowerCase() === k) || (/^\d+$/.test(k) && list[+k - 1]) || fail(`그룹 "${n}"이(가) 없어요. get_erd의 groups를 보세요.`);
 };
-const groupColor = (c) => (GROUP_COLORS.includes(String(c)) ? String(c) : fail(`그룹 색은 ${GROUP_COLORS.join(', ')} 중 하나예요.`));
+const groupColor = (c) => (GROUP_COLORS.includes(String(c)) ? String(c) : codeOf(c) || fail(`그룹 색은 ${GROUP_COLORS.join(', ')} ${CODE}`));
 const colByName = (t, n) => t.columns.find((c) => c.physical.toLowerCase() === String(n || '').toLowerCase())
   || t.columns.find((c) => (c.logical || '').toLowerCase() === String(n || '').toLowerCase());
 const needCol = (t, n) => colByName(t, n) || fail(`${t.physical}에 컬럼 "${n}"이(가) 없어요.`);

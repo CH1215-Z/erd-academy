@@ -1,6 +1,6 @@
 // Draws a diagram: tables and memos as HTML, relations as SVG with crow's-foot ends.
 import { avoidTables } from './route.js';
-import { TABLE_COLORS as palette } from './colors.js';
+import { TABLE_COLORS as palette, hexOf, rgbOf, brightness, paint, inkOn } from './colors.js';
 
 const originalThemes = {
   default: { head: '#191919', body: '#2c2c2c', pk: '#432b17', mini: '#141414' },
@@ -11,18 +11,28 @@ const originalThemes = {
   red: { head: '#8f1f1f', body: '#3a2a2a', pk: '#c0392b', mini: '#c21d0b' },
 };
 
-export const THEMES = Object.fromEntries(palette.map(([key,label,mini]) => {
-  if (originalThemes[key]) return [key, { label, ...originalThemes[key] }];
-  const rgb = mini.slice(1).match(/../g).map(hex => parseInt(hex,16));
+// header, body and key colours made from one colour; the header is dark enough for white text
+function shades(mini) {
+  const rgb = rgbOf(mini);
   const mix = (base, ratio) => '#' + rgb.map(n =>
     Math.round(base + (n-base)*ratio).toString(16).padStart(2,'0')).join('');
-  const brightness = rgb[0]*0.299 + rgb[1]*0.587 + rgb[2]*0.114;
-  return [key, { label, mini, head: mix(0,Math.min(1,98/brightness)), body: mix(38,0.16), pk: mix(80,0.62) }];
-}));
+  return { mini, head: mix(0,Math.min(1,98/brightness(mini))), body: mix(38,0.16), pk: mix(80,0.62) };
+}
+export const THEMES = Object.fromEntries(palette.map(([key,label,mini]) =>
+  [key, { label, ...(originalThemes[key] || shades(mini)) }]));
+// the theme of a stored table colour: a name, or a code like #FF6B35
+export function themeOf(color) {
+  if (Object.hasOwn(THEMES, color ?? '')) return THEMES[color];
+  const hex = String(color ?? '')[0] === '#' && hexOf(color);
+  return hex ? shades(hex) : THEMES.default;
+}
 
 export const MEMO_COLORS = {
   yellow: '#fff6a8', pink: '#ffd1dc', blue: '#cfe8ff', green: '#d4f5d0', gray: '#e6e6e6',
 };
+
+export const memoFill = (c) => paint(MEMO_COLORS, c, 'yellow');
+export const memoInk = (c) => inkOn(c, '#222', '#f5f5f5');
 
 // cardinality: child end marker, parent end marker
 export const CARDS = {
@@ -66,7 +76,7 @@ export function showOf(d) { return { ...SHOW_DEFAULT, ...(d.settings?.show || {}
 // colMode: 'all' columns, only the 'keys' (PK and FK), or 'none' (the table name alone)
 export function tableHtml(d, t, { selected = false, fks, colMode = 'all' } = {}) {
   const light = d.settings?.theme === 'light';
-  const th = THEMES[t.color] || THEMES.default;
+  const th = themeOf(t.color);
   const mode = d.view || 'both';
   const show = showOf(d);
   const fkSet = fks || fkColumnIds(d);
@@ -108,7 +118,7 @@ ${tags}<div class="t-head">${head}</div>
 }
 
 export function memoHtml(m, selected) {
-  return `<div class="erd-memo${selected ? ' sel' : ''}" data-memo="${esc(m.id)}" style="left:${m.x}px;top:${m.y}px;width:${m.w}px;height:${m.h}px;background:${MEMO_COLORS[m.color] || MEMO_COLORS.yellow}"><div class="memo-text">${esc(m.text)}</div><span class="memo-resize" data-resize="${esc(m.id)}"></span></div>`;
+  return `<div class="erd-memo${selected ? ' sel' : ''}" data-memo="${esc(m.id)}" style="left:${m.x}px;top:${m.y}px;width:${m.w}px;height:${m.h}px;background:${memoFill(m.color)};color:${memoInk(m.color)}"><div class="memo-text">${esc(m.text)}</div><span class="memo-resize" data-resize="${esc(m.id)}"></span></div>`;
 }
 
 // ---- relation geometry ----

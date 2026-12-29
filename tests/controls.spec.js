@@ -382,7 +382,7 @@ test('table colour grid, compact buttons and undo',async ({page})=>{
   const t = await entity(page,'members');
   expect((await page.locator('.tt-r').boundingBox()).width).toBe(104);
   await page.click('[data-tt=color]');
-  const colors = page.locator('.tt-pop button');
+  const colors = page.locator('.tt-pop .cp-grid').first().locator('button');
   await expect(colors).toHaveCount(36);
   expect(await colors.evaluateAll(btns=>new Set(btns.map(b=>b.offsetTop)).size)).toBe(4);
   await page.click('.tt-pop [data-color=plum]');

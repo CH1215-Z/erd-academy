@@ -41,7 +41,7 @@ Claude Code 클라우드 환경에는 Chromium이 이미 있으니 설치하지 
 CHROMIUM_PATH=/opt/pw-browsers/chromium npx playwright test --trace off --reporter=line
 ```
 
-테스트는 120개이고 평소에는 모두 통과해요. 다만 드물게 실패할 수 있어요.
+테스트는 124개이고 평소에는 모두 통과해요. 다만 드물게 실패할 수 있어요.
 
 - 2026-12-25에 한 번, 어느 테스트인지 남기지 못한 `toHaveText` 실패가 1건 있었어요. 그 뒤 전체 테스트를 10번 다시 돌렸을 때는 모두 통과해서 원인을 찾지 못했어요. 다시 나오면 테스트 이름과 전체 메시지를 남겨 주세요.
 - 한꺼번에 8개씩 돌려 컴퓨터를 바쁘게 하면 `team.spec.js`의 "drag previews…"처럼 1초 안팎의 제한 시간이 있는 테스트가 시간 초과로 실패할 수 있어요. 작업자 수를 줄이거나 그 테스트만 다시 돌려 보고, 계속 실패하면 진짜 문제로 보세요.
@@ -74,6 +74,11 @@ CHROMIUM_PATH=/opt/pw-browsers/chromium npx playwright test --trace off --report
 - 열어 둔 화면은 `doc_changes`로 바뀐 것만 5초(항목) 또는 15초(나머지)마다 확인해요.
 - 스냅샷은 `snaps/`, 변경 기록은 `log/`, 댓글은 `comments/`에 있어요. DB 트리거가 ERD마다 스냅샷 40개, 기록 200건만 남겨요.
 - 팀 키는 `t` + 팀 이름의 UTF-8 16진수예요. 조는 `N조`, 내 ERD는 `@계정id`예요.
+
+### 색
+
+- 테이블·메모·도형·연결선의 색은 `blue` 같은 이름이나 `#FF6B35` 같은 코드로 저장해요. 색은 화면의 style에 들어가니 꼭 `src/colors.js`의 `hexOf`·`paint`나 `themeOf`를 거쳐서 쓰세요. 저장된 값을 그대로 넣으면 안 돼요.
+- 색상 선택창(`editor.js`의 `colorPop`)은 고르는 대상의 오른쪽에 떠요. 색 칸은 원형(기본)과 사각형 두 가지이고, 고른 모양은 그 브라우저에만 저장돼요. 둘 다 사용자가 정한 것이에요.
 
 ### 권한
 

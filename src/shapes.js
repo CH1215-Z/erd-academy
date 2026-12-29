@@ -2,6 +2,8 @@
 // connectors (links) and sequence messages between them. Everything is drawn from
 // plain data: shapes as positioned HTML boxes with an SVG outline, links as SVG.
 
+import { paint, inkOn } from './colors.js';
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export const FILLS = {
@@ -11,8 +13,12 @@ export const FILLS = {
 export const STROKES = { default: '#5b6270', blue: '#2f6fd1', green: '#2e9a5b', red: '#d0453b', purple: '#7a55d6', orange: '#e08a1e', white: '#e9e9e9' };
 export const LINK_COLORS = { default: '#c9ced6', blue: '#6aa7ff', green: '#5fd08c', red: '#ff7a70', purple: '#b39cff', orange: '#ffb35c', yellow: '#f5d10c' };
 
+const fillOf = (v) => paint(FILLS, v, 'white');
+const strokeOf = (v) => paint(STROKES, v, 'default');
+const lineOf = (v) => paint(LINK_COLORS, v, 'default');
+
 const LIGHT = new Set(['white', 'yellow', 'green', 'blue', 'pink', 'purple', 'orange', 'gray']);
-export const textColorFor = (s) => (s.kind === 'text' || s.kind === 'icon' || s.kind === 'frame' || s.kind === 'swimlane' || s.kind === 'package' || s.fill === 'none' || !LIGHT.has(s.fill || 'white') ? '#f1f1f1' : '#1d1d1f');
+export const textColorFor = (s) => (s.kind === 'text' || s.kind === 'icon' || s.kind === 'frame' || s.kind === 'swimlane' || s.kind === 'package' || s.fill === 'none' || !(LIGHT.has(s.fill || 'white') || String(s.fill)[0] === '#') ? '#f1f1f1' : inkOn(s.fill, '#1d1d1f', '#f1f1f1'));
 
 // kind -> label (Korean UI), default size, palette group, default fill
 export const KINDS = {
@@ -147,8 +153,8 @@ export function newShape(kind, x, y, id) {
 
 // ---- outline drawing (SVG in the box's own pixel space)
 function outline(s, w, h) {
-  const fill = FILLS[s.fill] ?? FILLS.white;
-  const stroke = s.fill === 'dark' && (s.stroke || 'default') === 'default' ? '#8d96a8' : (STROKES[s.stroke] || STROKES.default);
+  const fill = fillOf(s.fill);
+  const stroke = s.fill === 'dark' && (s.stroke || 'default') === 'default' ? '#8d96a8' : strokeOf(s.stroke);
   const a = `fill="${fill}" stroke="${stroke}" stroke-width="1.6" vector-effect="non-scaling-stroke"`;
   const sk = Math.min(22, w * 0.16);
   const ink = !s.stroke || s.stroke === 'default' ? '#ccd0d9' : stroke;
@@ -281,8 +287,8 @@ export function shapeHtml(s, { selected = false } = {}) {
   const ports = '<i class="sh-port" data-port="n"></i><i class="sh-port" data-port="e"></i><i class="sh-port" data-port="s"></i><i class="sh-port" data-port="w"></i>';
   const resize = `<span class="sh-resize" data-sresize="${esc(s.id)}"></span>`;
   if (isClassLike(s)) {
-    const fill = FILLS[s.fill] ?? FILLS.white;
-    const stroke = STROKES[s.stroke] || STROKES.default;
+    const fill = fillOf(s.fill);
+    const stroke = strokeOf(s.stroke);
     const stereo = s.kind === 'interface' ? '<div class="cls-st">«interface»</div>' : s.kind === 'enum' ? '<div class="cls-st">«enumeration»</div>' : '';
     const comp = (f, t) => `<div class="cls-sec" data-sf="${f}">${lines(t).map((l) => `<div>${esc(l) || '&nbsp;'}</div>`).join('') || '<div class="cls-empty">&nbsp;</div>'}</div>`;
     return `<div class="${cls}" data-shape="${esc(s.id)}" style="left:${s.x}px;top:${s.y}px;width:max-content;min-width:${w}px;max-width:${Math.max(w, 460)}px;min-height:${h}px;--sf:${fill};--ss:${stroke};color:${tc}">
@@ -291,12 +297,12 @@ export function shapeHtml(s, { selected = false } = {}) {
   if (s.kind === 'lifeline' || s.kind === 'actorline') {
     const head = s.kind === 'actorline'
       ? `<div class="ll-head actor" data-sf="text"><svg width="${w}" height="70" viewBox="0 0 ${w} 70">${stick(w / 2, 2, '#e9e9e9')}</svg><span>${esc(s.text)}</span></div>`
-      : `<div class="ll-head" data-sf="text" style="background:${FILLS[s.fill] ?? FILLS.white};border-color:${STROKES[s.stroke] || STROKES.default};color:${tc}">${esc(s.text)}</div>`;
+      : `<div class="ll-head" data-sf="text" style="background:${fillOf(s.fill)};border-color:${strokeOf(s.stroke)};color:${tc}">${esc(s.text)}</div>`;
     return `<div class="${cls}" data-shape="${esc(s.id)}" style="${box}height:${h}px">${head}<div class="ll-line"></div><span class="sh-resize" data-sresize="${esc(s.id)}"></span></div>`;
   }
   let inner = '';
   if (s.kind === 'actor') inner = `<svg class="sh-svg" width="${w}" height="${h}">${stick(w / 2, 2, '#e9e9e9')}</svg><div class="sh-text bottom" data-sf="text">${esc(s.text)}</div>`;
-  else if (s.kind === 'icon') inner = `<div class="sh-icon"><span class="material-icons" style="font-size:${Math.max(24, Math.min(w, h) * 0.55)}px;color:${s.stroke && s.stroke !== 'default' ? STROKES[s.stroke] : '#9fc3ff'}">${esc(s.icon || 'dns')}</span></div><div class="sh-text bottom" data-sf="text">${esc(s.text)}</div>`;
+  else if (s.kind === 'icon') inner = `<div class="sh-icon"><span class="material-icons" style="font-size:${Math.max(24, Math.min(w, h) * 0.55)}px;color:${s.stroke && s.stroke !== 'default' ? strokeOf(s.stroke) : '#9fc3ff'}">${esc(s.icon || 'dns')}</span></div><div class="sh-text bottom" data-sf="text">${esc(s.text)}</div>`;
   else if (s.kind === 'frame') inner = `<svg class="sh-svg" width="${w}" height="${h}">${outline(s, w, h)}</svg><div class="fr-tab" data-sf="text">${esc(s.text)}</div>${s.guard ? `<div class="fr-guard first" data-sf="guard">${esc(s.guard)}</div>` : ''}${frameOps({ ...s, h }).map((o, i) => `<div class="fr-op" data-frop="${esc(s.id)}:${i}" style="top:${o.y - 5}px" title="끌어서 구분선 옮기기"></div><div class="fr-guard" data-sf="op:${i}" style="top:${o.y + 3}px">${esc(o.text) || '&nbsp;'}</div>`).join('')}<div class="fr-edge t"></div><div class="fr-edge r"></div><div class="fr-edge b"></div><div class="fr-edge l"></div>`;
   else if (s.kind === 'swimlane') {
     const lanes = laneList(s), lh = (h - SL_TOP) / lanes.length;
@@ -454,12 +460,12 @@ function labelSvg(text, at, color) {
 export function linkSvg(l, rects, shapesById, { selected = false, bg = '#282828' } = {}) {
   const g = linkGeometry(l, rects, shapesById);
   if (!g) return '';
-  const color = selected ? '#ffffff' : (LINK_COLORS[l.color] || LINK_COLORS.default);
+  const color = selected ? '#ffffff' : lineOf(l.color);
   const pts = g.pts;
   const n = pts.length;
   const P = pts.map((p) => p.map((v) => v.toFixed(1)).join(',')).join(' ');
   const mid = midpoint(pts);
-  return `<g class="lnk${selected ? ' sel' : ''}" data-link="${esc(l.id)}">
+  return `<g class="lnk${selected ? ' sel' : ''}" data-link="${esc(l.id)}" style="--lc:${lineOf(l.color)}">
 <polyline class="hit" points="${P}" fill="none" stroke="transparent" stroke-width="12"/>
 <polyline class="ln" points="${P}" fill="none" stroke="${color}" stroke-width="${selected ? 2.2 : 1.6}"${l.dash ? ' stroke-dasharray="6 4"' : ''}/>
 ${marker(l.end, pts[n - 1], unit(pts[n - 2], pts[n - 1]), color, 1, bg)}${marker(l.start, pts[0], unit(pts[1], pts[0]), color, 1, bg)}
@@ -484,13 +490,13 @@ export function msgGeometry(m, rects, shapesById) {
 export function msgSvg(m, rects, shapesById, { selected = false, bg = '#282828', num } = {}) {
   const g = msgGeometry(m, rects, shapesById);
   if (!g) return '';
-  const color = selected ? '#ffffff' : (LINK_COLORS[m.color] || LINK_COLORS.default);
+  const color = selected ? '#ffffff' : lineOf(m.color);
   const pts = g.pts, n = pts.length;
   const P = pts.map((p) => p.map((v) => v.toFixed(1)).join(',')).join(' ');
   const dash = m.kind === 'reply' ? ' stroke-dasharray="6 4"' : '';
   const head = m.kind === 'async' ? 'open' : 'arrow';
   const text = num ? (m.label ? `${num}. ${m.label}` : String(num)) : (m.label || '');
-  return `<g class="msg${selected ? ' sel' : ''}" data-msg="${esc(m.id)}">
+  return `<g class="msg${selected ? ' sel' : ''}" data-msg="${esc(m.id)}" style="--lc:${lineOf(m.color)}">
 <polyline class="hit" points="${P}" fill="none" stroke="transparent" stroke-width="12"/>
 <polyline class="ln" points="${P}" fill="none" stroke="${color}" stroke-width="${selected ? 2.2 : 1.6}"${dash}/>
 ${marker(head, pts[n - 1], unit(pts[n - 2], pts[n - 1]), color, 1, bg)}

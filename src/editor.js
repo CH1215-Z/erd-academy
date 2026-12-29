@@ -2,8 +2,9 @@ import './site.css';
 import './editor.css';
 import { LOGO_SVG, BOOKS_SVG, BRAND, toast, mountNotice, wireCommon, newDiagramId } from './site.js';
 import { getSample, blankDiagram, defaultDomains } from './samples.js';
+import { MORE_COLORS, hexOf, paint } from './colors.js';
 import {
-  THEMES, MEMO_COLORS, CARDS, CARD_ORDER, REL_COLORS, esc, cardIcon, tableHtml, memoHtml, measure, drawRelations, fkColumnIds, colType, showOf, SHOW_DEFAULT,
+  THEMES, themeOf, memoFill, MEMO_COLORS, CARDS, CARD_ORDER, REL_COLORS, esc, cardIcon, tableHtml, memoHtml, measure, drawRelations, fkColumnIds, colType, showOf, SHOW_DEFAULT,
 } from './render.js';
 import { exportSql, importSql, mapType } from './sql.js';
 import { checkSchema, checkSummary } from './schemaCheck.js';
@@ -1166,19 +1167,19 @@ function renderMinimap() {
   for (const t of D.tables) {
     const r = rects[t.id];
     if (!r) continue;
-    ctx.fillStyle = (THEMES[t.color] || THEMES.default).mini;
+    ctx.fillStyle = themeOf(t.color).mini;
     ctx.fillRect(tx(r.x), ty(r.y), Math.max(2, r.w * s), Math.max(2, r.h * s));
   }
   for (const x of D.shapes) {
     const r = rects[x.id];
     if (!r) continue;
-    ctx.fillStyle = x.fill && x.fill !== 'none' ? FILLS[x.fill] : '#8a93a3';
+    ctx.fillStyle = x.fill && x.fill !== 'none' ? paint(FILLS, x.fill, 'white') : '#8a93a3';
     if (isContainer(x) || isLifeline(x)) { ctx.strokeStyle = '#8a93a3'; ctx.lineWidth = 1; ctx.strokeRect(tx(r.x), ty(r.y), r.w * s, r.h * s); }
     else ctx.fillRect(tx(r.x), ty(r.y), Math.max(2, r.w * s), Math.max(2, r.h * s));
   }
   for (const m of D.memos) {
     const pos = previews.get(m.id) || m;
-    ctx.fillStyle = MEMO_COLORS[m.color] || '#fff6a8';
+    ctx.fillStyle = memoFill(m.color);
     ctx.fillRect(tx(pos.x), ty(pos.y), m.w * s, m.h * s);
   }
   ctx.strokeStyle = '#e0242f';
@@ -1426,9 +1427,14 @@ function renderTableTools() {
       box.innerHTML = `<div class="tt-bar tt-grp" style="left:${x}px;top:${y - 30}px"><button class="tt-b tt-wide" data-tt="group" title="그룹으로 묶기 (Ctrl+G)">${TT_ICON('select_all')}<span>그룹으로 묶기</span></button>`
         + ALIGNS.map(([a, ic, l]) => `<button class="tt-b" data-tt="align:${a}" title="${l} 맞추기">${TT_ICON(ic)}</button>`).join('')
         + `<button class="tt-b" data-tt="align:hdist" title="가로 간격 고르게">${TT_ICON('horizontal_distribute')}</button><button class="tt-b" data-tt="align:vdist" title="세로 간격 고르게">${TT_ICON('vertical_distribute')}</button>`
-        + `<button class="tt-b" data-tt="lock" title="${sel.ids.every((id) => tableById(id)?.locked) ? '위치 잠금 풀기' : '위치 잠금'}">${TT_ICON(sel.ids.every((id) => tableById(id)?.locked) ? 'lock_open' : 'lock')}</button></div>`;
+        + `<button class="tt-b" data-tt="color" title="색상">${TT_ICON('palette')}</button><button class="tt-b" data-tt="lock" title="${sel.ids.every((id) => tableById(id)?.locked) ? '위치 잠금 풀기' : '위치 잠금'}">${TT_ICON(sel.ids.every((id) => tableById(id)?.locked) ? 'lock_open' : 'lock')}</button></div>`;
       return;
     }
+  }
+  if (!t && !readOnlyNow() && tool === 'select') {
+    const p = colorParts().length && colorSpot();
+    box.innerHTML = p ? `<div class="tt-bar tt-r" style="left:${p.x}px;top:${p.y}px"><button class="tt-b" data-tt="color" title="색상">${TT_ICON('palette')}</button></div>` : '';
+    return;
   }
   if (!t || !r || readOnlyNow() || tool !== 'select') { box.innerHTML = ''; return; }
   if (selCol && (selCol.t !== t.id || !t.columns.some((c) => c.id === selCol.c))) selCol = null;
@@ -1531,30 +1537,153 @@ function addColumnInline(t, pk) {
   const cell = $('nodes').querySelector(`.erd-table[data-id="${CSS.escape(t.id)}"] tr[data-col="${CSS.escape(id)}"] [data-f]`);
   if (cell) inlineEdit(t.id, cell);
 }
-function colorPop(btn, t) {
-  document.querySelector('.tt-pop')?.remove();
+// ------------------------------------------------------------------ colours: one picker for tables, memos, shapes and lines
+const COLOR_NAMES = { default: '기본', white: '흰색', yellow: '노랑', green: '초록', blue: '파랑', pink: '분홍', purple: '보라', orange: '주황', red: '빨강', gray: '회색', dark: '어두운색', none: '없음' };
+const named = (set) => Object.entries(set).map(([k, v]) => [k, v, COLOR_NAMES[k] || k]);
+const TABLE_SET = Object.entries(THEMES).map(([k, v]) => [k, v.mini, v.label]);
+// kind → its named colours, the field it changes, and what an item without one has
+const COLOR_KINDS = {
+  table: { label: '색', set: TABLE_SET, list: () => D.tables, f: 'color', none: 'default' },
+  memo: { label: '색', set: named(MEMO_COLORS), list: () => D.memos, f: 'color', none: 'yellow' },
+  fill: { label: '채우기', set: named(FILLS), list: () => D.shapes, f: 'fill', none: 'white' },
+  stroke: { label: '테두리', set: named(STROKES), list: () => D.shapes, f: 'stroke', none: 'default' },
+  lcolor: { label: '색', set: named(LINK_COLORS), list: () => D.links, f: 'color', none: 'default' },
+  gcolor: { label: '색', set: named(LINK_COLORS), list: () => D.msgs, f: 'color', none: 'default' },
+};
+const hasFill = (x) => !['text', 'icon', 'actor', 'actorline'].includes(x.kind);
+const hasStroke = (x) => !['text', 'actor', 'actorline'].includes(x.kind);
+// the kinds of colour the selected items have
+function colorParts() {
+  if (sel.type === 'shape') {
+    const xs = sel.ids.map(shapeById).filter(Boolean);
+    return [xs.some(hasFill) && 'fill', xs.some(hasStroke) && 'stroke'].filter(Boolean);
+  }
+  return { table: ['table'], memo: ['memo'], link: ['lcolor'], msg: ['gcolor'] }[sel.ids.length ? sel.type : ''] || [];
+}
+const colorItems = (kind, ids) => COLOR_KINDS[kind].list().filter((x) => ids.includes(x.id)
+  && (kind === 'fill' ? hasFill(x) : kind === 'stroke' ? hasStroke(x) : true));
+// the one colour they all have, or ''
+function colorNow(kind, ids) {
+  const { f, none } = COLOR_KINDS[kind];
+  const all = new Set(colorItems(kind, ids).map((x) => x[f] || none));
+  return all.size === 1 ? [...all][0] : '';
+}
+function setColor(kind, ids, value) {
+  const { f, none } = COLOR_KINDS[kind];
+  const list = colorItems(kind, ids).filter((x) => (x[f] || none) !== value);
+  if (list.length && !readOnlyNow()) mutate('Change colour', () => { for (const x of list) x[f] = value; });
+}
+const colorCells = (kind, cells, current) => cells.map(([k, v, name]) =>
+  `<button class="sw${v === 'transparent' ? ' none' : ''}" data-color="${k}" data-kind="${kind}" title="${name}" aria-label="${name}" aria-pressed="${k === current}" style="background:${v}"></button>`).join('');
+const codeCells = (list) => list.map((c) => [c, c, c]);
+// in the side panel: the named colours, a colour of one's own when it has one, and the way to the picker
+function swatchRow(kind, value) {
+  const { set, none } = COLOR_KINDS[kind];
+  const now = value === '' ? '' : value || none;
+  const own = now[0] === '#' && hexOf(now);
+  return `<div class="swatches">${colorCells(kind, set, now)}${own ? colorCells(kind, codeCells([own]), own) : ''}<button class="sw more" data-act="colormore" data-kind="${kind}" title="더 많은 색, 색깔 코드" aria-label="더 많은 색, 색깔 코드"><span class="material-icons">add</span></button></div>`;
+}
+const recentColors = () => { try { return JSON.parse(pref('erd:colors', '[]')).map(hexOf).filter(Boolean).slice(0, 9); } catch { return []; } };
+const keepColor = (hex) => setPref('erd:colors', JSON.stringify([hex, ...recentColors().filter((c) => c !== hex)].slice(0, 9)));
+
+const colorEls = (type, ids) => ids.map((id) => {
+  const q = CSS.escape(id);
+  return document.querySelector({ table: `#nodes .erd-table[data-id="${q}"]`, memo: `#nodes .erd-memo[data-memo="${q}"]`, shape: `#nodes .erd-shape[data-shape="${q}"]`, link: `#rels .lnk[data-link="${q}"] .ln`, msg: `#rels .msg[data-msg="${q}"] .ln` }[type]);
+}).filter(Boolean);
+// where the colour button of a selected memo, shape or line goes, on the canvas
+function colorSpot() {
+  if (sel.type === 'link' || sel.type === 'msg') {
+    const ln = colorEls(sel.type, sel.ids)[0];
+    if (!ln) return null;
+    const p = ln.getPointAtLength(ln.getTotalLength() / 2);
+    return { x: p.x + 34, y: p.y + 12 };
+  }
+  const rs = sel.type === 'shape' ? sel.ids.map((id) => rects[id]) : sel.type === 'memo' ? sel.ids.map((id) => ({ ...objById('memo', id), ...previews.get(id) })) : [];
+  const on = rs.filter((r) => r && Number.isFinite(r.x));
+  return on.length ? { x: Math.max(...on.map((r) => r.x + r.w)), y: Math.min(...on.map((r) => r.y)) - 24 } : null;
+}
+
+// the swatches come round or square; the choice is this browser's
+const showSwatchShape = () => document.body.classList.toggle('sw-square', pref('erd:swatch', 'round') === 'square');
+showSwatchShape();
+
+let closeColorPop = null;
+function colorPop(btn, kind) {
+  closeColorPop?.();
+  const parts = colorParts();
+  if (!parts.length || readOnlyNow()) return;
+  if (!parts.includes(kind)) kind = parts[0];
+  const { type } = sel, ids = [...sel.ids];
   const pop = document.createElement('div');
   pop.className = 'tt-pop';
-  pop.innerHTML = colorSwatches(t.color ?? 'default', 'table');
-  const r = btn.getBoundingClientRect();
-  document.body.appendChild(pop);
-  pop.style.left = Math.max(4, Math.min(r.right + 4, innerWidth - 4) - pop.offsetWidth) + 'px';
-  pop.style.top = Math.max(4, Math.min(r.bottom - pop.offsetHeight / 2, innerHeight - pop.offsetHeight - 4)) + 'px';
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', '색상');
+  const hexNow = () => {
+    const now = colorNow(kind, ids);
+    const v = COLOR_KINDS[kind].set.find(([k]) => k === now)?.[1] || now;
+    return hexOf(v) || '';
+  };
+  const draw = () => {
+    const now = colorNow(kind, ids), hex = hexNow(), recent = recentColors();
+    const more = kind === 'table' ? MORE_COLORS : [...TABLE_SET.map(([, v]) => hexOf(v)), ...MORE_COLORS];
+    const top = pop.querySelector('.cp-list')?.scrollTop || 0;
+    const square = pref('erd:swatch', 'round') === 'square';
+    pop.innerHTML = `<div class="cp-head"><b>색상</b><span class="cp-look" role="group" aria-label="색 칸 모양"><button data-look="round" title="원형으로 보기" aria-label="원형으로 보기" aria-pressed="${!square}"><i></i></button><button data-look="square" title="사각형으로 보기" aria-label="사각형으로 보기" aria-pressed="${square}"><i></i></button></span></div>${parts.length > 1 ? `<div class="cp-tabs">${parts.map((k) => `<button data-part="${k}" aria-pressed="${k === kind}">${COLOR_KINDS[k].label}</button>`).join('')}</div>` : ''}
+<div class="cp-list"><h5>기본 색</h5><div class="cp-grid">${colorCells(kind, COLOR_KINDS[kind].set, now)}</div>
+<h5>더 많은 색</h5><div class="cp-grid">${colorCells(kind, codeCells(more), now)}</div>
+${recent.length ? `<h5>최근에 쓴 색</h5><div class="cp-grid cp-recent">${colorCells(kind, codeCells(recent), now)}</div>` : ''}</div>
+<form class="cp-code"><input type="color" value="${(hex || '#888888').toLowerCase()}" title="색 직접 고르기" aria-label="색 직접 고르기"><input class="cp-hex" value="${hex}" placeholder="#FF6B35" maxlength="9" spellcheck="false" autocomplete="off" aria-label="색깔 코드"><button type="submit">적용</button></form><p class="cp-err" role="alert"></p>`;
+    pop.querySelector('.cp-list').scrollTop = top;
+  };
+  // beside what is being coloured, so the change can be seen: right, or left when there is no room
+  const place = () => {
+    const w = pop.offsetWidth, h = pop.offsetHeight;
+    if (innerWidth <= 760) { pop.style.left = Math.max(4, (innerWidth - w) / 2) + 'px'; pop.style.top = Math.max(4, innerHeight - h - 8) + 'px'; return; }
+    const els = colorEls(type, ids);
+    const rs = (els.length ? els : [btn]).map((el) => el.getBoundingClientRect());
+    const x1 = Math.min(...rs.map((r) => r.left)), x2 = Math.max(...rs.map((r) => r.right)), y = Math.min(...rs.map((r) => r.top));
+    const min = ($('leftbar')?.getBoundingClientRect().right || 0) + 6;
+    const side = [$('panel'), document.querySelector('.ed-rbar')].map((el) => el?.getBoundingClientRect()).filter((r) => r?.width && r.left < innerWidth);
+    const max = Math.min(innerWidth, ...side.map((r) => r.left)) - 6;
+    const left = x2 + 14 + w <= max ? x2 + 14 : x1 - 14 - w >= min ? x1 - 14 - w : max - w;
+    pop.style.left = Math.max(4, left) + 'px';
+    pop.style.top = Math.max(6, Math.min(y - 20, innerHeight - h - 6)) + 'px';
+  };
+  const outside = (e) => { if (!pop.contains(e.target)) close(); };
+  const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
   const close = () => {
     pop.remove();
+    document.body.classList.remove('picking-color');
     document.removeEventListener('pointerdown', outside, true);
     document.removeEventListener('keydown', key, true);
+    closeColorPop = null;
   };
-  const outside = e => { if (!pop.contains(e.target)) close(); };
-  const key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  closeColorPop = close;
+  const apply = (value) => { setColor(kind, ids, value); draw(); };
+  draw();
+  document.body.appendChild(pop);
+  document.body.classList.add('picking-color'); // a selected line shows its own colour meanwhile
+  place();
   document.addEventListener('pointerdown', outside, true);
   document.addEventListener('keydown', key, true);
-  pop.addEventListener('click', e => {
-    const b = e.target.closest('[data-color]');
-    const table = tableById(t.id);
-    if (b && table && !readOnlyNow()) mutate('Change colour', () => { table.color = b.dataset.color; });
-    close();
+  pop.addEventListener('click', (e) => {
+    const part = e.target.closest('[data-part]'), b = e.target.closest('[data-color]');
+    const look = e.target.closest('[data-look]');
+    if (look) { setPref('erd:swatch', look.dataset.look); showSwatchShape(); draw(); } else if (part) { kind = part.dataset.part; draw(); place(); } else if (b) apply(b.dataset.color);
   });
+  pop.addEventListener('input', (e) => {
+    pop.querySelector('.cp-err').textContent = '';
+    const hex = pop.querySelector('.cp-hex'), wheel = pop.querySelector('[type=color]');
+    if (e.target === wheel) hex.value = wheel.value.toUpperCase();
+    else if (hexOf(hex.value)) wheel.value = hexOf(hex.value).toLowerCase();
+  });
+  const own = () => {
+    const hex = hexOf(pop.querySelector('.cp-hex').value);
+    if (!hex) { pop.querySelector('.cp-err').textContent = '색깔 코드는 #FF6B35처럼 0~9, A~F 여섯 자리로 써 주세요.'; return; }
+    keepColor(hex); apply(hex); place();
+  };
+  pop.addEventListener('change', (e) => { if (e.target.type === 'color') own(); });
+  pop.addEventListener('submit', (e) => { e.preventDefault(); own(); });
 }
 function editDetails(t, column) {
   const original = { ...(column || t) };
@@ -1630,6 +1759,7 @@ function tableTool(act, btn) {
   if (act === 'group') { groupSelection(); return; }
   if (act.startsWith('align:')) { alignShapes(act.slice(6)); return; }
   if (act === 'lock') { lockTables(!sel.ids.every((id) => tableById(id)?.locked)); renderTableTools(); return; }
+  if (act === 'color') { colorPop(btn); return; }
   const t = soleTable();
   if (!t) return;
   switch (act) {
@@ -1637,7 +1767,6 @@ function tableTool(act, btn) {
     case 'addcol': addColumnInline(t, false); break;
     case 'cmt2log': commentsToLogical([t]); break;
     case 'dup': setTool('duplicate:' + t.id); break;
-    case 'color': colorPop(btn, t); break;
     case 'info': editDetails(t); break;
     case 'del': deleteSelection(); break;
   }
@@ -2684,13 +2813,6 @@ function toOracle(d) {
   for (const t of d.tables || []) for (const c of t.columns || []) { c.type = oracleType(c.type); c.def = oracleDef(c.def); }
 }
 
-function colorSwatches(current, kind) {
-  if (kind === 'table') return `<div class="table-swatches">${Object.entries(THEMES).map(([k,v]) =>
-    `<button data-kind="table" data-color="${k}" title="${v.label}" aria-pressed="${k === current}" style="background:${v.mini}"></button>`).join('')}</div>`;
-  const set = MEMO_COLORS;
-  return `<div class="swatches">${Object.entries(set).map(([k, v]) => `<button class="sw${k === current ? ' on' : ''}" data-color="${k}" data-kind="${kind}" title="${k}" style="background:${v}"></button>`).join('')}</div>`;
-}
-
 function panelTable(t) {
   const fks = fkColumnIds(D);
   const domOpts = (c) => `<option value="">(type)</option>${D.domains.map((d) => `<option value="${esc(d.id)}"${d.id === c.domainId ? ' selected' : ''}>${esc(d.name)}</option>`).join('')}`;
@@ -2735,7 +2857,7 @@ function panelTable(t) {
   <div class="owner-row"><label>담당자<input data-k="t.owner" value="${esc(t.owner || '')}" list="ownerList" placeholder="이 테이블을 맡은 사람"></label><button class="btn sm" data-act="ownerme" title="나를 담당자로">나</button></div>
   <datalist id="ownerList">${ownerNames().map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
   <label class="chk"><input type="checkbox" data-k="t.locked"${t.locked ? ' checked' : ''}> 위치 잠금 (끌거나 자동 정렬해도 안 움직임)</label>
-  <div class="lbl">색</div>${colorSwatches(t.color, 'table')}
+  <div class="lbl">색</div>${swatchRow('table', t.color)}
   <div class="cols-head"><span>Columns (${t.columns.length})</span><button class="btn sm" data-act="coladd"><span class="material-icons">add</span>컬럼</button></div>
   ${cols || '<p class="muted">아직 컬럼이 없습니다.</p>'}
   <datalist id="typeList">${typeList().map((x) => `<option value="${x}">`).join('')}</datalist>
@@ -2865,13 +2987,9 @@ function panelRel(r) {
 function panelMemo(m) {
   return `<div class="pf">
   <label>내용<textarea data-k="m.text" rows="7">${esc(m.text)}</textarea></label>
-  <div class="lbl">색</div>${colorSwatches(m.color, 'memo')}
+  <div class="lbl">색</div>${swatchRow('memo', m.color)}
   <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>메모 삭제</button></div>
 </div>`;
-}
-
-function swatchRow(set, current, kind) {
-  return `<div class="swatches">${Object.entries(set).map(([k, v]) => `<button class="sw${k === current ? ' on' : ''}${v === 'transparent' ? ' none' : ''}" data-color="${k}" data-kind="${kind}" title="${k}" style="background:${v}"></button>`).join('')}</div>`;
 }
 
 function groupPanel(g) {
@@ -2926,8 +3044,8 @@ function panelShape(x) {
   ${canRotate(x) ? `<div class="row2 rot-row"><label>회전 (°)<input type="number" data-k="s.rot" value="${x.rot || 0}" step="15"></label><span class="rot-btns"><button class="btn icon" data-act="srot" data-deg="-90" title="왼쪽으로 90°"><span class="material-icons">rotate_left</span></button><button class="btn icon" data-act="srot" data-deg="90" title="오른쪽으로 90°"><span class="material-icons">rotate_right</span></button><button class="btn icon" data-act="srot" data-deg="0" title="회전 없애기"><span class="material-icons">restart_alt</span></button></span></div>` : ''}
   ${x.kind === 'icon' ? `<div class="lbl">아이콘</div><div class="icon-grid">${ICONS.map((i) => `<button class="${i === x.icon ? 'on' : ''}" data-act="sicon" data-icon="${i}" title="${i}"><span class="material-icons">${i}</span></button>`).join('')}</div>` : ''}
   ${kinds.length > 1 ? `<label>모양<select data-k="s.kind">${kinds.map(([k, v]) => `<option value="${k}"${k === x.kind ? ' selected' : ''}>${v.label}</option>`).join('')}</select></label>` : ''}
-  ${['text', 'icon', 'actor', 'actorline'].includes(x.kind) ? '' : `<div class="lbl">채우기</div>${swatchRow(FILLS, x.fill, 'fill')}`}
-  ${['text', 'actor', 'actorline'].includes(x.kind) ? '' : `<div class="lbl">${x.kind === 'icon' ? '아이콘 색' : '테두리'}</div>${swatchRow(STROKES, x.stroke || 'default', 'stroke')}`}
+  ${['text', 'icon', 'actor', 'actorline'].includes(x.kind) ? '' : `<div class="lbl">채우기</div>${swatchRow('fill', x.fill)}`}
+  ${['text', 'actor', 'actorline'].includes(x.kind) ? '' : `<div class="lbl">${x.kind === 'icon' ? '아이콘 색' : '테두리'}</div>${swatchRow('stroke', x.stroke)}`}
   <div class="row2"><label>너비<input type="number" data-k="s.w" value="${x.w}" min="8" step="10"></label><label>높이<input type="number" data-k="s.h" value="${x.h}" min="8" step="10"></label></div>
   <div class="row-btns"><button class="btn" data-act="sfront"><span class="material-icons">flip_to_front</span>맨 앞으로</button><button class="btn" data-act="sback"><span class="material-icons">flip_to_back</span>맨 뒤로</button></div>
   <p class="muted">더블클릭하면 글자를 바로 고칠 수 있습니다. 도형 가장자리의 점을 끌어 다른 도형에 놓으면 연결선이 생기고, 빈 곳에 놓으면 연결된 새 도형이 생깁니다.</p>
@@ -2946,7 +3064,7 @@ function panelLink(l) {
   <div class="row2"><label>시작 끝${sel2('start', l.start)}</label><label>도착 끝${sel2('end', l.end)}</label></div>
   <div class="row2"><label>경로<select data-k="l.route"><option value="straight"${l.route !== 'elbow' ? ' selected' : ''}>직선</option><option value="elbow"${l.route === 'elbow' ? ' selected' : ''}>꺾은선</option></select></label>
   <label class="chk inline"><input type="checkbox" data-k="l.dash"${l.dash ? ' checked' : ''}> 점선</label></div>
-  <div class="lbl">색</div>${swatchRow(LINK_COLORS, l.color || 'default', 'lcolor')}
+  <div class="lbl">색</div>${swatchRow('lcolor', l.color)}
   <div class="row-btns"><button class="btn" data-act="lflip"><span class="material-icons">swap_horiz</span>방향 바꾸기</button><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>삭제</button></div>
 </div>`;
 }
@@ -2958,7 +3076,7 @@ function panelMsg(m) {
   <label>메시지<input data-k="g.label" value="${esc(m.label || '')}"></label>
   <label>종류<select data-k="g.kind">${Object.entries(MSG_KINDS).map(([k, t]) => `<option value="${k}"${k === m.kind ? ' selected' : ''}${k === 'self' && m.from !== m.to ? ' disabled' : ''}>${t}</option>`).join('')}</select></label>
   <label class="chk"><input type="checkbox" data-k="d.seqNumbers"${D.seqNumbers === false ? '' : ' checked'}> 메시지 번호 붙이기</label>
-  <div class="lbl">색</div>${swatchRow(LINK_COLORS, m.color || 'default', 'gcolor')}
+  <div class="lbl">색</div>${swatchRow('gcolor', m.color)}
   <p class="muted">메시지를 위아래로 끌어 순서를 바꿀 수 있습니다. 더블클릭하면 글자를 고칩니다.</p>
   <div class="row-btns">${m.from !== m.to ? '<button class="btn" data-act="gflip"><span class="material-icons">swap_horiz</span>방향 바꾸기</button>' : ''}<button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>삭제</button></div>
 </div>`;
@@ -2969,7 +3087,7 @@ function entityRows() {
   const q = entQ.trim().toLowerCase();
   const list = D.tables.filter((t) => !q || `${t.logical} ${t.physical}`.toLowerCase().includes(q))
     .sort((a, b) => entSort.dir * String(a[entSort.k] || '').localeCompare(String(b[entSort.k] || ''), 'ko'));
-  return list.map((t) => `<tr><td><button class="link" data-act="goto" data-id="${esc(t.id)}"><span class="dot" style="background:${(THEMES[t.color] || THEMES.default).head}"></span>${esc(t.logical || t.physical)}</button></td><td class="mono"><button class="link" data-act="goto" data-id="${esc(t.id)}">${esc(t.physical)}</button></td><td><button class="mini danger" data-act="entdel" data-id="${esc(t.id)}" title="삭제"><span class="material-icons">close</span></button></td></tr>`).join('')
+  return list.map((t) => `<tr><td><button class="link" data-act="goto" data-id="${esc(t.id)}"><span class="dot" style="background:${themeOf(t.color).head}"></span>${esc(t.logical || t.physical)}</button></td><td class="mono"><button class="link" data-act="goto" data-id="${esc(t.id)}">${esc(t.physical)}</button></td><td><button class="mini danger" data-act="entdel" data-id="${esc(t.id)}" title="삭제"><span class="material-icons">close</span></button></td></tr>`).join('')
     || `<tr><td colspan="3" class="muted">${D.tables.length ? '찾는 테이블이 없습니다.' : '아직 테이블이 없습니다.'}</td></tr>`;
 }
 function panelDiagram() {
@@ -3005,7 +3123,7 @@ function renderChat() {
 
 function panelMemos() {
   return `<div class="pf"><div class="cols-head"><span>Memos (${D.memos.length})</span><button class="btn sm" data-act="newmemo"><span class="material-icons">add</span>메모</button></div>
-  <ul class="plain tlist">${D.memos.map((m) => `<li><button class="link" data-act="gotomemo" data-id="${esc(m.id)}"><span class="dot" style="background:${MEMO_COLORS[m.color]}"></span>${esc((m.text || '').split('\n')[0].slice(0, 40) || '(empty)')}</button></li>`).join('') || '<li class="muted">No memos yet.</li>'}</ul></div>`;
+  <ul class="plain tlist">${D.memos.map((m) => `<li><button class="link" data-act="gotomemo" data-id="${esc(m.id)}"><span class="dot" style="background:${memoFill(m.color)}"></span>${esc((m.text || '').split('\n')[0].slice(0, 40) || '(empty)')}</button></li>`).join('') || '<li class="muted">No memos yet.</li>'}</ul></div>`;
 }
 
 function panelSnapshots() {
@@ -3452,11 +3570,11 @@ function renderPanel() {
   } else if (sel.type && sel.ids.length > 1) {
     title = `${sel.ids.length} selected`;
     html = `<div class="pf"><p>${sel.ids.length} ${sel.type === 'table' ? '테이블' : sel.type === 'shape' ? '도형' : '메모'} 개 선택됨. 하나를 끌면 함께 움직입니다.</p>
-    ${sel.type === 'table' ? `<div class="lbl">색</div>${colorSwatches('', 'table')}<div class="row-btns"><button class="btn" data-act="group" title="Ctrl+G"><span class="material-icons">select_all</span>그룹으로 묶기</button><button class="btn" data-act="tlock" data-on="1"><span class="material-icons">lock</span>위치 잠금</button><button class="btn" data-act="tlock" data-on="0"><span class="material-icons">lock_open</span>잠금 풀기</button></div>` : ''}
+    ${sel.type === 'table' ? `<div class="lbl">색</div>${swatchRow('table', '')}<div class="row-btns"><button class="btn" data-act="group" title="Ctrl+G"><span class="material-icons">select_all</span>그룹으로 묶기</button><button class="btn" data-act="tlock" data-on="1"><span class="material-icons">lock</span>위치 잠금</button><button class="btn" data-act="tlock" data-on="0"><span class="material-icons">lock_open</span>잠금 풀기</button></div>` : ''}
     ${sel.type === 'table' || sel.type === 'shape' ? `<div class="lbl">정렬</div><div class="row-btns">${ALIGNS.map(([a, ic, l]) => `<button class="btn sm" data-act="align" data-a="${a}" title="${l}"><span class="material-icons">${ic}</span>${l}</button>`).join('')}</div>
     <div class="lbl">간격 맞추기</div><div class="row-btns gap-row"><label>간격(px)<input type="number" id="gapPx" min="0" step="10" placeholder="고르게"></label><button class="btn sm" data-act="align" data-a="hdist">가로</button><button class="btn sm" data-act="align" data-a="vdist">세로</button></div>
     <p class="muted">간격을 비우면 처음과 끝은 두고 사이를 고르게, 숫자를 넣으면 그만큼씩 띄웁니다.</p>` : ''}
-    ${sel.type === 'shape' ? `<div class="lbl">채우기</div>${swatchRow(FILLS, '', 'fill')}<div class="lbl">테두리</div>${swatchRow(STROKES, '', 'stroke')}` : ''}
+    ${sel.type === 'shape' ? `<div class="lbl">채우기</div>${swatchRow('fill', '')}<div class="lbl">테두리</div>${swatchRow('stroke', '')}` : ''}
     <div class="row-btns"><button class="btn danger" data-act="delsel"><span class="material-icons">delete</span>삭제</button></div></div>`;
   } else {
     // quiet by default, like the original's empty side column
@@ -3566,19 +3684,8 @@ function wirePanel() {
   body.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act], [data-color]');
     if (!b) return;
-    if (b.dataset.color) {
-      const kind = b.dataset.kind;
-      mutate('Change colour', () => {
-        const ids = new Set(sel.ids);
-        if (kind === 'memo') D.memos.filter((m) => ids.has(m.id)).forEach((m) => { m.color = b.dataset.color; });
-        else if (kind === 'fill') D.shapes.filter((x) => ids.has(x.id)).forEach((x) => { x.fill = b.dataset.color; });
-        else if (kind === 'stroke') D.shapes.filter((x) => ids.has(x.id)).forEach((x) => { x.stroke = b.dataset.color; });
-        else if (kind === 'lcolor') D.links.filter((x) => ids.has(x.id)).forEach((x) => { x.color = b.dataset.color; });
-        else if (kind === 'gcolor') D.msgs.filter((x) => ids.has(x.id)).forEach((x) => { x.color = b.dataset.color; });
-        else D.tables.filter((t) => ids.has(t.id)).forEach((t) => { t.color = b.dataset.color; });
-      });
-      return;
-    }
+    if (b.dataset.color) { setColor(b.dataset.kind, sel.ids, b.dataset.color); return; }
+    if (b.dataset.act === 'colormore') { colorPop(b, b.dataset.kind); return; }
     const act = b.dataset.act;
     const t = sel.type === 'table' ? tableById(sel.ids[0]) : null;
     const r = sel.type === 'rel' ? D.relations.find((x) => x.id === sel.ids[0]) : null;

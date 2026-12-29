@@ -475,7 +475,7 @@ function adminScreen() {
             <td>${esc(a.name)}${a.joined === 'wait' ? ' <small>수락 대기</small>' : a.joined === 'no' ? ' <small>거절됨</small>' : ''}</td>
             <td><select data-acc-role="${i}" aria-label="${esc(a.name)}의 역할">${Object.keys(ROLE_KO).filter((r) => r !== 'guest').map((r) => `<option value="${r}"${(a.role || 'member') === r ? ' selected' : ''}>${ROLE_KO[r]}</option>`).join('')}</select></td>
             <td>${a.last ? esc(shortDate(a.last)) : '-'}</td>
-            <td><button class="g-btn" data-a="acc" data-i="${i}" data-name="${esc(a.name)}">${a.joined && a.joined !== 'ok' ? '수락·저장' : '저장'}</button> ${a.reset ? '<small>초기화됨</small>' : `<button class="g-btn" data-a="reset" data-name="${esc(a.name)}" title="비밀번호 초기화">비번 초기화</button>`}</td></tr>`).join('')}
+            <td><button class="g-btn" data-a="acc" data-i="${i}" data-name="${esc(a.name)}">${a.joined && a.joined !== 'ok' ? '수락·저장' : '저장'}</button> ${a.reset ? '<small>초기화됨</small>' : `<button class="g-btn" data-a="reset" data-name="${esc(a.name)}" title="비밀번호 초기화">비번 초기화</button>`} <button class="g-btn danger" data-a="accdel" data-i="${i}" aria-label="${esc(a.name)} 계정 삭제">삭제</button></td></tr>`).join('')}
           </tbody></table>`);
     }).join('');
   };
@@ -501,6 +501,7 @@ function adminScreen() {
           <p class="gate-foot">조와 역할을 고르고 "저장"을 누르세요. 조장은 조마다 한 명이라, 다른 학생을 조장으로 정하면 원래 조장은 조원이 됩니다. 조장이 다른 조로 옮기거나 조장이 아니게 되면 그 조에 먼저 들어온 조원이 조장을 이어받습니다. 새 학생은 조장이 수락해야 조 ERD를 고칠 수 있고, 조장이 없을 때는 여기서 "수락·저장"을 눌러 대신 수락할 수 있습니다.</p>
           <p class="gate-foot"><b>조장</b> 우리 조 ERD 작성·수정·삭제, 조원 역할 지정 · <b>조원</b> 우리 조 ERD 작성·수정·삭제 (조장·조원은 내 ERD도 쓰고, 다른 조 ERD는 보기와 댓글만 · 복사·삭제 불가) · <b>검토자</b> 모든 조 보기와 댓글 · <b>방문자</b> 모든 조 보기만.</p>
           <p class="gate-foot">초기화하면 그 학생이 다음에 로그인할 때 입력한 4자리가 새 비밀번호가 됩니다.</p>
+          <p class="gate-foot">"삭제"를 누르면 그 학생의 계정, 내 ERD, AI 연결이 지워지고 되돌릴 수 없습니다. 조 ERD와 댓글은 남습니다. 조장을 지우면 먼저 들어온 조원이 조장을 이어받습니다. 지운 학생도 같은 이름으로 다시 로그인하면 새 계정으로 들어옵니다.</p>
         </details>
         <details class="adm-acc adm-erds" id="aErds"><summary>조 ERD 관리</summary><p class="gate-foot">불러오는 중…</p></details>
         <p class="gate-foot">"모든 참여자 내보내기"를 누르면 이미 들어온 사람도 다시 로그인해야 합니다.</p>
@@ -560,7 +561,13 @@ function adminScreen() {
         show(await adm('admin_set_account', { p_name: b.dataset.name, p_group: grp, p_role: role }),
           `${b.dataset.name}을(를) ${grp}조 ${ROLE_KO[role]}(으)로 저장했습니다.${who && who.group !== grp ? ' 학생 화면은 새로고침하면 새 조로 바뀝니다.' : ''}`);
       } else if (a === 'reset') show(await adm('admin_reset_pin', { p_name: b.dataset.name }), `${b.dataset.name}의 비밀번호를 초기화했습니다.`);
-      else if (a === 'erddel') {
+      else if (a === 'accdel') {
+        const who = accounts[+b.dataset.i];
+        if (!who) return;
+        const mine = Number(who.mine) || 0;
+        if ((await ask(`"${who.name}"(${who.group}조) 계정${mine ? `과 내 ERD ${mine}개` : ''}을(를) 지우려면 "삭제"라고 입력하세요. 되돌릴 수 없습니다. 조 ERD는 남습니다.`)) !== '삭제') return;
+        show(await adm('admin_account_delete', { p_name: who.name }), `${who.name}의 계정${mine ? `과 내 ERD ${mine}개` : ''}을(를) 지웠습니다.`);
+      } else if (a === 'erddel') {
         const d = erds[+b.dataset.i];
         if (!d) return;
         const name = d.name || '이름 없는 ERD';

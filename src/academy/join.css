@@ -353,3 +353,5 @@ body { margin: 0 }
 .crew li small { color: #aaa }
 .join-no { margin-top: 10px; color: #aaa; font-size: 13px }
 .join-no summary { cursor: pointer; margin-bottom: 8px }
+/* the admin's account rows need the room */
+.gate-card:has(.adm-box) { width: min(720px, 100%) }

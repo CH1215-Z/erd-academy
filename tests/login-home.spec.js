@@ -67,7 +67,7 @@ function server(page) {
         result = crew();
         break;
       }
-      case 'admin_status': case 'admin_set_account': {
+      case 'admin_status': case 'admin_set_account': case 'admin_account_delete': {
         if (a.p_code !== 'adm' || a.p_password !== 'pw') { result = { error: 'bad_admin' }; break; }
         if (fn === 'admin_set_account') {
           const t = accounts.get(a.p_name), from = t.group;
@@ -75,8 +75,16 @@ function server(page) {
           t.group = a.p_group; t.role = a.p_role; t.joined = 'ok';
           fillLeader(from, t); if (a.p_role !== 'leader') fillLeader(a.p_group, t);
         }
+        if (fn === 'admin_account_delete') {
+          const t = accounts.get(a.p_name);
+          if (!t) { result = { error: 'no_account' }; break; }
+          accounts.delete(a.p_name);
+          for (const k of [...docs.keys()]) if (k.startsWith(`teams/${personal(t.id)}/`)) docs.delete(k);
+          fillLeader(t.group);
+        }
+        const mine = (v) => [...docs.keys()].filter((k) => k.startsWith(`teams/${personal(v.id)}/diagrams/`) && k.split('/').length === 4).length;
         result = { class: '테스트 수업', code: 'TEST', locked: false, groups: 4, members: accounts.size, active: 1, docs: docs.size,
-          accounts: [...accounts].map(([name, v]) => ({ name, group: v.group, role: v.role, joined: v.joined, last: null, reset: false })) };
+          accounts: [...accounts].map(([name, v]) => ({ name, group: v.group, role: v.role, joined: v.joined, last: null, reset: false, mine: mine(v) })) };
         break;
       }
       case 'admin_erds': result = { erds: [] }; break;
@@ -532,6 +540,39 @@ test('the admin moves a student to another group and changes the role', async ({
   await login(page, '이동학생', '1111', 1);
   await expect(page.locator('.home-hero p')).toContainText('3조');
   await expect(page.locator('.home-hero .role-badge')).toHaveText('조장');
+});
+
+test('the admin deletes a student account after typing the word', async ({ page }) => {
+  await login(page, '남을학생', '1111', 1);
+  await page.click('#hOut');
+  await login(page, '지울학생', '2222', 1);
+  await page.locator('[data-h=new]:not([data-team="1조"])').click();
+  await page.fill('.ask input', '혼자 만든 ERD');
+  await page.locator('.ask .primary').click();
+  await expect(page.locator('#teamChipText')).toBeVisible();
+  await page.goto('./#admin');
+  await page.fill('#aCode', 'adm');
+  await page.fill('#aPw', 'pw');
+  await page.click('#admForm button');
+  await page.locator('#aAcc > summary').click();
+  await page.locator('#aAcc [data-grp=a1] > summary').click();
+  const del = page.getByRole('button', { name: '지울학생 계정 삭제' });
+  // the button stays inside the card
+  expect(await page.locator('.gate-card').evaluate((c) => [...c.querySelectorAll('[data-a=accdel]')].every((b) => b.getBoundingClientRect().right < c.getBoundingClientRect().right - 10))).toBe(true);
+  // cancelled, or another word: nothing happens
+  await del.click();
+  await expect(page.locator('.ask')).toContainText('"지울학생"(1조) 계정과 내 ERD 1개');
+  await page.locator('.ask [data-x]').click();
+  await del.click();
+  await page.fill('.ask input', '아니오');
+  await page.locator('.ask .primary').click();
+  await expect(del).toBeVisible();
+  await del.click();
+  await page.fill('.ask input', '삭제');
+  await page.locator('.ask .primary').click();
+  await expect(page.locator('#admOut .gate-msg.ok')).toContainText('지울학생의 계정과 내 ERD 1개');
+  await expect(del).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '남을학생 계정 삭제' })).toBeVisible();
 });
 
 // ---------------------------------------------------------------- phones

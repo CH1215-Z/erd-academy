@@ -34,6 +34,7 @@ ERD 삭제(`erd_delete`)는 내 ERD면 주인이, 조 ERD면 만든 사람만 �
 실시간 채널(`20261220_team_rooms.sql`): ERD 변경과 커서·드래그는 팀(조, 또는 내 ERD)마다 따로 있는 채널로만 오갑니다.
 채널 이름은 `team_room`이 그 팀을 읽을 수 있는 사람에게만 주는 HMAC 값이라 그 팀을 읽을 수 없는 사람(다른 학생의 내 ERD 등)은 엿들을 수 없고, 수업 채널에는 누가 어디 있는지만 갑니다.
 동시 편집(`20261225_concurrent_edits.sql`): `doc_set`에 `p_prev`(보고 고친 버전)를 주면 그 버전일 때만 저장하고, 아니면 저장하지 않고 지금 내용을 돌려줍니다.
+`doc_delete`도 `p_prev`를 주면 그 버전일 때만 지우고, 아니면 지우지 않고 지금 내용을 돌려줍니다(`20261229_delete_check.sql`). AI 연결이 이렇게 지웁니다.
 `doc_changes`는 최근에 바뀐 문서와, 문서 목록이 달라졌을 때만 목록을 돌려줍니다.
 참여 수락(`20261228_join_accept.sql`): `accounts.joined`가 `ok`(조원)·`wait`(수락 대기)·`no`(거절)입니다. 조장이 없는 조의 첫 학생은 바로 조장이 되고, 다음 학생은 조장(`group_accept`)이나 관리자(`admin_set_account`)가 수락할 때까지 조 ERD 쓰기와 댓글이 거부됩니다. 수락 전에는 로그인할 때 다른 조를 고르면 신청이 그 조로 옮겨 갑니다. 이 기능 전에 있던 계정은 모두 `ok`입니다.
 계정 삭제(`20261229_admin_account_delete.sql`): `admin_account_delete`는 계정과 그 로그인·AI 연결, 내 ERD를 지우고 조 ERD는 남깁니다. 조장을 지우면 `_fill_leader`가 다음 조장을 정합니다.

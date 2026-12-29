@@ -37,7 +37,9 @@ function fakeServer({ png = false } = {}) {
         docs.set(a.p_path, data);
         break;
       }
-      case 'doc_delete': if (state.readOnly) { status = 400; result = { message: 'ai_read_only' }; break; } docs.delete(a.p_path); break;
+      case 'doc_delete': if (state.readOnly) { status = 400; result = { message: 'ai_read_only' }; break; }
+        result = state.saved?.(a) ?? null;
+        if (!result) docs.delete(a.p_path); break;
       case 'erd_delete': {
         const p = a.p_path, d = docs.get(p);
         if (d && !p.startsWith('teams/t40') && d.createdById !== 'acc-1') { status = 400; result = { message: 'not_creator' }; break; }
@@ -729,6 +731,32 @@ test('AI safety: read-only and expired addresses, version conflicts, and rollbac
   expect(late.text).toContain('박학생');
   for (const [k, v] of before) expect(docs.get(k).s).toBe(v.s);
   expect([...docs.keys()].filter((k) => k.startsWith(base + '/items/')).sort()).toEqual([...before.keys()].sort());
+
+  // the same for a delete: the table a student has just saved stays, and so does everything else
+  const revs = [];
+  state.saved = (a) => {
+    if (a.p_path !== tkey || a.p_data) return null;
+    revs.push(a.p_prev);
+    return { ...docs.get(tkey), rev: 'student:3', by: '최학생' };
+  };
+  const lateDel = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'add_memo', text: '늦은 메모' }, { op: 'remove_table', table: 'member' }] });
+  state.saved = null;
+  expect(lateDel.error).toBe(true);
+  expect(lateDel.text).toContain('최학생');
+  expect(revs).toEqual([docs.get(tkey).rev]);
+  for (const [k, v] of before) expect(docs.get(k).s).toBe(v.s);
+  expect([...docs.keys()].filter((k) => k.startsWith(base + '/items/')).sort()).toEqual([...before.keys()].sort());
+
+  // while a failed save is put back, an item a student has saved on top of the AI's stays theirs
+  const okey = [...before.keys()].find((k) => k !== tkey && JSON.parse(before.get(k).s).physical === 'orders');
+  state.failSet = (p) => p === base; // the last write of a save
+  state.saved = (a) => (a.p_path === okey && a.p_prev !== before.get(okey).rev ? { ...docs.get(okey), by: '정학생' } : null);
+  const mixed = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'update_table', table: 'member', logical: '회원4' }, { op: 'update_table', table: 'orders', logical: '주문4' }] });
+  state.failSet = state.saved = null;
+  expect(mixed.error).toBe(true);
+  expect(mixed.text).toContain('2개 중 1개는 그 사이 다른 사람이 고쳐서');
+  expect(docs.get(tkey).s).toBe(before.get(tkey).s);
+  expect(JSON.parse(docs.get(okey).s).logical).toBe('주문4');
 
   // an expired address is refused with a clear message, and the key is never echoed
   state.expired = true;

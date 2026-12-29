@@ -152,6 +152,8 @@ export async function loadErd(server, s, id) {
 }
 
 export class Conflict extends ApiError {}
+// the version of a stored item, worked out like _item_rev in the database (old items have no rev)
+const revOf = (x) => x.rev || `${x.c ?? 'undefined'}:${x.at ?? 'undefined'}`;
 const itemLabel = (key, data) => {
   try { const o = JSON.parse(data?.s || 'null'); const n = o && (o.physical || o.logical || o.name || o.text); if (n) return `${key.split('~')[0] === 'tb' ? '테이블' : key.split('~')[0] === 'rl' ? '관계' : '항목'} ${String(n).slice(0, 24)}`; } catch { /* unreadable */ }
   return key;
@@ -186,13 +188,14 @@ export async function saveErd(server, s, e) {
   }
 
   const paths = [];
-  const done = []; // [key, 'set' | 'del'] in the order they went through
+  const done = []; // the keys that went through
+  // saved by someone else between the check above and this step: the database changed nothing
+  const refuse = (key, now) => { if (now) throw new Conflict(`다른 사람이 같은 부분을 먼저 고쳤어요${now.by ? ` (${now.by})` : ''}: ${itemLabel(key, now)}. get_erd로 다시 읽고 다시 시도하세요`); };
   const jobs = [
     ...writes.map(([key, data]) => () => server.rpc('doc_set', { p_token: s.token, p_path: `${e.base}/items/${key}`, p_data: data, ...(e.raw && (data.prev || !e.raw.has(key)) ? { p_prev: data.prev } : {}) }).then((now) => {
-      // saved by someone else between the check above and this write: nothing was written
-      if (now) throw new Conflict(`다른 사람이 같은 부분을 먼저 고쳤어요${now.by ? ` (${now.by})` : ''}: ${itemLabel(key, now)}. get_erd로 다시 읽고 다시 시도하세요`);
+      refuse(key, now);
       done.push(key); paths.push(`${e.base}/items/${key}`); })),
-    ...gone.map((key) => () => server.rpc('doc_delete', { p_token: s.token, p_path: `${e.base}/items/${key}` }).then(() => { done.push(key); paths.push(`${e.base}/items/${key}`); })),
+    ...gone.map((key) => () => server.rpc('doc_delete', { p_token: s.token, p_path: `${e.base}/items/${key}`, ...(e.raw?.has(key) ? { p_prev: revOf(e.raw.get(key)) } : {}) }).then((now) => { refuse(key, now); done.push(key); paths.push(`${e.base}/items/${key}`); })),
   ];
   let failed = null;
   const run = async () => { while (jobs.length && !failed) { const job = jobs.shift(); try { await job(); } catch (err) { failed ||= err; } } };
@@ -201,15 +204,18 @@ export async function saveErd(server, s, e) {
   delete meta.data;
   if (!failed) await server.rpc('doc_set', { p_token: s.token, p_path: e.base, p_data: meta }).catch((err) => { failed = err; });
   if (failed) {
-    // put back every item already written: old ones as they were, new ones away
+    // put back every item already written: old ones as they were, new ones away. Only what is still
+    // as this save left it (p_prev '' = still deleted): a teammate's newer save stays.
+    const wrote = new Map(writes);
     const undo = await Promise.allSettled(done.map((key) => {
       const old = e.raw?.get(key);
-      return old ? server.rpc('doc_set', { p_token: s.token, p_path: `${e.base}/items/${key}`, p_data: old })
-        : server.rpc('doc_delete', { p_token: s.token, p_path: `${e.base}/items/${key}` });
+      const at = { p_token: s.token, p_path: `${e.base}/items/${key}`, p_prev: wrote.get(key)?.rev ?? '' };
+      return old ? server.rpc('doc_set', { ...at, p_data: old }) : server.rpc('doc_delete', at);
     }));
     const left = undo.filter((x) => x.status === 'rejected').length;
+    const kept = undo.filter((x) => x.value).length;
     if (paths.length) await server.announce(s, paths);
-    fail(`저장하다가 멈췄어요 (${failed.message}). ${left ? `이미 쓴 ${done.length}개 중 ${left}개는 되돌리지 못했어요. restore_snapshot의 last_ai로 되돌리세요.` : done.length ? `이미 쓴 ${done.length}개는 모두 원래대로 되돌렸어요.` : '아무것도 바뀌지 않았어요.'}`);
+    fail(`저장하다가 멈췄어요 (${failed.message}). ${left ? `이미 쓴 ${done.length}개 중 ${left}개는 되돌리지 못했어요. restore_snapshot의 last_ai로 되돌리세요.` : kept ? `이미 쓴 ${done.length}개 중 ${kept}개는 그 사이 다른 사람이 고쳐서 그대로 두고 나머지는 되돌렸어요. get_erd로 확인하세요.` : done.length ? `이미 쓴 ${done.length}개는 모두 원래대로 되돌렸어요.` : '아무것도 바뀌지 않았어요.'}`);
   }
   paths.push(e.base);
   await server.announce(s, paths);

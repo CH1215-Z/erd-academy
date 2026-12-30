@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { hexOf, paint, hslOf, hslHex, inkOn } from '../src/colors.js';
+import { hexOf, paint, hslOf, hslHex, inkOn, tableInks } from '../src/colors.js';
 import { themeOf } from '../src/render.js';
 
 test('only real colour codes are taken', () => {
@@ -48,7 +48,7 @@ test('a table takes any colour code; the picker stays beside it', async ({ page 
   await expect(t).toHaveCSS('background-color', 'rgb(25, 25, 25)');
   await page.fill('.cp-hex', 'ff6b35');
   await page.keyboard.press('Enter');
-  await expect(t).toHaveCSS('background-color', 'rgb(172, 72, 36)');
+  await expect(t).toHaveCSS('background-color', 'rgb(255, 107, 53)');
   await expect(pop(page).locator('.cp-recent button')).toHaveCount(1);
   await expect(pop(page).locator('.cp-recent button')).toHaveAttribute('aria-pressed', 'true');
   // one row, however many there are
@@ -62,10 +62,10 @@ test('a table takes any colour code; the picker stays beside it', async ({ page 
   await expect(pop(page)).toHaveCount(0);
   await expect(t).toHaveClass(/sel/);
   await page.keyboard.press('Control+z');
-  await expect(t).toHaveCSS('background-color', 'rgb(172, 72, 36)');
+  await expect(t).toHaveCSS('background-color', 'rgb(255, 107, 53)');
   await expect.poll(async () => (await saved(page)).tables[0].color).toBe('#FF6B35');
   await page.reload();
-  await expect(t).toHaveCSS('background-color', 'rgb(172, 72, 36)');
+  await expect(t).toHaveCSS('background-color', 'rgb(255, 107, 53)');
 });
 
 test('memos, shapes and lines use the same picker', async ({ page }) => {
@@ -134,4 +134,48 @@ test('the custom field and transparency', async ({ page }) => {
   await expect.poll(color).toBe('yellow');
   await page.click('[data-cp=close]');
   await expect(pop(page)).toHaveCount(0);
+});
+
+test('bright colours stay bright, with text that can be read', async ({ page }) => {
+  await open(page);
+  const t = page.locator('.erd-table');
+  await t.locator('.t-phy').click();
+  await page.click('[data-tt=color]');
+  for (const [hex, bg, ink] of [['#F4E81C', 'rgb(244, 232, 28)', 'rgb(34, 34, 34)'], ['#9ACA3C', 'rgb(154, 202, 60)', 'rgb(34, 34, 34)'], ['#6A2D91', 'rgb(106, 45, 145)', 'rgb(255, 255, 255)']]) {
+    await page.click(`.cp-grid [data-color="${hex}"]`);
+    await expect(t).toHaveCSS('background-color', bg);
+    await expect(t.locator('.t-log')).toHaveCSS('color', ink);
+  }
+  expect(themeOf('yellow').head).toBe('#f4e81c');
+});
+
+test('the text colour: chosen, kept readable in the rows, and back to automatic', async ({ page }) => {
+  await open(page);
+  const t = page.locator('.erd-table'), ink = async (k) => (await saved(page))[k][0].ink;
+  await t.locator('.t-phy').click();
+  await page.click('[data-tt=color]');
+  await page.click('.cp-grid [data-color="#F4E81C"]');
+  await page.click('[data-part=tink]');
+  await expect(page.locator('.cp-grid [data-color=auto]')).toHaveAttribute('aria-pressed', 'true');
+  await page.click('.cp-grid [data-color="#E8242B"]');
+  await expect(t.locator('.t-log')).toHaveCSS('color', 'rgb(232, 36, 43)');
+  await expect(t).toHaveCSS('background-color', 'rgb(244, 232, 28)');
+  await expect.poll(() => ink('tables')).toBe('#E8242B');
+  await page.click('.cp-grid [data-color=auto]');
+  await expect(t.locator('.t-log')).toHaveCSS('color', 'rgb(34, 34, 34)');
+  await expect.poll(() => ink('tables')).toBe(undefined);
+  // black on the dark rows could not be read, so those stay white
+  const dark = tableInks('#000000', themeOf('#F4E81C'));
+  expect([dark.head, dark.pk, dark.body]).toEqual(['#000000', '#000000', '#FFFFFF']);
+  await page.keyboard.press('Escape');
+
+  for (const [kind, sel, part, list] of [['memo', '.erd-memo', 'mink', 'memos'], ['shape', '[data-shape=s1]', 'sink', 'shapes']]) {
+    await page.click(sel);
+    await page.click('[data-tt=color]');
+    await page.click(`[data-part=${part}]`);
+    await page.click('.cp-grid [data-color="#1C75BC"]');
+    await expect(page.locator(kind === 'shape' ? sel + ' .sh-text' : sel)).toHaveCSS('color', 'rgb(28, 117, 188)');
+    await expect.poll(() => ink(list)).toBe('#1C75BC');
+    await page.keyboard.press('Escape');
+  }
 });

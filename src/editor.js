@@ -2,9 +2,9 @@ import './site.css';
 import './editor.css';
 import { LOGO_SVG, BOOKS_SVG, BRAND, toast, mountNotice, wireCommon, newDiagramId } from './site.js';
 import { getSample, blankDiagram, defaultDomains } from './samples.js';
-import { GRID_COLORS, hexOf, paint, alphaOf, withAlpha, hslOf, hslHex } from './colors.js';
+import { GRID_COLORS, hexOf, paint, alphaOf, withAlpha, hslOf, hslHex, tableInks } from './colors.js';
 import {
-  THEMES, themeOf, memoFill, MEMO_COLORS, CARDS, CARD_ORDER, REL_COLORS, esc, cardIcon, tableHtml, memoHtml, measure, drawRelations, fkColumnIds, colType, showOf, SHOW_DEFAULT,
+  THEMES, themeOf, memoFill, memoInk, MEMO_COLORS, CARDS, CARD_ORDER, REL_COLORS, esc, cardIcon, tableHtml, memoHtml, measure, drawRelations, fkColumnIds, colType, showOf, SHOW_DEFAULT,
 } from './render.js';
 import { exportSql, importSql, mapType } from './sql.js';
 import { checkSchema, checkSummary } from './schemaCheck.js';
@@ -26,6 +26,7 @@ import {
   KINDS, PALETTES, LINK_PRESETS, MARKERS, MSG_KINDS, FILLS, STROKES, LINK_COLORS, ICONS, isLifeline, isClassLike,
   newShape, shapeHtml, linkSvg, msgSvg, kindIcon, linkIcon, msgIcon, linkLabelPoint, msgLabelPoint, LL_HEAD,
   isContainer, canRotate, MORE_KINDS, laneList, frameOps, FR_OP_MIN,
+  textColorFor,
 } from './shapes.js';
 import { inBox, boxAround, packGroups } from './groups.js';
 import { TEMPLATES } from './templates.js';
@@ -1541,6 +1542,8 @@ function addColumnInline(t, pk) {
 const COLOR_NAMES = { default: '기본', white: '흰색', yellow: '노랑', green: '초록', blue: '파랑', pink: '분홍', purple: '보라', orange: '주황', red: '빨강', gray: '회색', dark: '어두운색', none: '없음' };
 const named = (set) => Object.entries(set).map(([k, v]) => [k, v, COLOR_NAMES[k] || k]);
 const TABLE_SET = Object.entries(THEMES).map(([k, v]) => [k, v.mini, v.label]);
+// the text colour: 'auto' follows the background, and is what an item without one has
+const INK = { label: '글자', set: [['auto', 'linear-gradient(135deg, #fff 50%, #222 50%)', '자동']], f: 'ink', none: 'auto' };
 // kind → its named colours, the field it changes, and what an item without one has
 const COLOR_KINDS = {
   table: { label: '색', set: TABLE_SET, list: () => D.tables, f: 'color', none: 'default' },
@@ -1549,6 +1552,9 @@ const COLOR_KINDS = {
   stroke: { label: '테두리', set: named(STROKES), list: () => D.shapes, f: 'stroke', none: 'default' },
   lcolor: { label: '색', set: named(LINK_COLORS), list: () => D.links, f: 'color', none: 'default' },
   gcolor: { label: '색', set: named(LINK_COLORS), list: () => D.msgs, f: 'color', none: 'default' },
+  tink: { ...INK, list: () => D.tables, auto: (t) => tableInks(null, themeOf(t.color)).head },
+  mink: { ...INK, list: () => D.memos, auto: (m) => memoInk({ color: m.color }) },
+  sink: { ...INK, list: () => D.shapes, auto: (s) => textColorFor({ ...s, ink: null }) },
 };
 const hasFill = (x) => !['text', 'icon', 'actor', 'actorline'].includes(x.kind);
 const hasStroke = (x) => !['text', 'actor', 'actorline'].includes(x.kind);
@@ -1556,9 +1562,9 @@ const hasStroke = (x) => !['text', 'actor', 'actorline'].includes(x.kind);
 function colorParts() {
   if (sel.type === 'shape') {
     const xs = sel.ids.map(shapeById).filter(Boolean);
-    return [xs.some(hasFill) && 'fill', xs.some(hasStroke) && 'stroke'].filter(Boolean);
+    return [xs.some(hasFill) && 'fill', xs.some(hasStroke) && 'stroke', xs.length && 'sink'].filter(Boolean);
   }
-  return { table: ['table'], memo: ['memo'], link: ['lcolor'], msg: ['gcolor'] }[sel.ids.length ? sel.type : ''] || [];
+  return { table: ['table', 'tink'], memo: ['memo', 'mink'], link: ['lcolor'], msg: ['gcolor'] }[sel.ids.length ? sel.type : ''] || [];
 }
 const colorItems = (kind, ids) => COLOR_KINDS[kind].list().filter((x) => ids.includes(x.id)
   && (kind === 'fill' ? hasFill(x) : kind === 'stroke' ? hasStroke(x) : true));
@@ -1571,7 +1577,7 @@ function colorNow(kind, ids) {
 function setColor(kind, ids, value) {
   const { f, none } = COLOR_KINDS[kind];
   const list = colorItems(kind, ids).filter((x) => (x[f] || none) !== value);
-  if (list.length && !readOnlyNow()) mutate('Change colour', () => { for (const x of list) x[f] = value; });
+  if (list.length && !readOnlyNow()) mutate('Change colour', () => { for (const x of list) if (value === 'auto') delete x[f]; else x[f] = value; });
 }
 const colorCells = (kind, cells, current) => cells.map(([k, v, name]) =>
   `<button class="sw${v === 'transparent' ? ' none' : ''}" data-color="${k}" data-kind="${kind}" title="${name}" aria-label="${name}" aria-pressed="${k === current}" style="background:${v}"></button>`).join('');
@@ -1639,18 +1645,18 @@ function colorPop(btn, kind) {
     q('.cp-sat i').style.top = (1 - hsl.s) * 100 + '%';
   };
   const draw = () => {
-    const { set, label, none } = COLOR_KINDS[kind];
+    const { set, label, none, auto } = COLOR_KINDS[kind];
     const now = colorNow(kind, ids);
-    const shown = hexOf(set.find(([k]) => k === now)?.[1] || now);
+    const shown = hexOf(now === 'auto' ? auto(colorItems(kind, ids)[0] || {}) : set.find(([k]) => k === now)?.[1] || now);
     if (shown) take(shown); else alpha = 1;
     const at = now[0] === '#' ? now : '';
     const recent = recentColors();
     // the first cell: no fill for shapes, the usual colour for the rest
     const first = kind === 'fill' ? 'none' : none;
-    const lead = set.filter(([k]) => k === first).map(([k, v]) => [k, v, kind === 'fill' ? '채우기 없음' : '기본색']);
+    const lead = set.filter(([k]) => k === first).map(([k, v]) => [k, v, kind === 'fill' ? '채우기 없음' : auto ? '자동 (바탕에 맞춤)' : '기본색']);
     const top = q('.cp-list')?.scrollTop || 0;
     pop.innerHTML = `<header class="cp-title"><b>${label === '색' ? '색상' : label}</b><button data-cp="close" title="닫기" aria-label="닫기"><span class="material-icons">close</span></button></header>
-<div class="cp-list">${parts.length > 1 ? `<div class="cp-tabs">${parts.map((k) => `<button data-part="${k}" aria-pressed="${k === kind}">${COLOR_KINDS[k].label}</button>`).join('')}</div>` : ''}
+<div class="cp-list">${parts.length > 1 ? `<div class="cp-tabs">${parts.map((k) => `<button data-part="${k}" aria-pressed="${k === kind}">${COLOR_KINDS[k].label === '색' ? '바탕' : COLOR_KINDS[k].label}</button>`).join('')}</div>` : ''}
 <h5>최근에 쓴 색</h5>
 <div class="cp-top"><div class="cp-recent">${colorCells(kind, codeCells(recent), at)}${'<i class="cp-empty"></i>'.repeat(RECENT - recent.length)}</div>${window.EyeDropper ? '<button class="cp-pick" data-cp="pick" title="화면에서 색 가져오기" aria-label="화면에서 색 가져오기"><span class="material-icons">colorize</span></button>' : ''}<span class="cp-now" title="지금 색"><i></i></span></div>
 <h5>${label === '색' ? '색' : label + ' 색'}</h5>

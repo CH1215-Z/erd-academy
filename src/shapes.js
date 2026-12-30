@@ -2,7 +2,7 @@
 // connectors (links) and sequence messages between them. Everything is drawn from
 // plain data: shapes as positioned HTML boxes with an SVG outline, links as SVG.
 
-import { paint, inkOn } from './colors.js';
+import { paint, inkOn, ownInk } from './colors.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -18,7 +18,7 @@ const strokeOf = (v) => paint(STROKES, v, 'default');
 const lineOf = (v) => paint(LINK_COLORS, v, 'default');
 
 const LIGHT = new Set(['white', 'yellow', 'green', 'blue', 'pink', 'purple', 'orange', 'gray']);
-export const textColorFor = (s) => (s.kind === 'text' || s.kind === 'icon' || s.kind === 'frame' || s.kind === 'swimlane' || s.kind === 'package' || s.fill === 'none' || !(LIGHT.has(s.fill || 'white') || String(s.fill)[0] === '#') ? '#f1f1f1' : inkOn(s.fill, '#1d1d1f', '#f1f1f1'));
+export const textColorFor = (s) => ownInk(s) || (s.kind === 'text' || s.kind === 'icon' || s.kind === 'frame' || s.kind === 'swimlane' || s.kind === 'package' || s.fill === 'none' || !(LIGHT.has(s.fill || 'white') || String(s.fill)[0] === '#') ? '#f1f1f1' : inkOn(s.fill, '#1d1d1f', '#f1f1f1'));
 
 // kind -> label (Korean UI), default size, palette group, default fill
 export const KINDS = {
@@ -282,8 +282,8 @@ const lines = (t) => String(t || '').split('\n').filter((x, i, a) => x.length ||
 export function shapeHtml(s, { selected = false } = {}) {
   const w = s.w, h = s.h;
   const tc = textColorFor(s);
-  const cls = `erd-shape k-${s.kind}${selected ? ' sel' : ''}`;
-  const box = `left:${s.x}px;top:${s.y}px;width:${w}px;`;
+  const cls = `erd-shape k-${s.kind}${selected ? ' sel' : ''}${ownInk(s) ? ' own-ink' : ''}`;
+  const box = `${ownInk(s) ? `--ink:${ownInk(s)};` : ''}left:${s.x}px;top:${s.y}px;width:${w}px;`;
   const ports = '<i class="sh-port" data-port="n"></i><i class="sh-port" data-port="e"></i><i class="sh-port" data-port="s"></i><i class="sh-port" data-port="w"></i>';
   const resize = `<span class="sh-resize" data-sresize="${esc(s.id)}"></span>`;
   if (isClassLike(s)) {
@@ -291,7 +291,7 @@ export function shapeHtml(s, { selected = false } = {}) {
     const stroke = strokeOf(s.stroke);
     const stereo = s.kind === 'interface' ? '<div class="cls-st">«interface»</div>' : s.kind === 'enum' ? '<div class="cls-st">«enumeration»</div>' : '';
     const comp = (f, t) => `<div class="cls-sec" data-sf="${f}">${lines(t).map((l) => `<div>${esc(l) || '&nbsp;'}</div>`).join('') || '<div class="cls-empty">&nbsp;</div>'}</div>`;
-    return `<div class="${cls}" data-shape="${esc(s.id)}" style="left:${s.x}px;top:${s.y}px;width:max-content;min-width:${w}px;max-width:${Math.max(w, 460)}px;min-height:${h}px;--sf:${fill};--ss:${stroke};color:${tc}">
+    return `<div class="${cls}" data-shape="${esc(s.id)}" style="${ownInk(s) ? `--ink:${ownInk(s)};` : ''}left:${s.x}px;top:${s.y}px;width:max-content;min-width:${w}px;max-width:${Math.max(w, 460)}px;min-height:${h}px;--sf:${fill};--ss:${stroke};color:${tc}">
 <div class="cls-box"><div class="cls-name" data-sf="text">${stereo}<b>${esc(s.text)}</b></div>${comp('attrs', s.attrs)}${s.kind === 'enum' && !s.methods ? '' : comp('methods', s.methods)}</div>${ports}${resize}</div>`;
   }
   if (s.kind === 'lifeline' || s.kind === 'actorline') {

@@ -137,7 +137,7 @@ test('all table and row buttons with real data changes', async ({page}) => {
   await expect(t.locator('.t-log')).toHaveText('회원');
   await page.click('[data-tt=color]');
   await page.click('.tt-pop .cp-grid [data-color="#1C75BC"]');
-  await expect(t).toHaveCSS('background-color','rgb(28, 116, 187)');
+  await expect(t).toHaveCSS('background-color','rgb(28, 117, 188)');
   await page.click('[data-tt=dup]');
   await expect(page.locator('.erd-table')).toHaveCount(1);
   await page.keyboard.press('Escape');

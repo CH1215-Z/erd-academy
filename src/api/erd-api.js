@@ -4,7 +4,7 @@
 import { importSql, exportSql } from '../sql.js';
 import { cleanConstraints, attachImported, importedFkName, newCheck, newUnique, newIndex, constraintNames } from '../constraints.js';
 import { itemsOf, setItem, parseKey } from '../model.js';
-import { TABLE_COLORS, hexOf } from '../colors.js';
+import { TABLE_COLORS, hexOf, ownInk } from '../colors.js';
 import { layout } from './erd-view.js';
 import { untangle } from '../untangle.js';
 import { groupBoxesOf, membersOf, boxAround, packGroups, GROUP_COLORS, inBox } from '../groups.js';
@@ -23,6 +23,12 @@ const colorKey = (v) => {
   const hit = TABLE_COLORS.find(([key, label]) => key === k || label === k);
   return hit ? hit[0] : codeOf(v) || fail(`color는 ${TABLE_COLORS.map(([key, label]) => `${key}(${label})`).join(', ')} ${CODE}`);
 };
+// the text colour of a table or memo: a code, or auto (follows the background)
+const setInk = (x, v) => {
+  if (['auto', '자동'].includes(String(v).trim().toLowerCase())) delete x.ink;
+  else x.ink = codeOf(v) || fail('text_color는 #222222 같은 색깔 코드이거나 auto(바탕에 맞춰 자동)예요.');
+};
+const inkView = (x) => (ownInk(x) ? { text_color: ownInk(x) } : {});
 // memo colours, as in the editor's memo palette
 const MEMO_COLORS = [['yellow', '노랑'], ['pink', '분홍'], ['blue', '파랑'], ['green', '초록'], ['gray', '회색']];
 const memoColor = (v) => {
@@ -270,12 +276,12 @@ export function view(e, id) {
   return {
     erd_id: id, name: d.name, where: e.where, version: e.version, dialect: d.settings?.dialect || 'mysql',
     ...(d.description ? { description: d.description } : {}), ...(d.tags?.length ? { tags: d.tags } : {}),
-    tables: d.tables.map((t) => ({ name: t.physical, logical: t.logical, ...(t.comment ? { comment: t.comment } : {}), ...(t.owner ? { owner: t.owner } : {}), ...(t.locked ? { locked: true } : {}), color: t.color || 'default', x: Math.round(t.x || 0), y: Math.round(t.y || 0), columns: t.columns.map((c) => colView(d, t, c)), ...cons(t) })),
+    tables: d.tables.map((t) => ({ name: t.physical, logical: t.logical, ...(t.comment ? { comment: t.comment } : {}), ...(t.owner ? { owner: t.owner } : {}), ...(t.locked ? { locked: true } : {}), color: t.color || 'default', ...inkView(t), x: Math.round(t.x || 0), y: Math.round(t.y || 0), columns: t.columns.map((c) => colView(d, t, c)), ...cons(t) })),
     relations: d.relations.map((r) => ({ id: r.id, name: N.fk.get(r.id), parent: tname(r.from), child: tname(r.to), identifying: !!r.identifying, cardinality: r.card || 'z-n',
       columns: r.cols.map((p) => ({ parent: cname(r.from, p.parent), child: cname(r.to, p.child) })) })),
     ...(d.domains.length ? { domains: d.domains.map((x) => ({ name: x.name, type: x.type || '', ...(x.def ? { default: x.def } : {}), ...(x.comment ? { comment: x.comment } : {}),
       used: d.tables.reduce((n, t) => n + t.columns.filter((c) => c.domainId === x.id).length, 0) })) } : {}),
-    memos: d.memos.map((m, i) => ({ no: i + 1, text: m.text || '', color: m.color || 'yellow', x: Math.round(m.x || 0), y: Math.round(m.y || 0) })),
+    memos: d.memos.map((m, i) => ({ no: i + 1, text: m.text || '', color: m.color || 'yellow', ...inkView(m), x: Math.round(m.x || 0), y: Math.round(m.y || 0) })),
     ...(groupBoxesOf(d).length ? { groups: groupBoxesOf(d).map((g, i) => ({ no: i + 1, name: g.text, color: g.stroke || 'default', ...(g.locked ? { locked: true } : {}), x: Math.round(g.x), y: Math.round(g.y), width: Math.round(g.w), height: Math.round(g.h), tables: membersOf(d, g).map((t) => t.physical) })) } : {}),
   };
 }
@@ -334,7 +340,7 @@ export function applySql(d, sql, mode = 'merge') {
       columns: it.columns.map((c) => ({ id: uid('c'), domainId: '', ...c, logical: c.physical })) };
     attachImported(t, it);
     if (old) {
-      t.x = old.x; t.y = old.y; t.color = old.color; t.logical = old.logical !== old.physical ? old.logical : t.logical;
+      t.x = old.x; t.y = old.y; t.color = old.color; if (old.ink) t.ink = old.ink; t.logical = old.logical !== old.physical ? old.logical : t.logical;
       for (const c of t.columns) { const oc = colByName(old, c.physical); if (oc && oc.logical && oc.logical !== oc.physical) c.logical = oc.logical; }
       // relations to tables outside the script are kept by column name
       for (const r of d.relations) if (r.from === old.id || r.to === old.id) keptRel.push({ r, old });
@@ -591,9 +597,10 @@ export function applyOps(d, ops) {
         break;
       }
       case 'set_color': {
-        const color = colorKey(o.color);
+        if (o.color == null && o.text_color == null) fail('color나 text_color를 주세요.');
+        const color = o.color != null ? colorKey(o.color) : null;
         const list = o.all ? d.tables : Array.isArray(o.tables) ? o.tables.map((n) => needTable(d, n)) : [needTable(d, o.table)];
-        for (const t of list) t.color = color;
+        for (const t of list) { if (color) t.color = color; if (o.text_color != null) setInk(t, o.text_color); }
         break;
       }
       case 'move_table': {
@@ -675,12 +682,13 @@ export function applyOps(d, ops) {
         break;
       }
       case 'add_memo': d.memos.push({ id: uid('m'), x: o.x != null ? num(o.x, 'x') : 40, y: o.y != null ? num(o.y, 'y') : bottomOf(d, new Set()) + 60,
-        w: 260, h: 140, color: o.color != null ? memoColor(o.color) : 'yellow', text: String(o.text || '') }); break;
+        w: 260, h: 140, color: o.color != null ? memoColor(o.color) : 'yellow', text: String(o.text || '') }); if (o.text_color != null) setInk(d.memos.at(-1), o.text_color); break;
       case 'update_memo': {
         const m = needMemo(d, o.memo);
         if (o.text != null) m.text = String(o.text);
         if (o.append != null) m.text = (m.text ? m.text + '\n' : '') + String(o.append);
         if (o.color != null) m.color = memoColor(o.color);
+        if (o.text_color != null) setInk(m, o.text_color);
         if (o.x != null) m.x = num(o.x, 'x');
         if (o.y != null) m.y = num(o.y, 'y');
         if (o.dx != null) m.x = (m.x || 0) + num(o.dx, 'dx');

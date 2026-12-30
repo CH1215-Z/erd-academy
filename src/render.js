@@ -1,23 +1,24 @@
 // Draws a diagram: tables and memos as HTML, relations as SVG with crow's-foot ends.
 import { avoidTables } from './route.js';
-import { TABLE_COLORS as palette, hexOf, rgbOf, brightness, paint, inkOn } from './colors.js';
+import { TABLE_COLORS as palette, hexOf, rgbOf, brightness, paint, inkOn, ownInk, tableInks, tint } from './colors.js';
 
 const originalThemes = {
   default: { head: '#191919', body: '#2c2c2c', pk: '#432b17', mini: '#141414' },
   green: { head: '#146d46', body: '#26392f', pk: '#40aa7c', mini: '#1fb36f' },
   blue: { head: '#1c4f86', body: '#25313d', pk: '#3a7fc4', mini: '#1d7fd1' },
   purple: { head: '#55309a', body: '#30293b', pk: '#8059d0', mini: '#8a2be2' },
-  yellow: { head: '#867614', body: '#38352a', pk: '#b8a321', mini: '#c9c217' },
   red: { head: '#8f1f1f', body: '#3a2a2a', pk: '#c0392b', mini: '#c21d0b' },
 };
 
-// header, body and key colours made from one colour; the header is dark enough for white text
+// header, body and key colours made from one colour: the header is that very colour, and the key rows
+// of a bright one are paler (mixing it with dark gray would look dirty)
 function shades(mini) {
   const rgb = rgbOf(mini);
   const mix = (base, ratio) => '#' + rgb.map(n =>
     Math.round(base + (n-base)*ratio).toString(16).padStart(2,'0')).join('');
   const see = mini.slice(7); // a see-through colour stays so in every part
-  return { mini, head: mix(0,Math.min(1,98/brightness(mini))) + see, body: mix(38,0.16) + see, pk: mix(80,0.62) + see };
+  const bright = brightness(mini) >= 128;
+  return { mini, head: mini, body: mix(38,0.16) + see, pk: (bright ? mix(255,0.5) : mix(80,0.62)) + see, soft: mini };
 }
 export const THEMES = Object.fromEntries(palette.map(([key,label,mini]) =>
   [key, { label, ...(originalThemes[key] || shades(mini)) }]));
@@ -33,7 +34,7 @@ export const MEMO_COLORS = {
 };
 
 export const memoFill = (c) => paint(MEMO_COLORS, c, 'yellow');
-export const memoInk = (c) => inkOn(c, '#222', '#f5f5f5');
+export const memoInk = (m) => ownInk(m) || inkOn(m.color, '#222', '#f5f5f5');
 
 // cardinality: child end marker, parent end marker
 export const CARDS = {
@@ -78,6 +79,11 @@ export function showOf(d) { return { ...SHOW_DEFAULT, ...(d.settings?.show || {}
 export function tableHtml(d, t, { selected = false, fks, colMode = 'all' } = {}) {
   const light = d.settings?.theme === 'light';
   const th = themeOf(t.color);
+  const plain = !t.color || t.color === 'default';
+  const fills = light
+    ? { head: plain ? '#c9cfdb' : th.head, body: '#ffffff', pk: plain ? '#fbe7c6' : tint(th.soft || th.pk, 0.6) }
+    : th;
+  const ink = tableInks(ownInk(t), fills, light ? 245 : 40);
   const mode = d.view || 'both';
   const show = showOf(d);
   const fkSet = fks || fkColumnIds(d);
@@ -88,7 +94,7 @@ export function tableHtml(d, t, { selected = false, fks, colMode = 'all' } = {})
   const shown = colMode === 'none' ? [] : colMode === 'keys' ? t.columns.filter((c) => c.pk || fkSet.has(c.id)) : t.columns;
   const rows = shown.map((c) => {
     const fk = fkSet.has(c.id);
-    const keyColor = c.pk && fk ? '#5fe0e6' : c.pk ? '#f5d10c' : fk ? '#e8a3ae' : '';
+    const keyColor = c.pk && fk ? ink.keyBoth : c.pk ? ink.key : fk ? '#e8a3ae' : '';
     const dom = domainOf(d, c);
     const type = dom ? dom.type : c.type;
     const cells = [];
@@ -103,11 +109,9 @@ export function tableHtml(d, t, { selected = false, fks, colMode = 'all' } = {})
     return `<tr class="${c.pk ? 'pk' : ''}" data-col="${esc(c.id)}"><td class="k">${keyColor ? keySvg(keyColor) : ''}</td>${cells.join('')}</tr>`;
   }).join('');
   if (!ncell) ncell = 1 + (mode === 'both' ? 1 : 0) + Object.values(show).filter(Boolean).length;
-  const vars = light
-    ? `--th:${t.color && t.color !== 'default' ? th.head : '#c9cfdb'};--tb:#ffffff;--tp:${t.color && t.color !== 'default' ? th.pk.slice(0, 7) + '44' : '#fbe7c6'}`
-    : `--th:${th.head};--tb:${th.body};--tp:${th.pk}`;
+  const vars = `--th:${fills.head};--tb:${fills.body};--tp:${fills.pk};--ih:${ink.head};--ihd:${ink.headDim};--ip:${ink.pk};--ipd:${ink.pkDim};--ib:${ink.body};--ibd:${ink.bodyDim}`;
   const style = `left:${t.x}px;top:${t.y}px;${vars}`;
-  const cls = `erd-table${selected ? ' sel' : ''}${light ? ' tlight' + (!t.color || t.color === 'default' ? ' tlight-def' : '') : ''}`;
+  const cls = `erd-table${selected ? ' sel' : ''}${light ? ' tlight' : ''}`;
   const hidden = t.columns.length - shown.length;
   // who looks after the table, and whether its place is locked (outside the box: sizes stay the same)
   const tags = t.owner || t.locked ? `<div class="t-tags">${t.locked ? '<span class="t-lock" title="위치 잠김">&#128274;</span>' : ''}${t.owner ? `<span class="t-owner" title="담당자">${esc(t.owner)}</span>` : ''}</div>` : '';
@@ -119,7 +123,7 @@ ${tags}<div class="t-head">${head}</div>
 }
 
 export function memoHtml(m, selected) {
-  return `<div class="erd-memo${selected ? ' sel' : ''}" data-memo="${esc(m.id)}" style="left:${m.x}px;top:${m.y}px;width:${m.w}px;height:${m.h}px;background:${memoFill(m.color)};color:${memoInk(m.color)}"><div class="memo-text">${esc(m.text)}</div><span class="memo-resize" data-resize="${esc(m.id)}"></span></div>`;
+  return `<div class="erd-memo${selected ? ' sel' : ''}" data-memo="${esc(m.id)}" style="left:${m.x}px;top:${m.y}px;width:${m.w}px;height:${m.h}px;background:${memoFill(m.color)};color:${memoInk(m)}"><div class="memo-text">${esc(m.text)}</div><span class="memo-resize" data-resize="${esc(m.id)}"></span></div>`;
 }
 
 // ---- relation geometry ----

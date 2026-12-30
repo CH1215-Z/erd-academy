@@ -41,9 +41,10 @@ Claude Code 클라우드 환경에는 Chromium이 이미 있으니 설치하지 
 CHROMIUM_PATH=/opt/pw-browsers/chromium npx playwright test --trace off --reporter=line
 ```
 
-테스트는 124개이고 평소에는 모두 통과해요. 다만 드물게 실패할 수 있어요.
+테스트는 126개이고 평소에는 모두 통과해요. 다만 드물게 실패할 수 있어요.
 
 - 2026-12-25에 한 번, 어느 테스트인지 남기지 못한 `toHaveText` 실패가 1건 있었어요. 그 뒤 전체 테스트를 10번 다시 돌렸을 때는 모두 통과해서 원인을 찾지 못했어요. 다시 나오면 테스트 이름과 전체 메시지를 남겨 주세요.
+- 2026-12-30에 4묶음을 동시에 돌릴 때 `login-home.spec.js`의 "the admin deletes a student account…"가 한 번 실패했어요(`page.fill: Test timeout of 30000ms exceeded`, `#aCode`를 기다리다 멈춤). 그 테스트만 12번, 전체를 1번 다시 돌렸을 때는 모두 통과했고 원인은 찾지 못했어요.
 - 한꺼번에 8개씩 돌려 컴퓨터를 바쁘게 하면 `team.spec.js`의 "drag previews…"처럼 1초 안팎의 제한 시간이 있는 테스트가 시간 초과로 실패할 수 있어요. 작업자 수를 줄이거나 그 테스트만 다시 돌려 보고, 계속 실패하면 진짜 문제로 보세요.
 
 ## 코드 구조
@@ -78,6 +79,7 @@ CHROMIUM_PATH=/opt/pw-browsers/chromium npx playwright test --trace off --report
 ### 색
 
 - 테이블·메모·도형·연결선의 색은 `blue` 같은 이름이나 `#FF6B35` 같은 코드로 저장해요. 투명도가 있으면 뒤에 두 자리가 더 붙어요(`#FF6B3580`). 색은 화면의 style에 들어가니 꼭 `src/colors.js`의 `hexOf`·`paint`나 `themeOf`를 거쳐서 쓰세요. 저장된 값을 그대로 넣으면 안 돼요.
+- 테이블 제목 줄은 고른 색 그대로 칠해요(어둡게 바꾸면 노랑·연두가 칙칙하다는 사용자 의견). 글자는 `colors.js`의 `tableInks`가 바탕에 맞춰 밝거나 어둡게 정해요. 직접 고른 글자 색은 `ink`에 코드로 저장하고, 없으면 자동이에요. 컬럼 줄에서 읽기 어려운 글자 색은 그 줄만 자동으로 나와요.
 - 색상 선택창(`editor.js`의 `colorPop`)은 고르는 대상의 오른쪽에 떠요. 구성(최근에 쓴 색, 색 칸, 투명도, 사용자 정의 색상, HEX)은 사용자가 보낸 그림을 따른 것이에요. 내 팔레트 저장은 사용자 요청으로 없앴어요. 최근에 쓴 색은 그 브라우저에만 저장돼요.
 
 ### 권한

@@ -175,6 +175,12 @@ test('the AI can colour tables and move them', async () => {
   await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'set_color', table: 'member', color: '#f63' }] });
   expect((await tool(handler, 'get_erd', { erd_id: id })).data.tables.find((t) => t.name === 'member').color).toBe('#FF6633');
   expect((await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'set_color', table: 'member', color: '#12345"' }] })).error).toBe(true);
+  const inkNow = async () => (await tool(handler, 'get_erd', { erd_id: id })).data.tables.find((t) => t.name === 'member').text_color;
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'set_color', table: 'member', text_color: '#112233' }] });
+  expect(await inkNow()).toBe('#112233');
+  expect((await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'set_color', table: 'member', text_color: 'red"' }] })).error).toBe(true);
+  await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'set_color', table: 'member', text_color: 'auto' }] });
+  expect(await inkNow()).toBe(undefined);
   const bad = await tool(handler, 'edit_erd', { erd_id: id, operations: [{ op: 'set_color', table: 'member', color: '무지개' }] });
   expect(bad.error).toBe(true);
   expect(bad.text).toContain('파랑');
